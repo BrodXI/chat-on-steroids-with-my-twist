@@ -4141,7 +4141,6 @@
   "If a save fails, your original file stays as it was.": "Si un enregistrement échoue, votre fichier d'origine reste tel quel.",
   "Write mid-answer in any language": "Écrire en pleine réponse, dans toutes les langues",
   "A message sent while ChatGPT is answering now goes out on pages in every language.": "Un message envoyé pendant que ChatGPT répond part désormais aussi sur les pages dans toutes les langues.",
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
   "Administrator": "Administrateur",
   "Administrator access includes system registry changes, software installation, and elevated PowerShell. These cannot be restricted separately in an elevated app. Turn this off and fully quit and reopen CoS normally to remove elevation.": "L’accès administrateur inclut les modifications du registre système, l’installation de logiciels et PowerShell avec élévation. Ces droits ne peuvent pas être limités séparément dans une application élevée. Désactivez cette option, quittez complètement CoS et relancez-le normalement pour supprimer l’élévation.",
   "Launch CoS as administrator": "Lancer CoS en tant qu’administrateur",
@@ -4151,8 +4150,7 @@
   "Checking installed plugins…": "Vérification des plugins installés…",
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Vérifier les outils Core, Desktop et Plugins dans ChatGPT",
   "Close plugin refresh progress": "Fermer la progression de l’actualisation des plugins",
-  "Installed plugin refresh steps": "Étapes d’actualisation des plugins installés"
-=======
+  "Installed plugin refresh steps": "Étapes d’actualisation des plugins installés",
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Des chats Goal qui ne restent pas bloqués, des Réglages mieux rangés, des chats qui se mettent à jour plus vite et les fichiers qu'un chat a modifiés.",
   "Goal chats don't stand idle": "Les chats Goal ne restent plus bloqués",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Un chat Goal ou Loop dont Compacter et reprendre est resté bloqué repart de son résumé enregistré.",
@@ -4211,5 +4209,4 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Fermer la fenêtre sur un bureau sans zone de notification la réduit au lieu de la masquer.",
   "Commands say how they ended": "Les commandes disent comment elles ont fini",
   "A command killed by a signal now reports 128 plus the signal number.": "Une commande arrêtée par un signal indique désormais 128 plus le numéro du signal."
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
 }

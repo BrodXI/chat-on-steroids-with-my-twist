@@ -11518,20 +11518,14 @@
       }
 
     } finally {
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
       // A stale watcher must not unlock a new chat/turn's automation.
       if (conversationId === forId && epoch === forEpoch &&
           (goalTurnId === forTurn || goalTurnId === null)) {
         goalBusy = false;
         renderControl();
         injectStage();
+        goalIdled();
       }
-=======
-      goalBusy = false;
-      renderControl();
-      injectStage();
-      goalIdled();
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
     }
   }
 

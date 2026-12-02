@@ -3973,7 +3973,6 @@
   "If a save fails, your original file stays as it was.": "Nếu việc lưu thất bại, tệp gốc của bạn vẫn như cũ.",
   "Write mid-answer in any language": "Nhắn giữa lúc đang trả lời, ở mọi ngôn ngữ",
   "A message sent while ChatGPT is answering now goes out on pages in every language.": "Tin nhắn gửi khi ChatGPT đang trả lời giờ được gửi đi trên các trang ở mọi ngôn ngữ.",
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
   "Administrator": "Quản trị viên",
   "Administrator access includes system registry changes, software installation, and elevated PowerShell. These cannot be restricted separately in an elevated app. Turn this off and fully quit and reopen CoS normally to remove elevation.": "Quyền quản trị viên cho phép thay đổi sổ đăng ký hệ thống, cài đặt phần mềm và chạy PowerShell với quyền nâng cao. Không thể hạn chế riêng từng quyền trong ứng dụng đã nâng quyền. Để bỏ quyền nâng cao, hãy tắt tùy chọn này, thoát hoàn toàn CoS và mở lại bình thường.",
   "Launch CoS as administrator": "Khởi chạy CoS với quyền quản trị viên",
@@ -3983,8 +3982,7 @@
   "Checking installed plugins…": "Đang kiểm tra các plugin đã cài đặt…",
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Kiểm tra công cụ Core, Desktop và Plugins trong ChatGPT",
   "Close plugin refresh progress": "Đóng tiến trình làm mới plugin",
-  "Installed plugin refresh steps": "Các bước làm mới plugin đã cài đặt"
-=======
+  "Installed plugin refresh steps": "Các bước làm mới plugin đã cài đặt",
   "Steered active turn": "Đã điều hướng lượt đang hoạt động",
   "Worked for {0}{1}s · steered": "Đã làm việc trong {0}{1} giây · đã điều hướng",
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Chat Goal không còn đứng yên, Cài đặt gọn gàng hơn, chat cập nhật nhanh hơn và các tệp mà một chat đã sửa.",
@@ -4041,5 +4039,4 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Đóng cửa sổ trên máy tính để bàn không có khay hệ thống sẽ thu nhỏ nó thay vì ẩn đi.",
   "Commands say how they ended": "Lệnh cho biết nó kết thúc ra sao",
   "A command killed by a signal now reports 128 plus the signal number.": "Lệnh bị một tín hiệu dừng giờ báo 128 cộng số hiệu tín hiệu."
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
 }

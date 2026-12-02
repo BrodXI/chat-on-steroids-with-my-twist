@@ -295,16 +295,13 @@ export async function trackInFlight<T>(context: CallContext, fn: () => Promise<T
     return await fn();
   } finally {
     running.delete(context);
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
+    notifyRunningChange(context);
     // A completed call may free its own chat while other chats' tools still run.
     // Wake when this owner has no running work left; an unproven owner can have
     // blocked every chat, so always recheck on its completion. This only asks
     // the browser to check the durable outbox, never authorizes a Send.
     const owner = exactOwner(context);
     if (owner === null || countFor(running, owner) === 0) wakeBrowserWork();
-=======
-    notifyRunningChange(context);
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
   }
 }
 

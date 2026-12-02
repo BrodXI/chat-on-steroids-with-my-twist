@@ -3973,7 +3973,6 @@
   "If a save fails, your original file stays as it was.": "保存に失敗しても、元のファイルはそのまま残ります。",
   "Write mid-answer in any language": "回答中でも、どの言語でも送信",
   "A message sent while ChatGPT is answering now goes out on pages in every language.": "ChatGPT が回答している最中に送ったメッセージが、どの言語のページでも送信されるようになりました。",
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
   "Administrator": "管理者",
   "Administrator access includes system registry changes, software installation, and elevated PowerShell. These cannot be restricted separately in an elevated app. Turn this off and fully quit and reopen CoS normally to remove elevation.": "管理者アクセスには、システムレジストリの変更、ソフトウェアのインストール、昇格した PowerShell の実行が含まれます。昇格したアプリでは個別に制限できません。昇格を解除するには、この設定をオフにし、CoS を完全に終了して通常どおり再起動してください。",
   "Launch CoS as administrator": "CoS を管理者として起動",
@@ -3983,8 +3982,7 @@
   "Checking installed plugins…": "インストール済みプラグインを確認中…",
   "Check the Core, Desktop and Plugins tools in ChatGPT": "ChatGPT の Core、Desktop、Plugins ツールを確認する",
   "Close plugin refresh progress": "プラグイン更新の進行状況を閉じる",
-  "Installed plugin refresh steps": "インストール済みプラグインの更新手順"
-=======
+  "Installed plugin refresh steps": "インストール済みプラグインの更新手順",
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "止まらないゴールのチャット、整理された設定、より速いチャット更新、チャットが編集したファイル。",
   "Goal chats don't stand idle": "ゴールのチャットが止まらなくなりました",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "圧縮して再開が止まったゴールまたはループのチャットは、保存済みの要約から続行します。",
@@ -4041,5 +4039,4 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "トレイのないデスクトップでウィンドウを閉じると、隠さず最小化します。",
   "Commands say how they ended": "コマンドが終了の仕方を伝える",
   "A command killed by a signal now reports 128 plus the signal number.": "シグナルで終了したコマンドは、128 にシグナル番号を足した値を報告します。"
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
 }

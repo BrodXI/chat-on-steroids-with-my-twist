@@ -4141,7 +4141,6 @@
   "If a save fails, your original file stays as it was.": "Se uma gravação falhar, o seu ficheiro original fica como estava.",
   "Write mid-answer in any language": "Escreva a meio da resposta em qualquer idioma",
   "A message sent while ChatGPT is answering now goes out on pages in every language.": "Uma mensagem enviada enquanto o ChatGPT responde passa a ser enviada em páginas de qualquer idioma.",
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
   "Administrator": "Administrador",
   "Administrator access includes system registry changes, software installation, and elevated PowerShell. These cannot be restricted separately in an elevated app. Turn this off and fully quit and reopen CoS normally to remove elevation.": "O acesso de administrador inclui alterações ao registo do sistema, instalação de software e PowerShell com privilégios elevados. Estas permissões não podem ser restringidas separadamente numa aplicação elevada. Desative esta opção, encerre completamente o CoS e volte a abri-lo normalmente para remover a elevação.",
   "Launch CoS as administrator": "Iniciar o CoS como administrador",
@@ -4151,8 +4150,7 @@
   "Checking installed plugins…": "A verificar os plugins instalados…",
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Verificar as ferramentas Core, Desktop e Plugins no ChatGPT",
   "Close plugin refresh progress": "Fechar o progresso da atualização de plugins",
-  "Installed plugin refresh steps": "Passos de atualização dos plugins instalados"
-=======
+  "Installed plugin refresh steps": "Passos de atualização dos plugins instalados",
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Chats Goal que não ficam parados, Definições mais organizadas, atualizações de chat mais rápidas e os ficheiros que um chat editou.",
   "Goal chats don't stand idle": "Os chats Goal já não ficam parados",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Um chat Goal ou Loop cujo Compactar e retomar encravou segue a partir do resumo guardado.",
@@ -4211,5 +4209,4 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Fechar a janela numa secretária sem tabuleiro minimiza-a em vez de a esconder.",
   "Commands say how they ended": "Os comandos dizem como terminaram",
   "A command killed by a signal now reports 128 plus the signal number.": "Um comando terminado por um sinal passa a indicar 128 mais o número do sinal."
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
 }

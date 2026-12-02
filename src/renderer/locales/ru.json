@@ -4225,7 +4225,6 @@
   "If a save fails, your original file stays as it was.": "Если сохранение не удалось, исходный файл остаётся как был.",
   "Write mid-answer in any language": "Сообщения посреди ответа на любом языке",
   "A message sent while ChatGPT is answering now goes out on pages in every language.": "Сообщение, отправленное во время ответа ChatGPT, теперь уходит на страницах на любом языке.",
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
   "Administrator": "Администратор",
   "Administrator access includes system registry changes, software installation, and elevated PowerShell. These cannot be restricted separately in an elevated app. Turn this off and fully quit and reopen CoS normally to remove elevation.": "Права администратора позволяют изменять системный реестр, устанавливать программы и запускать PowerShell с повышенными правами. В приложении с повышенными правами эти возможности нельзя ограничить по отдельности. Чтобы снять повышение прав, отключите этот параметр, полностью закройте CoS и запустите его в обычном режиме.",
   "Launch CoS as administrator": "Запускать CoS от имени администратора",
@@ -4235,8 +4234,7 @@
   "Checking installed plugins…": "Проверка установленных плагинов…",
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Проверить инструменты Core, Desktop и Plugins в ChatGPT",
   "Close plugin refresh progress": "Закрыть ход обновления плагинов",
-  "Installed plugin refresh steps": "Этапы обновления установленных плагинов"
-=======
+  "Installed plugin refresh steps": "Этапы обновления установленных плагинов",
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Goal-чаты, которые не зависают, более аккуратные настройки, более быстрое обновление чатов и файлы, изменённые чатом.",
   "Goal chats don't stand idle": "Goal-чаты больше не зависают",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Goal- или Loop-чат, у которого застряло «Сжать и продолжить», продолжает работу с сохранённой сводки.",
@@ -4296,5 +4294,4 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Закрытие окна на рабочем столе без трея сворачивает его, а не скрывает.",
   "Commands say how they ended": "Команды сообщают, как завершились",
   "A command killed by a signal now reports 128 plus the signal number.": "Команда, остановленная сигналом, теперь сообщает 128 плюс номер сигнала."
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
 }

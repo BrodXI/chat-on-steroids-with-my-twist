@@ -3973,7 +3973,6 @@
   "If a save fails, your original file stays as it was.": "儲存失敗時，你的原始檔案維持原樣。",
   "Write mid-answer in any language": "回答中途也能傳送，任何語言都行",
   "A message sent while ChatGPT is answering now goes out on pages in every language.": "ChatGPT 回答期間傳送的訊息，現在在任何語言的頁面上都能送出。",
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
   "Administrator": "系統管理員",
   "Administrator access includes system registry changes, software installation, and elevated PowerShell. These cannot be restricted separately in an elevated app. Turn this off and fully quit and reopen CoS normally to remove elevation.": "系統管理員存取權限包括修改系統登錄、安裝軟體和執行提升權限的 PowerShell。在已提升權限的應用程式中，無法分別限制這些權限。若要取消權限提升，請關閉此選項，完全結束 CoS，再以一般方式重新開啟。",
   "Launch CoS as administrator": "以系統管理員身分啟動 CoS",
@@ -3983,8 +3982,7 @@
   "Checking installed plugins…": "正在檢查已安裝的外掛程式…",
   "Check the Core, Desktop and Plugins tools in ChatGPT": "檢查 ChatGPT 中的 Core、Desktop 和 Plugins 工具",
   "Close plugin refresh progress": "關閉外掛程式重新整理進度",
-  "Installed plugin refresh steps": "已安裝外掛程式的重新整理步驟"
-=======
+  "Installed plugin refresh steps": "已安裝外掛程式的重新整理步驟",
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "不再卡住的目標聊天、更整齊的設定、更快的聊天更新，以及聊天修改過的檔案。",
   "Goal chats don't stand idle": "目標聊天不再卡住",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "壓縮並繼續卡住的目標或循環聊天，會從已儲存的摘要繼續。",
@@ -4041,5 +4039,4 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "在沒有系統匣的桌面上關閉視窗會將其最小化，而不是隱藏。",
   "Commands say how they ended": "指令會說明如何結束",
   "A command killed by a signal now reports 128 plus the signal number.": "被訊號終止的指令現在會回報 128 加訊號編號。"
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
 }

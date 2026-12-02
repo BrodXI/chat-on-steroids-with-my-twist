@@ -4176,12 +4176,8 @@ var CLF_DOM = (() => {
       new URL(link.href, location.href).origin === location.origin &&
       projectHomeId(new URL(link.href, location.href).pathname) === entry.id);
     return new Promise(resolve => {
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
-      let clicked = false, done = false, lastObservation = 'source-not-ready', residueClears = 0;
-      let homeHydrating = false;
-=======
       let clicked = false, done = false, lastObservation = 'source-not-ready', residueClears = 0, sourceResidueClears = 0;
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
+      let homeHydrating = false;
       // Where the source chat was when the link was clicked, and how many times its own route
       // rewrite has since taken that click away.
       let clickedPath = '', reclicks = 0;

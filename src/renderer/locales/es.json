@@ -4141,7 +4141,6 @@
   "If a save fails, your original file stays as it was.": "Si un guardado falla, tu archivo original queda como estaba.",
   "Write mid-answer in any language": "Escribe a mitad de respuesta en cualquier idioma",
   "A message sent while ChatGPT is answering now goes out on pages in every language.": "Un mensaje enviado mientras ChatGPT responde ahora se envía en páginas de cualquier idioma.",
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
   "Administrator": "Administrador",
   "Administrator access includes system registry changes, software installation, and elevated PowerShell. These cannot be restricted separately in an elevated app. Turn this off and fully quit and reopen CoS normally to remove elevation.": "El acceso de administrador incluye cambios en el registro del sistema, instalación de software y PowerShell con privilegios elevados. No se pueden restringir por separado en una aplicación elevada. Desactiva esta opción, cierra CoS por completo y vuelve a abrirlo normalmente para quitar la elevación.",
   "Launch CoS as administrator": "Iniciar CoS como administrador",
@@ -4151,8 +4150,7 @@
   "Checking installed plugins…": "Comprobando los plugins instalados…",
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Comprobar las herramientas Core, Desktop y Plugins en ChatGPT",
   "Close plugin refresh progress": "Cerrar el progreso de actualización de plugins",
-  "Installed plugin refresh steps": "Pasos de actualización de los plugins instalados"
-=======
+  "Installed plugin refresh steps": "Pasos de actualización de los plugins instalados",
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Chats de Objetivo que no se quedan parados, unos Ajustes más ordenados, actualizaciones de chat más rápidas y los archivos que editó un chat.",
   "Goal chats don't stand idle": "Los chats de Objetivo no se quedan parados",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Un chat de Objetivo o Bucle cuyo Compactar y continuar se atascó sigue desde su resumen guardado.",
@@ -4211,5 +4209,4 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Cerrar la ventana en un escritorio sin bandeja la minimiza en lugar de ocultarla.",
   "Commands say how they ended": "Los comandos dicen cómo terminaron",
   "A command killed by a signal now reports 128 plus the signal number.": "Un comando terminado por una señal ahora informa 128 más el número de la señal."
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
 }

@@ -4057,7 +4057,6 @@
   "If a save fails, your original file stays as it was.": "Kaydetme başarısız olursa özgün dosyanız olduğu gibi kalır.",
   "Write mid-answer in any language": "Yanıt sırasında her dilde mesaj",
   "A message sent while ChatGPT is answering now goes out on pages in every language.": "ChatGPT yanıt verirken gönderilen bir mesaj artık her dildeki sayfalarda gönderiliyor.",
-<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
   "Administrator": "Yönetici",
   "Administrator access includes system registry changes, software installation, and elevated PowerShell. These cannot be restricted separately in an elevated app. Turn this off and fully quit and reopen CoS normally to remove elevation.": "Yönetici erişimi sistem kayıt defteri değişikliklerini, yazılım yüklemeyi ve yükseltilmiş PowerShell'i kapsar. Yükseltilmiş bir uygulamada bunlar ayrı ayrı kısıtlanamaz. Yükseltmeyi kaldırmak için bu seçeneği kapatın, CoS'tan tamamen çıkın ve normal şekilde yeniden açın.",
   "Launch CoS as administrator": "CoS'u yönetici olarak başlat",
@@ -4067,8 +4066,7 @@
   "Checking installed plugins…": "Yüklü eklentiler denetleniyor…",
   "Check the Core, Desktop and Plugins tools in ChatGPT": "ChatGPT'deki Core, Desktop ve Plugins araçlarını kontrol et",
   "Close plugin refresh progress": "Eklenti yenileme ilerlemesini kapat",
-  "Installed plugin refresh steps": "Yüklü eklenti yenileme adımları"
-=======
+  "Installed plugin refresh steps": "Yüklü eklenti yenileme adımları",
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Takılı kalmayan Hedef sohbetleri, daha derli toplu Ayarlar, daha hızlı sohbet güncellemeleri ve bir sohbetin düzenlediği dosyalar.",
   "Goal chats don't stand idle": "Hedef sohbetleri artık takılı kalmıyor",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Sıkıştır ve sürdür adımı takılan bir Hedef veya Döngü sohbeti, kayıtlı özetinden devam eder.",
@@ -4126,5 +4124,4 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Tepsisi olmayan bir masaüstünde pencereyi kapatmak onu gizlemek yerine küçültür.",
   "Commands say how they ended": "Komutlar nasıl bittiğini söyler",
   "A command killed by a signal now reports 128 plus the signal number.": "Bir sinyalle sonlandırılan komut artık 128 artı sinyal numarasını bildirir."
->>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
 }
