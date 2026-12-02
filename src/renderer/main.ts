@@ -5,6 +5,8 @@ import { initBrowserSetup } from './setup-browser.js';
 import { currentLanguage, ui, uiText, t, tn, initLanguage, onLanguageChange, setLanguage, type Language } from './i18n.js';
 import { initSettingsBackup } from './settings-backup-dialog.js';
 import { initLayoutPreviews } from './layout-previews.js';
+import { applyAppBrand } from './app-brand.js';
+import { APP_DISPLAY_NAME } from '../shared/app-brand-name.js';
 import { workerName } from './agent-panel.js';
 import { primaryShiftShortcut, primaryShortcut } from './shortcuts.js';
 import { desktopAccessProblem, paintDesktopAccessNotice } from './desktop-access-notice.js';
@@ -27,7 +29,8 @@ import { initPlugins, applyPluginsState } from './plugins.js';
 import { initWorkspacePluginRefresh } from './workspace-plugin-refresh.js';
 import { initBrowserPreferences } from './browser-preferences.js';
 import { initSetupGuide } from './setup-guide.js';
-import { initAppearance } from './appearance.js';
+import { initAppearance, onAppearanceChanged } from './appearance.js';
+import { watchSetupRailLabels } from './setup-rail-fit.js';
 import { initKeychainNotice } from './keychain-notice.js';
 import { initDesktopAskNotice } from './desktop-ask-notice.js';
 import { initPet } from './pet.js';
@@ -39,6 +42,7 @@ import { initTour } from './tour.js';
 import { playSoundCue } from './sound-cues.js';
 import { inQuietHours } from '../shared/phone-push.js';
 import { collectSettings, initSettingsSearch, searchSettings } from './settings-search.js';
+import { resolveSettingsTab } from './settings-tabs.js';
 import { matchesWords } from './palette.js';
 import type { AppearanceSettings, ThemeChoice } from '../shared/appearance.js';
 import type { BrowserBridgePort } from '../shared/browser-bridge.js';
@@ -273,7 +277,8 @@ function placePermissions(tab: string): void {
 
 /** Set once the tour exists (below); leaving the chat screen ends a running tour quietly. */
 let stopTour: () => void = () => undefined;
-function showTab(name: string): void {
+function showTab(requested: string): void {
+  const { tab: name, agentPage } = resolveSettingsTab(requested);
   if (name !== 'chat') stopTour();
   if (name === 'skills') openSkillsLibrary();
   placePermissions(name);
@@ -288,7 +293,7 @@ function showTab(name: string): void {
   $('workspaceSettings').classList.toggle('is-sel', settings);
   if (name === 'usage') void refreshUsage();
   if (name === 'scheduled') void scheduled.refresh();
-  if (name === 'settings') void paintRecordingStorageUsage();
+  if (agentPage) void paintRecordingStorageUsage();
   $('tabs').hidden = !settings;
   $('settingsFindBox').hidden = !settings;
   // A page opened any way leaves the search; the page list comes back.
@@ -302,15 +307,19 @@ function showTab(name: string): void {
   }
   for (const item of document.querySelectorAll<HTMLElement>('[data-sidebar-page]')) item.classList.toggle('is-sel', item.dataset.sidebarPage === name);
   for (const panel of document.querySelectorAll<HTMLElement>('.panel')) {
-    panel.classList.toggle('is-active', panel.dataset.panel === (name === 'settings' ? 'chat' : name));
+    panel.classList.toggle('is-active', panel.dataset.panel === (agentPage ? 'chat' : name));
   }
-  // After the panel shows: the chat and Agents & automation share its scroll pane, and a hidden
+  // After the panel shows: the chat and the Agents pages share its scroll pane, and a hidden
   // pane cannot be scrolled to where each view starts.
-  if (name === 'settings') openChatView('settings');
-  else if (name === 'chat') openChatView('timeline');
+  if (agentPage) {
+    document.querySelector<HTMLElement>('.automation-content')!.dataset.agentsCurrent = agentPage;
+    openChatView('settings');
+    // One pane serves every Agents page: each starts at its own top.
+    $('chatBody').scrollTop = 0;
+  } else if (name === 'chat') openChatView('timeline');
   // The Chat panel is the only one that costs anything to keep fresh, so it only
   // reloads while it is on screen.
-  chatVisible(name === 'chat' || name === 'settings');
+  chatVisible(name === 'chat' || agentPage !== undefined);
   // A feed that was appended to while its panel was hidden could not be scrolled then —
   // a hidden element has no scroll height. Pin it now that it has one, so a panel always
   // opens on the newest line rather than on whatever was oldest in the buffer.
@@ -382,7 +391,7 @@ $('sidebarConnection').addEventListener('contextmenu', event => {
   event.preventDefault();
   setConnectionPopover(true);
 });
-$('chatSettingsBtn').addEventListener('click', () => showTab('settings'));
+$('chatSettingsBtn').addEventListener('click', () => showTab('agents-goal'));
 $('sessionList').addEventListener('click', event => {
   if ((event.target as HTMLElement).closest('[data-id], [data-new-project]')) showTab('chat');
 }, { capture: true });
@@ -959,7 +968,11 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
     projects: { codeCheckpoints: $<HTMLInputElement>('codeCheckpoints').checked },
     ...chatPatch,
     // After the chat patch, which still carries the stored mcp settings it no longer edits.
-    mcp: { instructions: previous.mcp?.instructions ?? '', persistentUrls: $<HTMLInputElement>('mcpPersistentUrls').checked }
+    mcp: {
+      instructions: previous.mcp?.instructions ?? '',
+      persistentUrls: $<HTMLInputElement>('mcpPersistentUrls').checked,
+      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked
+    }
   };
   requestedSettings = patch;
 
@@ -1045,6 +1058,9 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     }
     if (state && (!requestedSettings || requestedSettings.projects?.codeCheckpoints === patch.projects?.codeCheckpoints)) {
       $<HTMLInputElement>('codeCheckpoints').checked = state.config.projects?.codeCheckpoints === true;
+    }
+    if (state && (!requestedSettings || requestedSettings.mcp?.suppressUnattributedNotices === patch.mcp?.suppressUnattributedNotices)) {
+      $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked = state.config.mcp?.suppressUnattributedNotices === true;
     }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
     if (state && (!requestedSettings || requestedSettings.ui.secretsShield === patch.ui.secretsShield)) {
@@ -1665,6 +1681,7 @@ function presentedStatus(status: AppState['status']): AppState['status'] {
 }
 
 function apply(next: AppState): void {
+  applyAppBrand(next.displayName ?? APP_DISPLAY_NAME);
   // An older key/status response must not restore a profile retired by a newer switch.
   if ((next.config.tunnel.profileEpoch ?? 0) < (state?.config.tunnel.profileEpoch ?? 0)) return;
   applyPluginsState(next);
@@ -1977,6 +1994,12 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('controlApiEnabled'), config.controlApi?.enabled === true, previousState?.config.controlApi?.enabled);
   applyChecked($<HTMLInputElement>('codeCheckpoints'), config.projects?.codeCheckpoints === true, previousState?.config.projects?.codeCheckpoints);
   applyChecked($<HTMLInputElement>('mcpPersistentUrls'), config.mcp?.persistentUrls === true, previousState?.config.mcp?.persistentUrls);
+  // The form owns this choice while snapshots are queued, even when a second click returns it
+  // to the previous saved value. A stale acknowledgement must not repaint it in that case.
+  // saveSnapshot restores the persisted value explicitly if a save is refused.
+  if (!requestedSettings) {
+    applyChecked($<HTMLInputElement>('mcpSuppressUnattributedNotices'), config.mcp?.suppressUnattributedNotices === true, previousState?.config.mcp?.suppressUnattributedNotices);
+  }
   // Stable URLs live only in the OS-backed secret store; without it they keep rotating.
   $<HTMLInputElement>('mcpPersistentUrls').disabled = next.secureStorage?.available === false && config.mcp?.persistentUrls !== true;
   // Another program held the kept port at this start: the tunnel must follow the new one.
@@ -3114,6 +3137,7 @@ for (const id of [
   'controlApiAllowActions',
   'codeCheckpoints',
   'mcpPersistentUrls',
+  'mcpSuppressUnattributedNotices',
   'privacyScreenshots',
   'phonePushEnabled',
   'phonePushTopic',
@@ -3207,6 +3231,8 @@ const viewMenu = initViewMenu({
   zoom: { step: delta => zoom(zoomFactor + delta), reset: () => zoom(1), percent: () => zoomFactor * 100 }
 });
 initUsage();
+const refitSetupRail = watchSetupRailLabels(document.querySelector<HTMLElement>('.setup-rail'));
+if (refitSetupRail) onAppearanceChanged(refitSetupRail);
 initPlugins(apply);
 initWorkspacePluginRefresh(api);
 initPets(api, pet);

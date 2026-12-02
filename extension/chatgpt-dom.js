@@ -471,6 +471,32 @@ var CLF_DOM = (() => {
     }, '');
   }
 
+  /** Confirm the current page title against the sidebar link for this exact chat. */
+  function confirmedConversationTitle(expected) {
+    return safe(() => {
+      // The worker already verifies the browser's active tab. An app window covering Chrome
+      // can make the document hidden without invalidating its exact navigation links.
+      if (conversationId() !== expected) return null;
+      const title = conversationTitle();
+      if (!title) return null;
+      const selector = 'a[data-sidebar-item="true"][href], nav a[href], [role="navigation"] a[href], a[aria-current="page"][href]';
+      const rows = [...document.querySelectorAll(selector)].filter(link => {
+        const target = new URL(link.href, location.href);
+        return target.origin === location.origin && conversationFromPath(target.pathname) === expected &&
+          !link.closest('[hidden],[aria-hidden="true"],[inert]') && link.getClientRects().length > 0;
+      });
+      if (!rows.length || !rows.every(link => {
+        if (link.querySelector('input,textarea,[contenteditable="true"]')) return false;
+        const label = link.querySelector('[dir="auto"]') ?? link;
+        const visibleTitle = label.textContent?.trim();
+        const attributeTitle = link.getAttribute('title')?.trim();
+        if (visibleTitle && attributeTitle && visibleTitle !== attributeTitle) return false;
+        return (visibleTitle || attributeTitle) === title;
+      })) return null;
+      return title;
+    }, null);
+  }
+
   /**
    * Logical conversation turns, newest last.
    *
@@ -682,7 +708,9 @@ var CLF_DOM = (() => {
         const id = turnIdOf(node);
         if (node.matches?.(SHELL_TURN)) {
           const users = [...node.querySelectorAll('[data-content-search-unit-key$=":user"]')].filter(slot => slot.closest('[data-turn-key]') === node);
-          const answered = node.querySelector('[data-chatgpt-agent-turn-start], [data-content-search-unit-key$=":assistant"]');
+          const answered = [...node.querySelectorAll(
+            '[data-chatgpt-agent-turn-start], [data-content-search-unit-key$=":assistant"], [class~="group/imagegen-image"], [class~="group/generated-image-preview"], [data-clf-fiber-image]'
+          )].find(el => el.closest('[data-turn-key]') === node && !el.closest('[data-content-search-unit-key$=":user"]') && !el.closest(OWN_SURFACES));
           // Two slots with the same key in one exchange are ambiguous and stay unread. Slots with
           // their own keys are not: in a chat's later turns ChatGPT keeps a message sent into the
           // running answer in the question's exchange, as its own slot (#1662). Skipping such an
@@ -860,6 +888,7 @@ var CLF_DOM = (() => {
     };
     return {
       attachments(nodes) { if (same()) files = [...nodes]; },
+      untouched: same,
       current: ownsAttachments,
       async clear() {
         if (!ownsAttachments() || !host) return false;
@@ -2009,7 +2038,13 @@ var CLF_DOM = (() => {
    * after it (2026-11-12): the app's own text, recognised like a brief.
    */
   const FIRST_MESSAGE_RESIDUE = /^\[\[COS_CONTEXT:\d{1,9}\]\]/;
-  const OWN_RESIDUE = new RegExp(`${RESUME_RESIDUE.source}|${FIRST_MESSAGE_RESIDUE.source}`);
+  /**
+   * How the app's handoff request begins (its marker, then the instruction). ChatGPT puts the text of a message it
+   * just sent back into that chat's composer as a draft too (2026-11-14: the source chat of a second Compact &
+   * Resume in one Project), so it is the app's own text like a brief.
+   */
+  const HANDOFF_RESIDUE = /^\[\[CLF-HANDOFF:[A-Za-z0-9_-]{16,64}\]\]/;
+  const OWN_RESIDUE = new RegExp(`${RESUME_RESIDUE.source}|${FIRST_MESSAGE_RESIDUE.source}|${HANDOFF_RESIDUE.source}`);
 
   /**
    * Empties a Project home editor that holds only an earlier Compact & Resume brief (#2068).
@@ -2023,7 +2058,76 @@ var CLF_DOM = (() => {
   function clearResumeResidue() {
     // Only a brief the app typed itself, word for word, here or on an earlier page of this tab: one a person
     // added to stays (CodeRabbit on #2069). The page that typed it may be gone (#2115), so the record is stored.
-    return clearOwnResidue(OWN_RESIDUE, text => ownBrief(text));
+    return clearOwnResidue(OWN_RESIDUE, text => ownBrief(text), ownMentionFreeText);
+  }
+
+  /** An app mention chip's app id ("app://asdk_app_…"), or null. */
+  function chipAppId(chip) {
+    const href = chip.getAttribute('app-mention-path') || chip.getAttribute('data-prompt-link-href') || '';
+    const match = /^app:\/\/(asdk_app_[A-Za-z0-9_-]{1,160})$/.exec(href);
+    return match ? match[1] : null;
+  }
+
+  /**
+   * The editor's words without the mention chips of this installation's own apps, compacted. The chip a restored
+   * draft ends with names the app as it is called now, so an app renamed in ChatGPT shows under a name the app does
+   * not list; the chip's id is what the app proved to be its own (#2159). Another app's chip stays in the text.
+   */
+  function ownMentionFreeText(box) {
+    if (!box?.querySelector?.(APP_MENTION_CHIP) || typeof box.cloneNode !== 'function') return null;
+    const own = new Set(ownApps.map(app => app.appId));
+    const clone = box.cloneNode(true);
+    let removed = 0;
+    for (const chip of clone.querySelectorAll(APP_MENTION_CHIP)) {
+      const id = chipAppId(chip);
+      if (id && own.has(id)) { chip.remove(); removed++; }
+    }
+    // Another app's chip left in the text: its label must not pass for a connector name once ours is gone (CodeRabbit on #2185).
+    if (!removed || clone.querySelector(APP_MENTION_CHIP)) return null;
+    return compactDraft(editorText(clone));
+  }
+
+  /**
+   * Why the editor is not ready, in a few words and no text of it (#2159): the reason a Project entry gives when
+   * it times out. Nothing here can say what a person wrote, only what kind of draft it is and whether the app
+   * knows it.
+   */
+  const residueKind = text => RESUME_RESIDUE.test(text) ? 'brief' : FIRST_MESSAGE_RESIDUE.test(text) ? 'context' : HANDOFF_RESIDUE.test(text) ? 'handoff' : null;
+  function draftEvidence() {
+    return safe(() => {
+      const box = composer();
+      if (!box?.isConnected) return 'no-editor';
+      if (!composerWritable()) return 'readonly';
+      if (generating() || stopButton()) return 'busy';
+      if (hasComposerAttachments()) return 'attachment';
+      const text = compactDraft(editorText(box));
+      if (!text) return 'empty';
+      const kind = residueKind(text);
+      if (!kind) return 'other';
+      const bare = ownMentionFreeText(box);
+      return `${kind}-${ownBrief(text) || (bare !== null && ownBrief(bare)) ? 'own' : 'foreign'}`;
+    }, 'unknown');
+  }
+  const mentionChipCount = () => safe(() => composer()?.querySelectorAll?.(APP_MENTION_CHIP).length ?? 0, 0);
+  /**
+   * What a draft the app keeps is measured against (#2159, 2026-11-23): a brief the page did not recognise is either
+   * one it never typed (another window or an emptied storage: `typed=0`, or lengths that are not this draft's) or
+   * one ChatGPT gave back changed (a length close to a typed one). Only numbers: the length of the draft as drafts are
+   * compared (compactDraft: without whitespace and without the escape backslashes ChatGPT adds), how many briefs this
+   * page remembers typing, and the lengths of the four newest of them, which are measured the same way. Clues, not
+   * proof: briefs older than the four newest are not listed. Only a draft of the app's kinds gets numbers, never a read-only, busy or
+   * attachment reason.
+   */
+  function draftSize() {
+    return safe(() => {
+      if (!/^(brief|context|handoff)-/.test(draftEvidence())) return '';
+      const box = composer();
+      const text = box?.isConnected ? compactDraft(editorText(box)) : '';
+      if (!text || !residueKind(text)) return '';
+      const known = [...new Set([...storedBriefs(), ...typedBriefs])];
+      const lengths = known.slice(-4).reverse().map(fingerprint => Number(fingerprint.split(':')[0])).filter(length => Number.isInteger(length) && length > 0);
+      return `:len=${text.length}:typed=${known.length}${lengths.length ? `:lens=${lengths.join('/')}` : ''}`;
+    }, '');
   }
 
   /**
@@ -2034,7 +2138,8 @@ var CLF_DOM = (() => {
    * of thousands of characters.
    */
   const TYPED_BRIEFS_KEY = 'clf-typed-briefs-v1';
-  const MAX_TYPED_BRIEFS = 24;
+  // Each Compact & Resume types two of the app's own texts, the handoff request and the brief.
+  const MAX_TYPED_BRIEFS = 48;
   const typedBriefs = [];
   function briefFingerprint(text) {
     // cyrb53: a fast 53-bit hash. Identity, not security; two briefs sharing one is not a concern.
@@ -2069,10 +2174,11 @@ var CLF_DOM = (() => {
     const text = compactDraft(value);
     if (!OWN_RESIDUE.test(text)) return;
     const fingerprint = briefFingerprint(text);
-    if (!typedBriefs.includes(fingerprint)) {
-      typedBriefs.push(fingerprint);
-      if (typedBriefs.length > MAX_TYPED_BRIEFS) typedBriefs.shift();
-    }
+    // A brief typed again is the newest one again: the order is what #2159's diagnostic lists.
+    const known = typedBriefs.indexOf(fingerprint);
+    if (known !== -1) typedBriefs.splice(known, 1);
+    typedBriefs.push(fingerprint);
+    if (typedBriefs.length > MAX_TYPED_BRIEFS) typedBriefs.shift();
     try {
       const stored = storedBriefs().filter(value => value !== fingerprint);
       stored.push(fingerprint);
@@ -2088,12 +2194,16 @@ var CLF_DOM = (() => {
     return String(value).replace(/\\(?=\r?\n)/g, '').replace(/\\(?=[!-/:-@[-`{-~])/g, '').replace(/\s+/g, '');
   }
 
-  function clearOwnResidue(pattern, owned = () => true) {
+  function clearOwnResidue(pattern, owned = () => true, withoutOwnMentions = () => null) {
     return safe(() => {
       const box = composer();
       if (!composerWritable() || generating() || stopButton() || hasComposerAttachments()) return false;
       const text = compactDraft(editorText(box));
-      if (!text || !pattern.test(text) || !owned(text)) return false;
+      if (!text || !pattern.test(text)) return false;
+      if (!owned(text)) {
+        const bare = withoutOwnMentions(box);
+        if (bare === null || !pattern.test(bare) || !owned(bare)) return false;
+      }
       box.focus();
       const selection = document.getSelection();
       if (!selection || document.activeElement !== box) return false;
@@ -2947,6 +3057,14 @@ var CLF_DOM = (() => {
     const host = composerBox() || composerActions()?.host;
     return host ? [...host.querySelectorAll('button[aria-label]')].map(composerFileName).filter(Boolean).slice(0, 20).sort() : [];
   }
+  // The provider can publish a collision-renamed filename on the very first tile.
+  // Accept the precise numeric suffix only for an untouched, isolated upload with
+  // a unique one-to-one match. Timestamped PNGs still require the byte proof below.
+  function collisionRenamedFile(original, observed) {
+    const dot = original.lastIndexOf('.');
+    if (dot <= 0 || !observed || !observed.startsWith(original.slice(0, dot)) || !observed.endsWith(original.slice(dot))) return false;
+    return /^\([1-9]\d{0,5}\)$/.test(observed.slice(dot, observed.length - (original.length - dot)));
+  }
   /**
    * This install's connector names in ChatGPT (core, desktop, plugins), as the app reports them.
    *
@@ -3148,44 +3266,78 @@ var CLF_DOM = (() => {
   function pluginManagementIdle() {
     return safe(() => ![...document.querySelectorAll('textarea,input:not([type="hidden"]),[contenteditable="true"]')].some(node => node.getClientRects().length > 0 && String(node.value || node.textContent || '').trim()), false);
   }
-  async function uploadImages(images, stillCurrent = () => true, draft = null, files = []) {
+  function renamedPngPreview(host, button, file) {
+    const name = composerFileName(button);
+    const stem = file.name.slice(0, -4);
+    const extension = file.name.slice(-4);
+    if (!name?.startsWith(stem) || !name.endsWith(extension) ||
+        !/^\(\d{8}-\d{6}\)$/.test(name.slice(stem.length, -4))) return null;
+    const tile = button.closest('[data-composer-attachments] [role="button"][aria-label]');
+    const areas = host.querySelectorAll('[data-composer-attachments]');
+    if (!tile || areas.length !== 1 || areas[0].querySelectorAll('button').length !== 1) return null;
+    const previews = areas[0].querySelectorAll('img');
+    if (previews.length !== 1 || !tile.contains(previews[0]) || previews[0].getAttribute('alt') !== name) return null;
+    const source = previews[0].getAttribute('src');
+    const header = 'data:image/png;base64,';
+    return source?.startsWith(header) && source.length === header.length + Math.ceil(file.size / 3) * 4 ? source : null;
+  }
+
+  async function uploadImages(images, stillCurrent = () => true, draft = null, files = [], onFailure = () => {}) {
+    // Only fixed reason codes leave the DOM; never file names or page content.
+    const refuse = reason => { onFailure(reason); return false; };
     if (files.length) images = [...(images || []), ...files];
     if (!images?.length) return true;
-    if (!Array.isArray(images) || images.length > 20 || !stillCurrent() || hasComposerAttachments()) return false;
+    if (!Array.isArray(images) || images.length > 20) return refuse('attachment-count-invalid');
+    if (!stillCurrent()) return refuse('attachment-target-changed');
+    if (hasComposerAttachments()) return refuse('attachment-draft-occupied');
+    const png = files.length === 1 && images.length === 1 && files[0].type === 'image/png' &&
+      /\.png$/i.test(files[0].name) ? files[0] : null;
     // The current shell uses React-generated ids. Elect by the native upload kind
     // inside this exact composer's form; a second matching input is ambiguous.
     const host = composerBox();
     const candidates = [...(host?.querySelectorAll('input[type="file"]') || [])].filter(node =>
       !node.disabled && (files.length ? !node.accept : node.accept === 'image/*'));
     const input = candidates.length === 1 ? candidates[0] : null;
-    if (!input) return false;
+    if (!input) return refuse('attachment-input-unavailable');
     const priorTiles = new Set((composerBox() || composerActions()?.host)?.querySelectorAll('button[aria-label]') || []);
     const transfer = new DataTransfer();
     try {
       for (const image of images) {
         if (image instanceof File) { transfer.items.add(image); continue; }
-        if (typeof image.name !== 'string' || !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(image.dataUrl) || image.dataUrl.length > 512100) return false;
+        if (typeof image.name !== 'string' || !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(image.dataUrl) || image.dataUrl.length > 512100) return refuse('attachment-data-invalid');
         const raw = atob(image.dataUrl.split(',')[1]);
         const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0));
         transfer.items.add(new File([bytes], image.name, { type: 'image/webp' }));
       }
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
-    } catch { return false; }
+    } catch { return refuse('attachment-input-rejected'); }
     return new Promise((resolve) => {
-      let observer, timer;
+      let observer, timer, reader;
       let ownedTiles = null;
-      const finish = (ok) => { observer?.disconnect(); clearTimeout(timer); resolve(ok); };
+      let finished = false;
+      let waitingFor = 'attachment-tile-unconfirmed';
+      const finish = (ok, reason) => {
+        if (finished) return;
+        finished = true;
+        observer?.disconnect();
+        clearTimeout(timer);
+        if (reader?.readyState === FileReader.LOADING) reader.abort();
+        resolve(ok ? true : refuse(reason));
+      };
       const check = () => {
-        if (!stillCurrent()) return finish(false);
+        if (finished) return;
+        if (!stillCurrent()) return finish(false, 'attachment-target-changed');
+        if (draft?.untouched && !draft.untouched()) return finish(false, 'attachment-draft-changed');
         const host = composerBox() || composerActions()?.host;
-        if (!host) return;
+        if (!host) { waitingFor = 'attachment-composer-unavailable'; return; }
+        waitingFor = 'attachment-tile-unconfirmed';
         // ChatGPT's remove control names the complete filename. Each requested image
         // needs its own new tile; a substring or an old same-name tile is no upload ACK.
         const tiles = [...host.querySelectorAll('button[aria-label]')].filter((button) => !priorTiles.has(button) && composerFileName(button));
         // Every attached file must belong to this input. A newly added user attachment
         // cannot be silently included just because the requested subset finished uploading.
-        if (tiles.length > images.length) return finish(false);
+        if (tiles.length > images.length) return finish(false, 'attachment-extra-tiles');
         if (!ownedTiles) {
           const unmatched = [...tiles];
           if (images.every((image) => {
@@ -3195,18 +3347,41 @@ var CLF_DOM = (() => {
             return true;
           })) ownedTiles = tiles;
         }
+        if (!ownedTiles && draft?.untouched?.() && tiles.length === images.length) {
+          const matches = images.map(image => tiles.filter(tile => {
+            const name = composerFileName(tile);
+            return name === image.name || collisionRenamedFile(image.name, name);
+          }));
+          if (matches.every(group => group.length === 1) && new Set(matches.map(group => group[0])).size === images.length) ownedTiles = tiles;
+        }
+        if (!ownedTiles && (!png || tiles.length !== 1)) return;
+        const ready = !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
+          sendButtonEnabled(sendButton());
+        if (!ownedTiles && ready) {
+          // ChatGPT can timestamp a pasted PNG before it exposes the first tile. The
+          // new tile must contain the original image bytes, even if its name looks right.
+          const preview = renamedPngPreview(host, tiles[0], png);
+          if (preview && !reader) {
+            reader = new FileReader();
+            reader.addEventListener('load', check, { once: true });
+            reader.readAsDataURL(png);
+          }
+          if (preview && preview === reader?.result) ownedTiles = tiles;
+        }
         if (!ownedTiles) return;
         // The provider can rename report.md to report(1).md during processing.
         // Bind once by exact original names, then retain those exact remove controls.
-        if (tiles.length !== ownedTiles.length || tiles.some(node => !ownedTiles.includes(node))) return finish(false);
-        if (!host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') && sendButtonEnabled(sendButton())) {
+        if (tiles.length !== ownedTiles.length || tiles.some(node => !ownedTiles.includes(node))) return finish(false, 'attachment-tile-ownership-changed');
+        waitingFor = 'attachment-not-ready';
+        if (ready) {
           draft?.attachments(ownedTiles);
           finish(true);
         }
       };
       observer = new MutationObserver(check);
-      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
-      timer = setTimeout(() => finish(false), files.length ? 600000 : 60000);
+      // A file tile can reveal its filename by changing an existing text node.
+      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+      timer = setTimeout(() => finish(false, waitingFor), files.length ? 600000 : 60000);
       check();
     });
   }
@@ -3417,7 +3592,7 @@ var CLF_DOM = (() => {
     const shown = node => node && !node.closest('[hidden],[aria-hidden="true"],[inert]') && node.getClientRects().length > 0;
     const picker = () => document.querySelector(PICKER);
     const trigger = modelPickerTrigger;
-    let motion = null;
+    let motion = null, openingRefusal = null;
     const openPicker = () => {
       const panel = picker();
       return panel && panel.closest('[role="menu"],[role="dialog"]')?.getAttribute('data-state') !== 'closed' ? panel : null;
@@ -3447,7 +3622,9 @@ var CLF_DOM = (() => {
     const key = (node, value) => { if (!node || !stillCurrent()) return false; node.focus(); node.dispatchEvent(new KeyboardEvent('keydown', { key: value, code: value, bubbles: true, cancelable: true })); return true; };
     return {
       state,
+      openingRefusal: () => openingRefusal,
       async open() {
+        openingRefusal = null;
         if (!stillCurrent()) return null;
         // Native Presence waits for the menu's exit animation. Chrome can suspend
         // that animation in a hidden window, retaining a closed picker and its
@@ -3470,6 +3647,9 @@ var CLF_DOM = (() => {
         if (!openPicker()) {
           progress('open');
           const button = await readyTrigger();
+          const beforeEnter = await read();
+          const selectedBefore = beforeEnter?.choices.find(choice => choice.bucket === beforeEnter.currentBucket);
+          const nativeBefore = button?.getAttribute('data-selected-reasoning-effort');
           if (!key(button, 'Enter')) return null;
           if (!await wait(openPicker, 1500)) {
             if (!stillCurrent()) return null;
@@ -3477,10 +3657,31 @@ var CLF_DOM = (() => {
             // without window focus; re-acquire the trigger and fall back once before failing.
             const retryButton = await readyTrigger();
             if (!retryButton) return null;
+            // A native Enter can change effort without mounting the menu.
+            // Do not toggle a changed selection again with a fallback Enter/click.
+            const afterEnter = await read();
+            const selectedAfter = afterEnter?.choices.find(choice => choice.bucket === afterEnter.currentBucket);
+            const changedSelection = selectedBefore && selectedAfter &&
+              (beforeEnter.version !== afterEnter.version || selectedBefore.id !== selectedAfter.id ||
+                selectedBefore.effort !== selectedAfter.effort);
+            if (changedSelection || nativeBefore !== retryButton.getAttribute('data-selected-reasoning-effort')) {
+              openingRefusal = 'changed'; return null;
+            }
             if (!openPicker()) {
               const reopened = retryButton !== button && key(retryButton, 'Enter') && await wait(openPicker, 1000);
               if (!stillCurrent()) return null;
               if (!reopened && !openPicker()) {
+                // A second Enter on a remounted trigger can change the selected
+                // effort without opening a portal, just like the first Enter.
+                const afterRetry = await read();
+                if (!stillCurrent()) return null;
+                const selectedRetry = afterRetry?.choices.find(choice => choice.bucket === afterRetry.currentBucket);
+                const retryChanged = selectedAfter && selectedRetry &&
+                  (afterEnter.version !== afterRetry.version || selectedAfter.id !== selectedRetry.id ||
+                    selectedAfter.effort !== selectedRetry.effort);
+                if (retryChanged || nativeBefore !== retryButton.getAttribute('data-selected-reasoning-effort')) {
+                  openingRefusal = 'changed'; return null;
+                }
                 retryButton.click();
                 if (!await wait(openPicker, 1500)) return null;
               }
@@ -3506,7 +3707,9 @@ var CLF_DOM = (() => {
         return closed && stillCurrent();
         } finally { motion?.remove(); motion = null; }
       },
-      async version(version) {
+      // `home` is the version to come back to: with no row for it in the list there is no way back, so the
+      // list is not used to leave it (#2305: a version in the "Older models" submenu has no row at all).
+      async version(version, home) {
         const before = await state(); if (!before) return null;
         const versionRows = () => [...(picker()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(shown);
         if (before.version === version && !versionRows().length) return before;
@@ -3514,15 +3717,22 @@ var CLF_DOM = (() => {
         if (!label) return null;
         // The picker may already show the version list (including a checked row).
         // Select that row to return to its effort view; never assume the slider is open.
-        if (!versionRows().length) {
+        // A list that is already on screen has every row it will have: a version with none is not waited for
+        // as long as a list still opening (#2305: older models sit in a submenu and have no row here).
+        const listWasOpen = versionRows().length > 0;
+        if (!listWasOpen) {
           const toggle = [...picker().querySelectorAll('[role="menuitem"][aria-expanded], [role="menuitem"][data-model-picker-view-toggle]')].filter(shown);
           if (toggle.length !== 1) return null;
           toggle[0].click();
         }
+        const homeLabel = home && home !== version ? before.versions.find(v => v.id === home)?.label : undefined;
+        if (home && home !== version && !homeLabel) return null;
         const option = await wait(() => {
           const rows = versionRows().filter(node => pickerVersionNamed(node, label) && node.getAttribute('aria-disabled') !== 'true');
-          return rows.length === 1 ? rows[0] : null;
-        });
+          // The way back must be as usable as the way out: exactly one enabled row, as restoring requires.
+          const back = homeLabel ? versionRows().filter(node => pickerVersionNamed(node, homeLabel) && node.getAttribute('aria-disabled') !== 'true') : [];
+          return rows.length === 1 && (!homeLabel || back.length === 1) ? rows[0] : null;
+        }, listWasOpen ? 600 : 3000);
         if (!key(option, 'Enter')) return null;
         return state(next => next.version === version && !versionRows().length);
       },
@@ -3619,14 +3829,25 @@ var CLF_DOM = (() => {
     try {
       // One observation per version, not one mutation per effort. Computed choices
       // include account/workspace denials which the raw global preset list does not prove.
+      // A version that cannot be read (#2305: ChatGPT's older models sit in a submenu with no row in the
+      // version list) is skipped and named; one such version used to fail the whole catalog.
+      // The version the picker opened on is read as it stands. Leaving it needs a row to come back to: a
+      // current version with none (also in the submenu) is never left, so the picker is not moved off it.
+      let skipped = 0;
+      collectModelChoices(result, original);
       for (const version of original.versions) {
-        const state = await ui.version(version.id);
-        if (!state) throw new Error('model_unconfirmed');
+        if (version.id === original.version) continue;
+        const state = await ui.version(version.id, original.version);
+        if (!state) { skipped += 1; continue; }
         collectModelChoices(result, state);
       }
+      if (!result.size) throw new Error('model_unconfirmed');
+      if (skipped) failure('versions_skipped');
     } catch { failure('model_unconfirmed'); result.clear(); }
     finally {
-      if (stillCurrent() && await ui.version(original.version)) {
+      // A picker that never left the opening version is already home, whichever view it shows.
+      const at = stillCurrent() ? await ui.state() : null;
+      if (stillCurrent() && (at?.version === original.version || await ui.version(original.version))) {
         const state = await ui.bucket(original.currentBucket);
         const previous = original.choices.find(c => c.bucket === original.currentBucket);
         const selected = state?.choices.find(c => c.bucket === state.currentBucket);
@@ -3684,9 +3905,37 @@ var CLF_DOM = (() => {
       if (trace.failedPhase === null) { trace.failedPhase = trace.phase; trace.failedVersion = trace.targetVersion; trace.failure = !stillCurrent() ? 'owner-lost' : code || 'unknown'; }
       return false;
     };
+    // A separately reported native reasoning trigger is additional proof only
+    // when MAIN has stamped it as the owner of this route. Legacy pickers have
+    // no such control, and do not require one.
+    const nativeReasoningOwned = () => {
+      const trigger = modelPickerTrigger();
+      return trigger?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
+        trigger.getAttribute('data-clf-picker-route') === location.pathname;
+    };
+    const nativeReasoningMatches = (effort, nativeOwned) => {
+      // Fiber can retain High while the separate native control says Medium or
+      // disappears. Preserve the old layout and non-standard effort mappings.
+      const native = nativeOwned ? modelPickerTrigger() : null;
+      return !nativeOwned || !['none', 'low', 'medium', 'high'].includes(effort) ||
+        (native?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
+          native.getAttribute('data-clf-picker-route') === location.pathname &&
+          native.getAttribute('data-selected-reasoning-effort') === effort);
+    };
+    const confirmAfterClose = async (expected, version, nativeOwned) => {
+      if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
+      const after = await readPickerState(); observe(after);
+      const current = after?.choices.find(choice => choice.bucket === after.currentBucket);
+      if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
+      return after?.version === version && current?.available === true &&
+        current.id === expected.id && current.familyId === expected.familyId &&
+        current.effort === expected.effort && nativeReasoningMatches(current.effort, nativeOwned || nativeReasoningOwned()) ||
+        selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
+    };
     let result = false;
     const choose = async () => {
       if (!model && !effort) return true;
+      let nativeOwned = nativeReasoningOwned();
       // The page's own picker state, read without opening anything. A worker tab opens with its model
       // in the address and ChatGPT applies it; opening the picker only to prove that left its closing
       // animation unfinished in a hidden, throttled tab, its focus scope hid the composer, and every
@@ -3694,16 +3943,38 @@ var CLF_DOM = (() => {
       if (!document.querySelector(PICKER)) {
         const passive = await readPickerState(); observe(passive);
         const now = passive?.choices.find(choice => choice.bucket === passive.currentBucket);
-        if (now?.available && (!model || now.id === model || now.familyId === model) && (!effort || now.effort === effort)) {
+        nativeOwned = nativeOwned || nativeReasoningOwned();
+        if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
+        if (now?.available && (!model || now.id === model || now.familyId === model) &&
+            (!effort || now.effort === effort) && nativeReasoningMatches(now.effort, nativeOwned)) {
           trace.resolved = pair(now); trace.selected = pair(now); return stillCurrent();
         }
       }
       phase('open');
-      const ui = modelPickerAccess(stillCurrent, observe, phase), original = await ui.open();
+      const ui = modelPickerAccess(stillCurrent, state => { observe(state); nativeOwned = nativeOwned || nativeReasoningOwned(); }, phase), original = await ui.open();
       if (!original) {
-        selectionFailed('the picker did not open or could not be read', 'unreadable');
+        // A native Enter on the trigger can move the effort without mounting the menu, and the
+        // guard rightly refuses a second Enter after that. When the move landed exactly on what was
+        // asked for, the page already shows the request: the same passive proof as before opening
+        // confirms it, and the wake or worker start is not reported as an unreadable picker (#2298).
+        if (ui.openingRefusal() === 'changed') {
+          const passive = await readPickerState(); observe(passive);
+          const now = passive?.choices.find(choice => choice.bucket === passive.currentBucket);
+          nativeOwned = nativeOwned || nativeReasoningOwned();
+          if (stillCurrent() && now?.available && (!model || now.id === model || now.familyId === model) &&
+              (!effort || now.effort === effort) && nativeReasoningMatches(now.effort, nativeOwned)) {
+            trace.resolved = pair(now); trace.selected = pair(now);
+            phase('close'); const closed = trace.closed = await ui.close();
+            if (!closed) return selectionFailed('the picker did not close', 'close-failed');
+            return confirmAfterClose(now, passive.version, nativeOwned);
+          }
+        }
+        // Keep the existing user-visible failure wording; the structured log
+        // distinguishes a guarded selection drift from an unreadable picker.
+        selectionFailed('the picker did not open or could not be read', ui.openingRefusal() || 'unreadable');
         phase('close'); trace.closed = await ui.close(); return false;
       }
+      nativeOwned = nativeOwned || nativeReasoningOwned();
       // Account-evaluated exact selection is already proof; visiting unrelated
       // versions can reset it or fail unnecessarily. Captions and denied choices
       // do not qualify, and native closure still has to succeed.
@@ -3713,9 +3984,11 @@ var CLF_DOM = (() => {
         trace.resolved = pair(current); trace.selected = pair(current);
         phase('close'); const closed = trace.closed = await ui.close();
         if (!closed) return selectionFailed('the picker did not close', 'close-failed');
-        return stillCurrent();
+        return confirmAfterClose(current, original.version, nativeOwned);
       }
-      let selected = false, closed = false;
+      // A native control observed before selection must still be corroborated at close,
+      // even if provider transitions remove its ownership marker in the meantime.
+      let selected = false, closed = false, expectedChoice = null, expectedVersion = null;
       try {
         // Exact provider slug is preferred. Existing saved display slugs may resolve
         // only to an actually observed, available pair; never to an account default.
@@ -3727,10 +4000,28 @@ var CLF_DOM = (() => {
           : name && normalizeModelLabel(choice.familyLabel) === name ? 1 : 0;
         // Every available choice of the requested model, read once across versions, so the effort
         // can be resolved against what the account actually offers before anything is moved.
-        const offered = [], seen = [];
-        for (const version of [original.versions.find(v => v.id === original.version), ...original.versions.filter(v => v.id !== original.version)]) {
+        const offered = [], seen = [], skipped = [];
+        // The opening version first, as it stands and without opening the version list: an exact request that it
+        // already offers (a model id and effort it holds) is selected right there. Opening the list is the step that
+        // can leave the picker with no row to come back by (#2305), so it is only taken when the request needs it.
+        // A model-only request takes the opening version's choices of that one model; the later rules still pick
+        // among them (the current lane first) and keep the ambiguity checks.
+        const exactHere = original.choices.filter(choice => choice.available && modelRank(choice) === 2);
+        const direct = effort ? exactHere.filter(choice => choice.effort === effort)
+          : model && new Set(exactHere.map(choice => choice.familyId)).size === 1 ? exactHere : [];
+        if (direct.length === 1 || (!effort && direct.length > 1)) {
+          seen.push(...original.choices);
+          for (const choice of direct) offered.push({ version: original.version, choice, rank: 2 });
+        } else
+        for (const version of [original.versions.find(v => v.id === original.version), ...original.versions.filter(v => v.id !== original.version)].filter(Boolean)) {
           phase('enumerate-version', version.id);
-          const state = await ui.version(version.id); if (!state) return selectionFailed('a model version could not be read', 'unreadable');
+          // A version with no row to open (#2305: older models sit in a submenu) is skipped and named, not fatal.
+          // The opening version is read as it stands, never opened: with no usable row for it there would be no way
+          // back. Another version is entered only while the opening version's row can bring the picker back, so a
+          // request that fails after leaving can still restore the chat's model. When it cannot, a model that lives
+          // elsewhere is refused as unreadable instead of moving the picker (Haz and CodeRabbit on #2307).
+          const state = version.id === original.version ? original : await ui.version(version.id, original.version);
+          if (!state) { skipped.push(version.id); continue; }
           for (const choice of state.choices) {
             seen.push(choice);
             const rank = choice.available ? modelRank(choice) : 0;
@@ -3752,9 +4043,15 @@ var CLF_DOM = (() => {
          * requested model — a missing model still refuses, because picking a different model is not a
          * rounding decision.
          */
+        // What a version that could not be read holds is unknown: a model found nowhere may be in it, and an
+        // effort missing from the readable ones may be in it, so neither is refused as absent or rounded.
+        const unreadable = () => { phase('enumerate-version', skipped[0]); return selectionFailed('a model version could not be read', 'unreadable'); };
+        if (skipped.length) trace.skippedVersions = skipped.slice(0, 16);
+        if (skipped.length && !offered.length) return unreadable();
         phase('resolve');
         let wantedEffort = effort;
         if (effort && offered.length && !offered.some(entry => entry.choice.effort === effort)) {
+          if (skipped.length) return unreadable();
           const ladder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
           const target = ladder.indexOf(effort);
           const efforts = [...new Set(offered.map(entry => entry.choice.effort))].filter(value => ladder.includes(value));
@@ -3772,13 +4069,15 @@ var CLF_DOM = (() => {
         // Latest/version entries may describe the same pair; distinct families may not.
         const rank = Math.max(0, ...candidates.map(candidate => candidate.rank));
         const matches = candidates.filter(candidate => candidate.rank === rank);
+        // An exact match may sit in a version that could not be read, and a display-name match must not stand in for it.
+        if (model && skipped.length && rank < 2) return unreadable();
         if (!matches.length) return selectionFailed(`${model ? `model ${String(model).slice(0, 30)}` : 'the current model'}${wantedEffort ? ` with ${wantedEffort}` : ''} is not offered; the picker offers ${offeredSummary(seen) || 'nothing readable'}`, 'not-offered');
         if (model && new Set(matches.map(candidate => candidate.choice.familyId)).size !== 1) return selectionFailed('more than one model matches the request', 'ambiguous-model');
         if (model && wantedEffort && new Set(matches.map(candidate => `${candidate.choice.id}\u0000${candidate.choice.effort}`)).size !== 1) return selectionFailed('more than one choice matches the request', 'ambiguous-choice');
         const wanted = matches.find(candidate => candidate.version === original.version && candidate.choice.bucket === original.currentBucket) || matches[0];
         const choice = wanted.choice; trace.resolved = pair(choice);
         phase('select-version', wanted.version);
-        const state = await ui.version(wanted.version);
+        const state = await ui.version(wanted.version, original.version);
         // Versions can change while traversing the UI. Revalidate before moving its slider.
         if (!state?.choices.some(next => next.bucket === choice.bucket && next.available && next.id === choice.id && next.effort === choice.effort)) return selectionFailed('the picker changed while it was read', 'changed');
         phase('select-effort', wanted.version);
@@ -3786,6 +4085,7 @@ var CLF_DOM = (() => {
         const confirmed = after?.choices.find(c => c.bucket === after.currentBucket);
         trace.selected = pair(confirmed);
         selected = stillCurrent() && confirmed?.available === true && confirmed.id === choice.id && confirmed.effort === choice.effort;
+        if (selected) { expectedChoice = choice; expectedVersion = wanted.version; }
         if (!selected) selectionFailed(!stillCurrent() ? 'the chat changed meanwhile'
           : `the picker showed ${confirmed ? `${String(confirmed.id).slice(0, 24)}/${confirmed.effort}` : 'nothing readable'} after choosing ${String(choice.id).slice(0, 24)}/${choice.effort}`, !stillCurrent() ? 'owner-lost' : 'mismatch');
       } finally {
@@ -3793,7 +4093,9 @@ var CLF_DOM = (() => {
           trace.restore = 'skipped';
           if (stillCurrent()) {
             trace.restore = 'failed'; phase('restore-version', original.version);
-            if (await ui.version(original.version)) {
+            // A picker that never left the opening version is already home, whichever view it shows.
+            const at = await ui.state();
+            if (at?.version === original.version || await ui.version(original.version)) {
               phase('restore-effort', original.version);
               const restored = await ui.bucket(original.currentBucket);
               const prior = original.choices.find(choice => choice.bucket === original.currentBucket);
@@ -3802,10 +4104,11 @@ var CLF_DOM = (() => {
             }
           }
         }
+        if (selected) nativeOwned = nativeOwned || nativeReasoningOwned();
         phase('close'); closed = trace.closed = await ui.close();
       }
       if (selected && !closed) return selectionFailed('the picker did not close', 'close-failed');
-      return selected && closed && stillCurrent();
+      return selected && closed && confirmAfterClose(expectedChoice, expectedVersion, nativeOwned);
     };
     try { result = await choose(); return result; }
     finally {
@@ -3873,8 +4176,12 @@ var CLF_DOM = (() => {
       new URL(link.href, location.href).origin === location.origin &&
       projectHomeId(new URL(link.href, location.href).pathname) === entry.id);
     return new Promise(resolve => {
+<<<<<<< f30e386c7205ce7eaa8294987dce49e3dedf3254
       let clicked = false, done = false, lastObservation = 'source-not-ready', residueClears = 0;
       let homeHydrating = false;
+=======
+      let clicked = false, done = false, lastObservation = 'source-not-ready', residueClears = 0, sourceResidueClears = 0;
+>>>>>>> 7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
       // Where the source chat was when the link was clicked, and how many times its own route
       // rewrite has since taken that click away.
       let clickedPath = '', reclicks = 0;
@@ -3907,7 +4214,7 @@ var CLF_DOM = (() => {
             // An earlier brief of the app's own that ChatGPT kept in this Project home (#2068).
             // ChatGPT can restore the draft after it was emptied, so this may happen again, a few times only.
             if (residueClears < 3 && clearResumeResidue()) { residueClears++; return check(); }
-            lastObservation = 'composer-not-ready';
+            lastObservation = `composer-not-ready:draft=${draftEvidence()}:clears=${residueClears}:chips=${mentionChipCount()}${draftSize()}`;
             return;
           }
           if (turns().some(turn => !onKeptPage(turn.node))) {
@@ -3956,7 +4263,10 @@ var CLF_DOM = (() => {
         // actual editor is mounted and ready.
         const source = composer();
         if (!source?.isConnected || !composerSubmitReady() || hasComposerAttachments()) {
-          lastObservation = 'source-not-ready';
+          // The source chat's composer can hold the app's own text that ChatGPT put back as a draft (the handoff
+          // request it just sent): emptied like the Project home's, never a person's.
+          if (source?.isConnected && sourceResidueClears < 3 && clearResumeResidue()) { sourceResidueClears++; return check(); }
+          lastObservation = `source-not-ready:draft=${draftEvidence()}:clears=${sourceResidueClears}:chips=${mentionChipCount()}${draftSize()}`;
           return;
         }
         const links = projectLinks();
@@ -4215,6 +4525,7 @@ var CLF_DOM = (() => {
     conversationId,
     conversationFromPath,
     conversationTitle,
+    confirmedConversationTitle,
     turns,
     presentationTurns,
     messages,

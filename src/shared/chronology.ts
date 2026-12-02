@@ -123,15 +123,18 @@ export function continuedRequestTurn(
 }
 
 /**
- * The turn a final assistant message settled in when a steered continuation
- * reused the same message id (#1301).
+ * The turn a consolidated assistant message belongs to when a steered continuation
+ * reused the same message id (#1301). Both a settled final and an unfinished message
+ * whose content sequence advances past a `continued` end move into that continuation.
  */
 export function effectiveFinalTurnId(turns: TimelineTurns | undefined, entry: Chronological): string | undefined {
   if (!entry.turnId || !turns) return entry.turnId ?? undefined;
   let currentId = responseTurnId(turns, entry.turnId);
   let candidate = turns[currentId];
-  if (candidate?.continued === true && entry.kind === 'assistant_message' && (entry.final === true || entry.state === 'final')) {
-    const finalAt = residenceOf(entry);
+  if (candidate?.continued === true && entry.kind === 'assistant_message') {
+    const isFinal = entry.final === true || entry.state === 'final';
+    if (!isFinal && entry.contentSeq === 0) return entry.turnId;
+    const finalAt = isFinal ? (settledPositionOf(entry) ?? authoredContentSeq(entry)) : authoredContentSeq(entry);
     const ordered = Object.entries(turns).sort(([, a], [, b]) => a.origin - b.origin);
     while (candidate?.continued === true && finalAt > (candidate.endOrigin ?? candidate.origin)) {
       const next = ordered.find(([, s]) => s.origin > candidate!.origin && s.origin >= (candidate!.endOrigin ?? candidate!.origin));
@@ -153,40 +156,62 @@ export function turnOpenAt(turns: TimelineTurns | undefined, at: number): string
   return found ? responseTurnId(turns, found) : undefined;
 }
 
-/** Store-owned, rebuildable identity projection. Raw events and MCP attribution stay intact. */
-export function applyTurnIdentity(identity: TurnIdentity, event: Chronological): void {
+/** Sets an own key, even a name like `__proto__`, as an object literal's computed key does. */
+function defineEntry<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+/**
+ * Store-owned, rebuildable identity projection. Raw events and MCP attribution stay intact.
+ *
+ * Each change replaces the two maps with a copy, so a reader holding the old map (the latest-question
+ * cache compares `timelineTurns` by identity) never sees it change. Copying the whole map for every
+ * call made replaying a long journal quadratic: 83 MB (22,000 calls) took 94 s. A replay builds the
+ * projection nobody else holds yet, so it passes `inPlace` and each event costs one assignment.
+ */
+export function applyTurnIdentity(identity: TurnIdentity, event: Chronological, options: { inPlace?: boolean } = {}): void {
+  const inPlace = options.inPlace === true;
   const origin = positionOf(event);
   if (event.kind === 'user_message' && event.messageId && !injectedUserMessage(event, identity.timelineTurns) &&
       (!identity.nativeQuestion || origin > identity.nativeQuestion.origin)) {
     identity.nativeQuestion = { messageId: event.messageId, origin };
   }
   let turns = identity.timelineTurns ?? {};
+  if (inPlace) identity.timelineTurns = turns;
+  const setTurn = (id: string, value: TimelineTurns[string]): void => {
+    if (inPlace) defineEntry(turns, id, value);
+    else identity.timelineTurns = turns = { ...turns, [id]: value };
+  };
   if (event.turnId && event.kind === 'turn_start' && !Object.hasOwn(turns, event.turnId)) {
-    identity.timelineTurns = turns = { ...turns, [event.turnId]: { origin, time: event.time,
-      ...(identity.nativeQuestion ? { questionId: identity.nativeQuestion.messageId } : {}) } };
+    setTurn(event.turnId, { origin, time: event.time,
+      ...(identity.nativeQuestion ? { questionId: identity.nativeQuestion.messageId } : {}) });
   } else if (event.turnId && event.kind === 'turn_start' && turns[event.turnId]?.endOrigin !== undefined &&
       origin > turns[event.turnId]!.endOrigin!) {
     // The turn reopened after an end its page reported too early (the same request kept calling
     // tools). Held as ended, untagged rows of its reopened stretch (worker reports) had no turn and
     // were drawn after its final answer (2026-10-12). It is open until its next end.
     const { endTime: _endTime, endOrigin: _endOrigin, ...open } = turns[event.turnId]!;
-    identity.timelineTurns = turns = { ...turns, [event.turnId]: open };
+    setTurn(event.turnId, open);
   } else if (event.turnId && event.kind === 'turn_end' && turns[event.turnId]) {
     const start = turns[event.turnId]!;
-    identity.timelineTurns = turns = { ...turns, [event.turnId]: { ...start,
+    setTurn(event.turnId, { ...start,
       endTime: Math.max(start.endTime ?? 0, event.time), endOrigin: Math.min(start.endOrigin ?? Infinity, origin),
-      ...(event.continued === true || start.continued ? { continued: true as const } : {}) } };
+      ...(event.continued === true || start.continued ? { continued: true as const } : {}) });
   }
   if (event.kind !== 'tool_call' || event.source !== 'mcp' || !event.turnId ||
       event.call?.attribution !== 'request_id' || !event.call.requestId || !event.call.conversationId) return;
   const { requestId, conversationId } = event.call;
   const requests = identity.requestTurns ?? {};
+  if (inPlace) identity.requestTurns = requests;
+  const setRequest = (value: RequestTurns[string]): void => {
+    if (inPlace) defineEntry(requests, requestId, value);
+    else identity.requestTurns = { ...requests, [requestId]: value };
+  };
   const held = recordedRequestTurn(requests, requestId, conversationId);
   let owner = responseTurnId(turns, event.turnId);
   if (held && responseTurnId(turns, held.turnId) !== owner &&
       continuedRequestTurn(turns, held.turnId, owner, event.time) === owner) {
     // The request continued into a newer turn (#1301): later calls of it belong there.
-    identity.requestTurns = { ...requests, [requestId]: { turnId: owner, conversationId, origin } };
+    setRequest({ turnId: owner, conversationId, origin });
     return;
   }
   const heldTurn = held ? turns[responseTurnId(turns, held.turnId)] : undefined;
@@ -199,29 +224,26 @@ export function applyTurnIdentity(identity: TurnIdentity, event: Chronological):
   }
   if (held && responseTurnId(turns, held.turnId) !== owner) {
     if (!overlappingRequestTurns(turns, held.turnId, owner, requests, requestId)) {
-      identity.requestTurns = { ...requests, [requestId]: null };
+      setRequest(null);
       return;
     }
     const prior = responseTurnId(turns, held.turnId);
     const earlier = turns[prior]!.origin <= turns[owner]!.origin ? prior : owner;
     const later = earlier === prior ? owner : prior;
-    const joined = { ...turns };
+    const joined: TimelineTurns = inPlace ? turns : { ...turns };
     for (const [id, turn] of Object.entries(turns)) {
-      if (id === later || turn.responseTurnId === later) joined[id] = { ...turn, responseTurnId: earlier };
+      if (id === later || turn.responseTurnId === later) defineEntry<TimelineTurns[string]>(joined, id, { ...turn, responseTurnId: earlier });
     }
     identity.timelineTurns = turns = joined;
     owner = earlier;
   }
   if (held === null) {
-    if (requests[requestId] !== null) identity.requestTurns = { ...requests, [requestId]: null };
+    if (requests[requestId] !== null) setRequest(null);
     return;
   }
   if (held && held.turnId === owner && held.origin <= origin) return;
-  identity.requestTurns = { ...requests, [requestId]: {
-    turnId: owner, conversationId, origin: Math.min(held?.origin ?? Infinity, origin)
-  } };
+  setRequest({ turnId: owner, conversationId, origin: Math.min(held?.origin ?? Infinity, origin) });
 }
-
 /** Derived from exact, already turn-owned MCP records. Null retains contradictory proof. */
 export type RequestTurns = Record<string, { turnId: string; conversationId: string; origin: number } | null>;
 
@@ -338,10 +360,16 @@ export function settledPositionOf(entry: Chronological): number | undefined {
  * last work heading. A final answer therefore lives where its final text was written, beside its
  * turn's end. Display order and turn identity keep `positionOf`.
  */
-export function residenceOf(entry: Chronological): number {
+/** Sequence of the latest authored content of an assistant message (`positionOf` when absent). */
+function authoredContentSeq(entry: Chronological): number {
   const position = positionOf(entry);
-  return entry.kind === 'assistant_message' && entry.final === true && typeof entry.contentSeq === 'number' && Number.isFinite(entry.contentSeq)
+  return entry.kind === 'assistant_message' && typeof entry.contentSeq === 'number' && Number.isFinite(entry.contentSeq)
     ? Math.max(position, entry.contentSeq) : position;
+}
+
+export function residenceOf(entry: Chronological): number {
+  return entry.kind === 'assistant_message' && entry.final === true
+    ? authoredContentSeq(entry) : positionOf(entry);
 }
 
 /**
@@ -468,8 +496,10 @@ export function chronological<T extends Chronological>(entries: readonly T[]): T
    * below it even when the paragraph was read later still: a hidden tab is read slowly.
    */
   const readBefore = new Map<T, number>();
-  const placeBefore = (group: readonly T[]): void => {
-    const paragraphs = group.filter(entry => entry.kind === 'assistant_message' && authoredTimeOf(entry) !== undefined)
+  const promotedTime = new Map<T, number>();
+  const sortPos = new Map<T, number>();
+  const placeBefore = (group: readonly T[], exclude: ReadonlySet<T>): void => {
+    const paragraphs = group.filter(entry => entry.kind === 'assistant_message' && !exclude.has(entry) && authoredTimeOf(entry) !== undefined)
       .sort((a, b) => position(a) - position(b) || a.seq - b.seq);
     // A call only moves above prose read live: the turn went on after it. A paragraph first seen
     // after a reload was read long after the work below it.
@@ -494,10 +524,12 @@ export function chronological<T extends Chronological>(entries: readonly T[]): T
   // canonical item, otherwise `seq`) rather than being flung to one end of its turn: a
   // missing timestamp is not evidence about when the thing happened.
   const byTime = (a: T, b: T): number => {
-    const apart = (readBefore.get(a) ?? authoredTimeOf(a) ?? a.time) - (readBefore.get(b) ?? authoredTimeOf(b) ?? b.time);
+    const apart =
+      (promotedTime.get(a) ?? readBefore.get(a) ?? authoredTimeOf(a) ?? a.time) -
+      (promotedTime.get(b) ?? readBefore.get(b) ?? authoredTimeOf(b) ?? b.time);
     return Number.isFinite(apart) && apart !== 0
       ? apart
-      : position(a) - position(b) || a.seq - b.seq;
+      : (sortPos.get(a) ?? position(a)) - (sortPos.get(b) ?? position(b)) || a.seq - b.seq;
   };
 
   const groups = new Map<number, T[]>();
@@ -523,14 +555,19 @@ export function chronological<T extends Chronological>(entries: readonly T[]): T
       if (end === undefined || entry.time <= end) inferredAnchor = activeAnchor;
     }
     let turnAnchor = entry.turnId ? anchors.get(entry.turnId) : undefined;
-    if (entry.kind === 'assistant_message' && (entry.final === true || entry.state === 'final')) {
-      if (entry.turnOrigin !== undefined && entry.turnOrigin !== null) {
-        // A projected final's origin is authoritative when present, even when it equals the original anchor.
+    if (entry.kind === 'assistant_message') {
+      const isFinal = entry.final === true || entry.state === 'final';
+      const at = isFinal ? (settledPositionOf(entry) ?? authoredContentSeq(entry)) : authoredContentSeq(entry);
+      if (entry.turnOrigin !== undefined && entry.turnOrigin !== null &&
+          (isFinal || (entryPosition < entry.turnOrigin && at >= entry.turnOrigin))) {
+        // A projected final's (or post-steer promoted streaming message's) origin is authoritative
+        // when present, while an ordinary streaming revision still yields to a newly proved lower
+        // turn anchor on its local turn.
         turnAnchor = entry.turnOrigin;
-      } else if (entry.turnId && continuedTo.has(entry.turnId)) {
+      } else if (entry.turnId && continuedTo.has(entry.turnId) && (isFinal || entry.contentSeq !== 0)) {
         const endInfo = turnEndOrigins.get(entry.turnId);
-        if (endInfo && residenceOf(entry) > endInfo.endOrigin) {
-          const terminalTurn = terminalContinuedTurn(entry.turnId, residenceOf(entry));
+        if (endInfo && at > endInfo.endOrigin) {
+          const terminalTurn = terminalContinuedTurn(entry.turnId, at);
           const terminalAnchor = anchors.get(terminalTurn);
           if (terminalAnchor !== undefined) turnAnchor = terminalAnchor;
         }
@@ -556,7 +593,29 @@ export function chronological<T extends Chronological>(entries: readonly T[]): T
     const group = groups.get(anchor)!;
     const isContinued = continuedAnchors.has(anchor) || group.some(entry => entry.kind === 'turn_end' && entry.continued === true);
     const ends = closing(group, isContinued);
-    placeBefore(group);
+    // A streaming message opened before this turn and updated after it started cannot rely on
+    // its pre-steer timestamp or origin inside the continuation; floor it by prior group items
+    // and tie-break by authoredContentSeq so it stays in live order until closing().
+    const promotedStreaming = new Set<T>();
+    for (const entry of group) {
+      if (entry.kind === 'assistant_message' && entry.final !== true && entry.state !== 'final' &&
+          position(entry) < anchor && authoredContentSeq(entry) > anchor) {
+        promotedStreaming.add(entry);
+        sortPos.set(entry, authoredContentSeq(entry));
+      }
+    }
+    placeBefore(group, promotedStreaming);
+    for (const entry of promotedStreaming) {
+      const at = sortPos.get(entry)!;
+      let floorTime = authoredTimeOf(entry) ?? entry.time;
+      for (const other of group) {
+        if (promotedStreaming.has(other) || other.kind === 'turn_end') continue;
+        if (position(other) > at) continue;
+        const otherTime = readBefore.get(other) ?? authoredTimeOf(other) ?? other.time;
+        if (Number.isFinite(otherTime) && (!Number.isFinite(floorTime) || otherTime > floorTime)) floorTime = otherTime;
+      }
+      if (Number.isFinite(floorTime)) promotedTime.set(entry, floorTime);
+    }
     group.sort((a, b) => rank(a, ends) - rank(b, ends) || byTime(a, b));
     out.push(...group);
   }

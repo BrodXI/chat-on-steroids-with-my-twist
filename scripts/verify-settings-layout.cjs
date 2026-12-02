@@ -16,6 +16,9 @@ app.whenReady().then(async () => {
   const bundle = await build({ configFile: false, logLevel: 'silent', build: { write: false,
     lib: { entry: path.join(root, 'src/renderer/usage.ts'), name: 'usageFixture', formats: ['iife'] } } });
   const code = (Array.isArray(bundle) ? bundle[0] : bundle).output.find(item => item.type === 'chunk').code;
+  const railBundle = await build({ configFile: false, logLevel: 'silent', build: { write: false,
+    lib: { entry: path.join(root, 'src/renderer/setup-rail-fit.ts'), name: 'railFit', formats: ['iife'] } } });
+  const railCode = (Array.isArray(railBundle) ? railBundle[0] : railBundle).output.find(item => item.type === 'chunk').code;
   const html = withoutScripts(fs.readFileSync(path.join(root, 'out/renderer/index.html'), 'utf8'))
     .replace('<head>', `<head><base href="${pathToFileURL(path.join(root, 'out/renderer/')).href}">`);
   const file = path.join(output, 'fixture.html'); fs.writeFileSync(file, html);
@@ -75,14 +78,16 @@ app.whenReady().then(async () => {
     for (const theme of ['dark', 'light']) for (const width of [900, 1440]) for (const zoom of [1, 1.25]) {
       win.setSize(width, 950); win.webContents.setZoomFactor(zoom);
       await js(`document.documentElement.dataset.theme = '${theme}'`);
-      for (const page of ['home', 'general', 'appearance', 'usage', 'setup', 'chat', 'activity']) {
+      for (const page of ['home', 'general', 'appearance', 'usage', 'setup', 'agents-goal', 'agents-models', 'agents-workers', 'agents-tools', 'agents-browser', 'activity']) {
         const result = await js(`(async () => {
-          for (const panel of document.querySelectorAll('.panel')) panel.classList.toggle('is-active', panel.dataset.panel === '${page}');
-          for (const button of document.querySelectorAll('#tabs button')) button.classList.toggle('is-sel', button.dataset.tab === ('${page}' === 'chat' ? 'settings' : '${page}'));
+          const agents = '${page}'.startsWith('agents-'), panelName = agents ? 'chat' : '${page}';
+          for (const panel of document.querySelectorAll('.panel')) panel.classList.toggle('is-active', panel.dataset.panel === panelName);
+          for (const button of document.querySelectorAll('#tabs button')) button.classList.toggle('is-sel', button.dataset.tab === '${page}');
+          if (agents) document.querySelector('.automation-content').dataset.agentsCurrent = '${page}'.slice('agents-'.length);
           for (const view of document.querySelectorAll('[data-view]')) view.hidden = view.dataset.view !== 'settings';
           // Real openChatView hides the composer for settings; this fixture has no chat runtime.
           document.getElementById('composer').hidden = true;
-          const panel = document.querySelector('[data-panel="${page}"]'); panel.scrollTop = 0;
+          const panel = document.querySelector('[data-panel="' + panelName + '"]'); panel.scrollTop = 0;
           // Layout checks measure settled geometry; hidden Chromium windows may throttle time.
           for (const animation of document.getAnimations()) if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
           const overflows = [...panel.querySelectorAll('.settings-page-content, .settings-surface, .pane')]
@@ -180,7 +185,7 @@ app.whenReady().then(async () => {
         if (zoom === 1) {
           await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
           fs.writeFileSync(path.join(output, `${theme}-${width}-${page}.png`), (await win.webContents.capturePage()).toPNG());
-          if (page === 'chat' && width === 1440) {
+          if (page === 'agents-tools' && width === 1440) {
             const autoSkill = await js(`(() => {
               const input = document.getElementById('autoSelectSkills');
               input.scrollIntoView({ block: 'center' });
@@ -215,6 +220,7 @@ app.whenReady().then(async () => {
     win.setSize(1440, 950); win.webContents.setZoomFactor(1);
     const review = await js(`(async () => {
       document.querySelectorAll('.panel').forEach(p => p.classList.toggle('is-active', p.dataset.panel === 'chat'));
+      document.querySelector('.automation-content').dataset.agentsCurrent = 'goal';
       for (const view of document.querySelectorAll('[data-view]')) view.hidden = view.dataset.view !== 'settings';
       document.documentElement.dataset.theme = 'dark';
       const input = document.getElementById('finishHoldOnStop'), label = input.closest('label');
@@ -223,12 +229,12 @@ app.whenReady().then(async () => {
       return { section: input.closest('.settings-surface').previousElementSibling.querySelector('h2').textContent,
         description: label.querySelector('em').textContent, checked: input.checked, visible: input.checkVisibility() };
     })()`);
-    assert.equal(review.section, 'Unfinished answers, Goal and Loop');
+    assert.equal(review.section, 'Goal');
     assert.ok(review.description.startsWith('When Goal reports completion'));
     assert.equal(review.checked, false);
     assert.equal(review.visible, true);
     fs.writeFileSync(path.join(output, 'goal-completion-review.png'), (await win.webContents.capturePage()).toPNG());
-    // Agents & automation shares the chat host. Exercise real dock layout classes,
+    // The Agents pages share the chat host. Exercise real dock layout classes,
     // including expanded/narrow/closing states, without starting a terminal process.
     for (const width of [760, 1440]) {
       win.setSize(width, 950); win.webContents.setZoomFactor(1);
@@ -307,7 +313,47 @@ app.whenReady().then(async () => {
       if (Math.abs(health.top - health.bottom) > 2) offCenter.push({ theme, element: 'Health figures', ink: health });
     }
     assert.deepEqual(offCenter, [], 'Glyphs and figures sit optically centered: ' + JSON.stringify(offCenter));
-    console.log('Settings layout passed: six pages, two themes, two widths, two zooms, live Usage renderer and long folder paths, centered marks.');
+    // A compact window (2026-11-27 audit of 12 languages): the Setup rail's labels were cut to four letters
+    // ("Брау…", "Дост…") with eight steps in under 400 px, and below 760 px the labels were removed with display:none,
+    // which also removed the steps' names for a screen reader. A label is shown whole or kept off screen, never cut,
+    // and the settings search placeholder, which is longer than the compact sidebar in French, German, Russian and
+    // Portuguese, ends in an ellipsis instead of a half letter.
+    await js(railCode);
+    await showPage('setup');
+    await js(`window.refitRail = railFit.watchSetupRailLabels(document.querySelector('.setup-rail')); 0`);
+    // The step names of each language, as two fixed scripts: nothing is built from a value.
+    const setNames = {
+      russian: `(() => { const names = ['Браузер', 'Папка', 'Доступ', 'Туннель', 'API-ключ', 'Подключение', 'ChatGPT', 'Готово'];
+        document.querySelectorAll('.setup-rail .setup-rail-label').forEach((label, index) => { label.textContent = names[index] ?? label.textContent; });
+        document.getElementById('setupProgressText').textContent = 'Выполнены все 7 шагов'; })()`,
+      english: `(() => { const names = ['Browser', 'Folder', 'Access', 'Tunnel', 'API key', 'Connect', 'ChatGPT', 'Ready'];
+        document.querySelectorAll('.setup-rail .setup-rail-label').forEach((label, index) => { label.textContent = names[index] ?? label.textContent; });
+        document.getElementById('setupProgressText').textContent = 'All 7 steps done'; })()`
+    };
+    for (const [width, height, language, whole] of [[820, 656, 'russian', false], [1000, 700, 'russian', false], [700, 560, 'english', false], [1440, 950, 'english', true]]) {
+      win.setSize(width, height); win.webContents.setZoomFactor(1);
+      await showPage('setup');
+      // The labels and the progress line a window shows in that language, in the same markup.
+      await js(setNames[language]);
+      await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100))))`);
+      const rail = await js(`(() => [...document.querySelectorAll('.setup-rail li:not([hidden]) button')].map(button => {
+        const label = button.querySelector('.setup-rail-label'), box = label.getBoundingClientRect(), style = getComputedStyle(label);
+        return { name: label.textContent.trim(), whole: label.scrollWidth <= label.clientWidth + 1, width: Math.round(box.width), height: Math.round(box.height),
+          named: style.display !== 'none' && style.visibility !== 'hidden', compact: label.closest('.setup-rail').classList.contains('is-compact') };
+      }))()`);
+      assert.ok(rail.length >= 7, `The rail has its steps at ${width} px`);
+      for (const step of rail) {
+        const keptOffScreen = step.width <= 1 && step.height <= 1;
+        assert.ok(step.named, `At ${width} px the "${step.name}" step still has a name for a screen reader: ${JSON.stringify(step)}`);
+        assert.ok(step.whole || keptOffScreen, `At ${width} px the "${step.name}" step label is shown whole or kept off screen, not cut: ${JSON.stringify(step)}`);
+        // Labels that fit stay: the rail is not emptied of its names whenever the window is not wide.
+        if (whole) assert.ok(!step.compact && step.width > 1, `At ${width} px labels that fit are shown: ${JSON.stringify(step)}`);
+      }
+      await js(`document.getElementById('settingsFind').placeholder = 'Rechercher dans les paramètres de l\\u2019application complète…'`);
+      const find = await js(`getComputedStyle(document.getElementById('settingsFind')).textOverflow`);
+      assert.equal(find, 'ellipsis', `At ${width} px a placeholder longer than the search box ends in an ellipsis`);
+    }
+    console.log('Settings layout passed: six pages, two themes, two widths, two zooms, live Usage renderer and long folder paths, centered marks, compact Setup rail and search box.');
   } finally { win.destroy(); }
   app.exit(0);
 }).catch(error => { console.error(error); app.exit(1); });
