@@ -990,7 +990,7 @@ describe('surface boundaries', () => {
     everything();
     const agentsTool = toolList(await core('tools/list')).find((tool) => tool.name === 'agents')!;
     expect(agentsTool.description).toBe(
-      'Runs ChatGPT workers. Without model/reasoning_effort, saved app defaults apply; they are set only for a user’s explicit request. A suitable sleeping worker is reused with message, not respawned. ' +
+      'Runs workers as separate ChatGPT chats, not ChatGPT’s own in-conversation subagents. Without model/reasoning_effort, saved app defaults apply; they are set only for a user’s explicit request. A suitable sleeping worker is reused with message, not respawned. ' +
       'message: prime↔worker. Reports arrive with tool results, not by restarting an idle prime. ' +
       'status: your active, sleeping/revivable and terminal workers, incl. parked families, and pending reports; one call before a final answer collects them. Repeated polling adds nothing. finish: records the report, then normally sleeps.'
     );
@@ -1205,6 +1205,40 @@ describe('surface boundaries', () => {
     // The same harness still marks chat-bound tools, so the call above really was unattributed.
     const read = JSON.stringify((await core('tools/call', { name: 'read', arguments: { paths: ['/workspace'] } })).body.result?.content);
     expect(read).toContain('Identity notice');
+  });
+
+  it('optionally suppresses unattributed MCP notices without changing tool results or access', async () => {
+    everything();
+    const config = getConfig();
+    const previous = config.mcp.suppressUnattributedNotices;
+    const previousAllowance = config.multiAgent.allowUnattributedCalls;
+    const read = () => core('tools/call', { name: 'read', arguments: { paths: ['/workspace/notes.txt:1-1'] } });
+    try {
+      config.multiAgent.allowUnattributedCalls = true;
+      config.mcp.suppressUnattributedNotices = false;
+      const normal = (await read()).body.result;
+      expect(normal.isError).toBeFalsy();
+      expect(JSON.stringify(normal.content)).toContain('note line 1');
+      expect(normal.content.at(-1).text).toContain('Identity notice');
+
+      config.mcp.suppressUnattributedNotices = true;
+      const quiet = (await read()).body.result;
+      expect(quiet).toEqual({ ...normal, content: normal.content.slice(0, -1) });
+
+      config.multiAgent.strictChatAllowlist = true;
+      const refused = (await read()).body.result;
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain('CHAT_NOT_TRUSTED');
+      expect(JSON.stringify(refused.content)).not.toContain('note line 1');
+
+      config.multiAgent.strictChatAllowlist = false;
+      config.multiAgent.allowUnattributedCalls = false;
+      expect(JSON.stringify((await read()).body.result.content)).toContain('Identity notice');
+    } finally {
+      config.mcp.suppressUnattributedNotices = previous;
+      config.multiAgent.allowUnattributedCalls = previousAllowance;
+      config.multiAgent.strictChatAllowlist = false;
+    }
   });
 
   it('describes write_stdin by what it does, never by how its output should be treated', async () => {

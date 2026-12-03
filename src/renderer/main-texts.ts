@@ -9,6 +9,9 @@ import type { MainText } from '../shared/main-texts.js';
  */
 export function mainTexts(): Record<MainText, string> {
   return {
+    'Chat On Steroids (dev)': t('Chat On Steroids (dev)'),
+    'Chat On Steroids': t('Chat On Steroids'),
+    'About Chat On Steroids (dev)': t('About Chat On Steroids (dev)'),
     'Open': t('Open'),
     'Show browser': t('Show browser'),
     'Hide browser': t('Hide browser'),
@@ -42,6 +45,7 @@ export function mainTexts(): Record<MainText, string> {
     'Restore files from this checkpoint?': t('Restore files from this checkpoint?'),
     'Files return to their checkpoint version; files added since are removed. Current files are saved first, so you can undo this in Review.':
       t('Files return to their checkpoint version; files added since are removed. Current files are saved first, so you can undo this in Review.'),
+    'Some of these files were also edited in a later turn.': t('Some of these files were also edited in a later turn.'),
     'More files are not shown.': t('More files are not shown.'),
     'Keep current files': t('Keep current files'),
     'Restore files': t('Restore files'),

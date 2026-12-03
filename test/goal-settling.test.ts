@@ -11,7 +11,12 @@ const script = readFileSync(fileURLToPath(new URL('../extension/content.js', imp
 const start = script.indexOf('  async function watchGoalTurn(ended, forTurn) {');
 const end = script.indexOf('\n  /**\n   * Asks again about a turn', start);
 if (start < 0 || end < 0) throw new Error('Goal watcher source boundary changed');
-const watcherSource = script.slice(start, end);
+const idleStart = script.indexOf('  function goalIdled() {');
+const idleEnd = script.indexOf('\n  /**', idleStart);
+if (idleStart < 0 || idleEnd < 0) throw new Error('Goal idle callback source boundary changed');
+const watcherSource = script.slice(start, end) + '\n' + script.slice(idleStart, idleEnd);
+
+type OwedTurn = { ended: unknown; outcome: string; endedTurnId: string; forId: string; forEpoch: number };
 
 function harness(toolDurationMs: number, abandonAtMs = Infinity, compactAtMs = Infinity, navigateAtMs = Infinity) {
   let clock = 0;
@@ -19,10 +24,15 @@ function harness(toolDurationMs: number, abandonAtMs = Infinity, compactAtMs = I
   let draftCalls = 0;
   let phase = '';
   let alive = true;
+  let owed: OwedTurn | null = null;
+  const replayed: string[] = [];
   const context = {
     get goalBusy() { return busy; },
     set goalBusy(value: boolean) { busy = value; },
     get alive() { return alive; },
+    get goalOwedTurn() { return owed; },
+    set goalOwedTurn(value: OwedTurn | null) { owed = value; },
+    noteGoalTurn: (_ended: unknown, _outcome: string, turnId: string) => { replayed.push(turnId); },
     conversationId: 'chat-A',
     epoch: 1,
     goalTurnId: 'turn-A' as string | null,
@@ -55,6 +65,9 @@ function harness(toolDurationMs: number, abandonAtMs = Infinity, compactAtMs = I
     (ended: unknown, turnId: string) => Promise<void>;
   return {
     run: () => watcher({}, 'turn-A'),
+    owe: (turn: OwedTurn) => { owed = turn; },
+    replayed: () => [...replayed],
+    owed: () => owed,
     snapshot: () => ({ clock, busy, draftCalls, phase, turn: context.goalTurnId, ticket: context.goalTicketId })
   };
 }
@@ -80,9 +93,27 @@ describe('Goal/Loop page settling', () => {
     expect(test.snapshot()).toMatchObject({ busy: false, draftCalls: 0, turn: null, ticket: null, phase: '' });
   });
 
+  it('replays a finished turn that became owed while the watcher owned the lock', async () => {
+    const test = harness(0);
+    test.owe({ ended: {}, outcome: 'finished', endedTurnId: 'turn-next', forId: 'chat-A', forEpoch: 1 });
+    await test.run();
+    expect(test.snapshot().draftCalls).toBe(1);
+    expect(test.replayed()).toEqual(['turn-next']);
+    expect(test.owed()).toBeNull();
+  });
+
+  it('does not replay an owed turn from a different conversation or epoch', async () => {
+    const test = harness(0);
+    test.owe({ ended: {}, outcome: 'finished', endedTurnId: 'turn-old', forId: 'chat-B', forEpoch: 0 });
+    await test.run();
+    expect(test.replayed()).toEqual([]);
+    expect(test.owed()).toBeNull();
+  });
+
   it('does not unlock automation belonging to a newer navigation epoch', async () => {
     const test = harness(Infinity, Infinity, Infinity, 2000);
     await test.run();
     expect(test.snapshot()).toMatchObject({ busy: true, draftCalls: 0, turn: 'turn-B' });
+    expect(test.replayed()).toEqual([]);
   });
 });
