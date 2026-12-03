@@ -10,11 +10,11 @@ jobs:
   checks:
     name: Typecheck and focused integration tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: f0b01c433fb7d458a714713dedbc2dd8ab6d16a0
+          ref: 7b9552699383db5a3333fafc13a0847c64cf85ff
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -23,27 +23,60 @@ jobs:
       - run: npm ci
       - name: Verify privacy and types
         run: |
-          test "$(git rev-parse HEAD)" = "f0b01c433fb7d458a714713dedbc2dd8ab6d16a0"
+          test "$(git rev-parse HEAD)" = "7b9552699383db5a3333fafc13a0847c64cf85ff"
           npm run verify:privacy
           npm run typecheck
       - name: Focused regression tests (bounded execution)
         run: npx vitest run --maxWorkers=2 --exclude test/chatgpt-dom-input.test.ts test/goal-settling.test.ts test/handoff-answer-recovery.test.ts test/recorded-handoff-recovery.test.ts test/project-compact-send.test.ts test/windows-admin-launch.test.ts test/renderer-i18n.test.ts test/extension.test.ts test/firefox-extension-package.test.ts test/continuation-marker.test.ts test/continuation.test.ts test/chatgpt-dom-input.test.ts test/prompt-watches.test.ts test/scheduled-runs.test.ts test/control-api-actions.test.ts test/unified-exec-output-stream.test.ts test/feature-parity.test.ts test/stalled-work-foreground.test.ts test/bridge-done-repair-silence.test.ts
       - name: Model picker and custom feature regression tests
         run: npx vitest run --maxWorkers=2 test/chat-model-policy.test.ts test/chat-models.test.ts test/model-picker-state.test.ts test/model-catalog-workflow.test.ts test/renderer-chat-models.test.ts test/resume-model.test.ts test/goal-helper-model.test.ts test/project-import.test.ts test/project-import-dialogs.test.ts test/projects.test.ts test/config.test.ts test/recovery-message.test.ts test/session-input.test.ts test/icon-font.test.ts
-      - name: Upstream v2.1.58 changed-surface regressions
-        run: npx vitest run --maxWorkers=2 test/bridge.test.ts test/browser-control-extension.test.ts test/content-script.test.ts test/desktop-input-maintenance.test.ts test/goal.test.ts test/input-delivery-integration.test.ts test/packaging.test.ts test/renderer-layout.test.ts test/renderer-timeline.part2.test.ts test/shell-compat.test.ts
       - name: Project entry readiness tests (isolated from extension load)
         run: npx vitest run --maxWorkers=1 test/chatgpt-dom-input.test.ts
 
+  upstream-regressions:
+    name: Isolated regression (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: bridge
+            files: test/bridge.test.ts
+          - suite: content-script
+            files: test/content-script.test.ts
+          - suite: renderer
+            files: test/renderer-layout.test.ts test/renderer-timeline.part2.test.ts
+          - suite: input-and-goal
+            files: test/input-delivery-integration.test.ts test/goal.test.ts test/desktop-input-maintenance.test.ts
+          - suite: shell-and-packaging
+            files: test/shell-compat.test.ts test/packaging.test.ts test/browser-control-extension.test.ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7b9552699383db5a3333fafc13a0847c64cf85ff
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = "7b9552699383db5a3333fafc13a0847c64cf85ff"
+      - name: Run all assigned tests with per-test output
+        env:
+          TEST_FILES: ${{ matrix.files }}
+        run: npx vitest run --maxWorkers=1 --reporter=verbose --reporter=default $TEST_FILES
+
   browser-extensions:
-    needs: checks
+    needs: [checks, upstream-regressions]
     name: Build Chrome and Firefox companion extensions
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: f0b01c433fb7d458a714713dedbc2dd8ab6d16a0
+          ref: 7b9552699383db5a3333fafc13a0847c64cf85ff
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -66,14 +99,14 @@ jobs:
           retention-days: 7
 
   windows-installer:
-    needs: checks
+    needs: [checks, upstream-regressions]
     name: Build Windows x64 and smoke-test packaged runtime
     runs-on: windows-2025
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: f0b01c433fb7d458a714713dedbc2dd8ab6d16a0
+          ref: 7b9552699383db5a3333fafc13a0847c64cf85ff
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
