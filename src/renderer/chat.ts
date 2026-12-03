@@ -2552,7 +2552,7 @@ function paintSessions(): void {
     heading.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
     const label = el('span', 'project-name', () => project?.name ?? t("Unavailable project"));
     ui(heading, 'title', () => project ? projectTooltip(project) : t("Unavailable project"));
-    heading.append(icon(project?.githubOnly ? 'i-git-branch' : 'i-folder'), label);
+    heading.append(icon(project?.githubOnly ? 'i-github' : 'i-folder'), label);
     if (project?.remote) {
       // A folder on a server (#1469): the address is the hover text, the badge says how it is reached.
       const badge = el('span', 'project-badge', () => 'SSH');
@@ -10262,7 +10262,7 @@ export function initChat(next: Deps): void {
       items: () => [
         { action: 'add-local-project', label: () => t('Folder on this computer…'), icon: 'i-folder', run: () => void addLocalProject() },
         { action: 'add-ssh-project', label: () => t('Folder on a server (SSH)…'), icon: 'i-terminal', run: () => { sshDialogGeneration = selectionGeneration; sshProjectDialog.open(); } },
-        { action: 'add-github-project', label: () => t('GitHub repository…'), icon: 'i-git-branch', run: () => { githubProjectGeneration = selectionGeneration; importDialogs.openGithub(); } },
+        { action: 'add-github-project', label: () => t('GitHub repository…'), icon: 'i-github', run: () => { githubProjectGeneration = selectionGeneration; importDialogs.openGithub(); } },
         { action: 'sync-chatgpt-projects', label: () => t('Sync ChatGPT web Projects…'), icon: 'i-loop', separated: true, run: () => void importDialogs.openChatgpt() }
       ]
     });

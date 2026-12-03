@@ -74,6 +74,7 @@
 .ph.ph-folder-simple::before { content: '\e25a'; }
 .ph.ph-gear-six::before { content: '\e272'; }
 .ph.ph-git-branch::before { content: '\e278'; }
+.ph.ph-github-logo::before { content: '\e576'; }
 .ph.ph-git-diff::before { content: '\e27c'; }
 .ph.ph-globe-hemisphere-west::before { content: '\e28c'; }
 .ph.ph-house::before { content: '\e2c2'; }

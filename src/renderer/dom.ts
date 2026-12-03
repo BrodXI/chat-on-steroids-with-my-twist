@@ -43,6 +43,7 @@ const ICONS: Readonly<Record<string, string>> = {
   'i-gear': 'gear-six',
   'i-group': 'folder-simple',
   'i-git-branch': 'git-branch',
+  'i-github': 'github-logo',
   'i-git-diff': 'git-diff',
   'i-globe': 'globe-hemisphere-west',
   'i-home': 'house',

@@ -127,11 +127,15 @@ it('creates a GitHub tool-only project without cloning, approving roots, or touc
   const opening = await prepareSessionPrompt('Read the README', { sessionId: session.id });
   const directlySelected = await prepareSessionPrompt('Open issues', { projectId: project.id });
   expect(directlySelected).toContain('GitHub-only CoS project: https://github.com/Owner/Repo');
+  expect(directlySelected).toContain('This project is on this repo: https://github.com/Owner/Repo');
+  expect(opening).toContain('This project is on this repo: https://github.com/Owner/Repo');
   expect(opening).toContain('GitHub-only CoS project: https://github.com/Owner/Repo');
   expect(opening).toContain('connected GitHub tool/plugin');
   expect(opening).toContain('Never clone, download, or use the local filesystem');
   expect(opening).not.toContain('Selected project directory:');
-  expect((await prepareSkillFollowup('Continue', 'Continue', undefined, { sessionId: session.id }, true))).toContain('GitHub-only CoS project');
+  const followup = await prepareSkillFollowup('Continue', 'Continue', undefined, { sessionId: session.id }, true);
+  expect(followup).toContain('GitHub-only CoS project');
+  expect(followup).toContain('This project is on this repo: https://github.com/Owner/Repo');
   expect(await fs.readdir(approved)).toEqual(before);
 });
 

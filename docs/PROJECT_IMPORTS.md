@@ -7,7 +7,10 @@ Open the **Projects +** menu (or the Inbox project **+**) to find both imports.
 Choose **GitHub repository…** and enter a repository root URL such as
 `https://github.com/owner/repo` or `git@github.com:owner/repo.git`.
 CoS creates a **GitHub-only Project** with instructions directing the agent to the
-connected GitHub tool for that exact repository. It does not automatically create
+connected GitHub tool for that exact repository. The generated project instructions
+start with "This project is on this repo: https://github.com/owner/repo".
+The Projects sidebar displays the GitHub logo, rather than a folder or branch icon.
+It does not automatically create
 a new native ChatGPT Project.
 
 - No Git installation, local folder picker, disk checkout, repository cloning or
