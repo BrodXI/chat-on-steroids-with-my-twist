@@ -92,7 +92,7 @@ import { MAX_GOAL_SYSTEM_PROMPT_CHARS } from '../shared/goal.js';
 import { DEFAULT_HANDOFF_LENGTH, HANDOFF_LENGTHS, MAX_HANDOFF_PROMPT_CHARS } from '../shared/handoff.js';
 import { CUSTOM_CONTINUE_MAX_CHARS } from '../shared/recovery.js';
 import { applySettings, connect, disconnect, getStatus, onStatusChange, rememberRunningSurfaceTokens } from './connection.js';
-import { effectiveCapabilities, getConfig, updateConfig, MAX_MCP_INSTRUCTIONS_CHARS, browserBridgePortSchema, settingsRecovered } from './config.js';
+import { effectiveCapabilities, getConfig, updateConfig, MAX_MCP_INSTRUCTIONS_CHARS, browserBridgePortSchema, idleTabCloseMinutesSchema, settingsRecovered } from './config.js';
 import { UI_LANGUAGES } from '../shared/ui-language.js';
 import { CHATGPT_PROJECT_ID, PROJECT_COLORS } from '../shared/projects.js';
 import { chatgptProjectChoices } from './chatgpt-project-catalog.js';
@@ -114,7 +114,7 @@ import type { WorkerWorktreeCleanupOffer } from '../shared/session.js';
 import { unifiedExecManager } from './codex/manager.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import { RESERVED_ROOT_NAMES, uniqueRootName, validateNewRoot, SandboxError, resolvePath } from './sandbox.js';
-import { addProject, addRemoteProject, createChatgptProjectFor, linkChatgptProject, unlinkChatgptProject, expireArmedProjectCreates, getSessionProject, listProjects, localProjectPath, moveChatWithGroup, onProjectLinkChange, projectWorkspace, relatedFolderViews, removeProject, retryProjectCreate, setProjectColor, setProjectSecretsShieldOff, setRelatedFolders } from './projects.js';
+import { addGitHubProject, addProject, addRemoteProject, createChatgptProjectFor, linkChatgptProject, unlinkChatgptProject, expireArmedProjectCreates, getSessionProject, listProjects, localProjectPath, moveChatWithGroup, onProjectLinkChange, projectWorkspace, relatedFolderViews, removeProject, retryProjectCreate, setProjectColor, setProjectSecretsShieldOff, setRelatedFolders, syncChatgptProjects } from './projects.js';
 import { createProjectEntry, listProjectDirectory, previewProjectFile, projectFileTarget, renameProjectEntry, revalidateProjectFileTarget, saveProjectTextFile, serverFileSnapshot } from './project-files.js';
 import { ProjectFileWatchSet } from './project-file-watcher.js';
 import { ProjectGitWatchSet, readProjectGitDiff, readProjectGitSnapshot } from './project-git.js';
@@ -293,6 +293,7 @@ const settingsPatch = z.object({
     finishLeadMinutes: z.number().int().min(3).max(5).optional(),
     backgroundChats: z.boolean().optional(),
     backgroundPlacement: z.enum(['window', 'group']).optional(),
+    idleTabCloseMinutes: idleTabCloseMinutesSchema.optional(),
     followUp: z.enum(['steer', 'queue']).optional(),
     enterSends: z.boolean().optional(),
     browserBridgePort: browserBridgePortSchema.optional(),
@@ -546,6 +547,7 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       finishLeadMinutes: pick(current.ui.finishLeadMinutes, base.ui.finishLeadMinutes, wanted.ui.finishLeadMinutes),
       backgroundChats: pick(current.ui.backgroundChats, base.ui.backgroundChats, wanted.ui.backgroundChats),
       backgroundPlacement: pick(current.ui.backgroundPlacement, base.ui.backgroundPlacement, wanted.ui.backgroundPlacement),
+      idleTabCloseMinutes: pick(current.ui.idleTabCloseMinutes, base.ui.idleTabCloseMinutes, wanted.ui.idleTabCloseMinutes),
       followUp: pick(current.ui.followUp, base.ui.followUp, wanted.ui.followUp),
       enterSends: pick(current.ui.enterSends, base.ui.enterSends, wanted.ui.enterSends),
       browserBridgePort: wanted.ui.browserBridgePort === undefined ? current.ui.browserBridgePort
@@ -1485,6 +1487,33 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     // Its native ChatGPT Project is created by the browser; tell it there is work.
     if (project.chatgpt?.state === 'requested') wakeBrowserWork();
     return project;
+  });
+  // GitHub-only projects are catalog metadata. Never clone, pick a folder or approve roots.
+  handle('projects:github-add', async payload => {
+    const { url } = z.object({ url: z.string().min(1).max(300) }).strict().parse(payload);
+    const project = await addGitHubProject(url);
+    push('session:changed');
+    return project;
+  });
+  // Sync selected native ChatGPT Projects, or every listed Project. The browser extension already
+  // reports the current workspace catalog; only their ids/names are imported, never chat contents.
+  handle('projects:chatgpt-sync', async payload => {
+    const { ids } = z.object({ ids: z.array(z.string().regex(CHATGPT_PROJECT_ID)).max(200).optional() }).strict().parse(payload ?? {});
+    if (ids?.length === 0) throw new Error('Select at least one ChatGPT Project');
+    if (!(await chatgptProjectChoices()).length) throw new Error('No ChatGPT Projects found. Open chatgpt.com and refresh its Projects sidebar.');
+    const window = getWindow();
+    if (!window) throw new Error('No window');
+    const result = await dialog.showOpenDialog(window, { ...dialogLabel('Choose a project folder for ChatGPT'), properties: ['openDirectory'] });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const folder = result.filePaths[0];
+    try { await resolvePath(getConfig().roots, folder); }
+    catch (error) {
+      if (!(error instanceof SandboxError)) throw error;
+      push('state:changed', await approveRoot(folder));
+    }
+    const synced = await syncChatgptProjects(folder, ids);
+    if (synced.created.length || synced.updated.length) push('session:changed');
+    return synced;
   });
   // A folder on a server (#1469): the address and folder as typed; the server is asked once.
   handle('projects:addRemote', async payload => {

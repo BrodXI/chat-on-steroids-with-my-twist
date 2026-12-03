@@ -16,7 +16,7 @@ import { assertSessionNotRemoving } from './removal.js';
 import { noteEditReplacement, noteEditReplacements } from './edits.js';
 import { userPromptText } from '../../shared/user-prompt.js';
 import type { SessionEvent } from '../../shared/session.js';
-import { assignSessionProject, getProject, getSessionProject, localProjectPath, projectWorkspace } from '../projects.js';
+import { assignSessionProject, getProject, getSessionProject, localProjectPath, projectFolderOrNull, validateProjectContext } from '../projects.js';
 import { isChatBlocked } from './blocked-chats.js';
 import { wakeBrowserWork } from '../browser-wake.js';
 import os from 'node:os';
@@ -117,7 +117,7 @@ const entrySchema = inputArgs.extend({
   openingReopenedTab: z.string().min(1).max(220).optional().catch(undefined),
   /** The question that Continue continues, still checked until it is sent (CodeRabbit on #1960). */
   continuesQuestionId: z.string().max(200).optional(),
-  recovery: z.object({ questionId: z.string(), episode: z.string().max(200).optional(), deliveryTimeout: z.literal(true).optional(), postReloadError: z.literal(true).optional(), pro: z.boolean(), busyUntil: z.number(), phase: z.enum(['ready', 'stopping', 'reloading', 'resumed']), reloadOwner: z.string().optional(),
+  recovery: z.object({ questionId: z.string(), episode: z.string().max(200).optional(), deliveryTimeout: z.literal(true).optional(), postReloadError: z.literal(true).optional(), idleSilence: z.literal(true).optional(), pro: z.boolean(), busyUntil: z.number(), phase: z.enum(['ready', 'stopping', 'reloading', 'resumed']), reloadOwner: z.string().optional(),
     /** First release of an unbroken run of pages withdrawing this Continue before Send (#820). */
     withdrawnSince: z.number().optional(),
     /** Completed bounded pre-Send retry bursts. Never confers Send authorization. */
@@ -1285,7 +1285,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       ...(injectionOwner ? { toolTurnId: injectionOwner.turnId } : {}), ...(transportIntent ? { transportIntent } : {}),
       ...(!scheduled && requestedMode !== input.mode ? { requestedMode } : {}), ...(finishOwner ? { finishOwner } : {}), state: 'queued', owner: null, createdAt: Date.now(), conversationId: null };
     if (input.projectId) {
-      await projectWorkspace(input.projectId);
+      await validateProjectContext(input.projectId);
       if (input.sessionId) {
         const session = await getSession(input.sessionId);
         if (session?.projectId !== input.projectId) throw new Error('Message project does not match the session');
@@ -1296,7 +1296,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       !finishOwner && !input.stages?.length;
     if (getConfig().ui.autoSelectSkills === true && authoredOrdinary && invokedSkills(input.text).length === 0) {
       const folder = input.sessionId ? await getSessionProject(input.sessionId)
-        : input.projectId ? await projectWorkspace(input.projectId) : null;
+        : input.projectId ? await projectFolderOrNull(input.projectId) : null;
       entry.autoSkills = await autoSelectManagedSkills(input.text, { projectPath: localProjectPath(folder) });
     }
     if (retryOpening) { entry.opening = true; entry.requestedSessionId = input.sessionId; }
@@ -1503,6 +1503,23 @@ async function publishHistory(): Promise<void> {
     catch { /* the durable delivery receipt remains; canonical retry is idempotent */ }
   }
 }
+/** Cancel only scheduled deliveries that have not yet been authorized to Send.
+ * Keep all authorized/ambiguous deliveries as durable receipts, never claim to unsend them. */
+export function retireUnsentCompactedScheduledInputs(sessionId: string, scheduleId: string): Promise<number> {
+  return serial(async () => {
+    const rows = await load();
+    const candidates = rows.filter(row => row.sessionId === sessionId && row.scheduled?.scheduleId === scheduleId &&
+      (row.state === 'queued' || row.state === 'browser') && row.sendAuthorizedAt === undefined);
+    if (!candidates.length) return 0;
+    const ids = new Set(candidates.map(row => row.id));
+    await commit(rows.map(row => ids.has(row.id) ? {
+      ...row, state: 'cancelled' as const, cancelledByUser: true, owner: null,
+      error: 'Unsent scheduled message cancelled after Compact & Resume.'
+    } : row));
+    return ids.size;
+  });
+}
+
 export function cancelInput(id: string): Promise<boolean> {
   return serial(async () => {
     const current = await load();
@@ -1961,7 +1978,7 @@ async function recoveryInvalidReason(row: InputEntry): Promise<string | null> {
   // A confirmed reload for an explicitly recoverable error proves the interrupted
   // answer independently of any local MCP call. Inferred silence still requires
   // attributed work, so idle chats cannot invent a new question.
-  if (!row.recovery.deliveryTimeout && !row.recovery.postReloadError &&
+  if (!row.recovery.deliveryTimeout && !row.recovery.postReloadError && !row.recovery.idleSilence &&
       !await questionHasMcpCall(row.sessionId, boundary.conversationId, boundary.turnId))
     return 'the source has no confirmed local tool call';
   if (await readCompletedFinal(row.sessionId, boundary.conversationId)) return 'the complete answer arrived';
@@ -1979,7 +1996,7 @@ const recoveryRefusalsTold = new Set<string>();
 /** Shared unfinished-response ticket; mode policy belongs to the bridge hook. */
 export function fileRecoveryInput(sessionId: string, conversationId: string, turnId: string, pro: boolean,
   currentOwner: () => boolean, busyUntil = Date.now() + recoveryBusyMs(pro), episode = `turn:${turnId}`,
-  deliveryTimeout = false, postReloadWait = false): Promise<boolean> {
+  deliveryTimeout = false, postReloadWait = false, idleSilence = false): Promise<boolean> {
   // Every refusal says why, once per turn and reason. Silent refusals cost a stopped chat its
   // only automatic restart with nothing anywhere naming the cause (2026-09-26: a prime's restart
   // was refused twice and the log said only that the chat had stopped).
@@ -2021,7 +2038,8 @@ export function fileRecoveryInput(sessionId: string, conversationId: string, tur
       mode: 'after-turn', dueAt: now, createdAt: now, model: null, reasoningEffort: null,
       text: recoveryMessage({ playful: getConfig().ui.playfulContinue === true, custom: getConfig().ui.customContinue }),
       recovery: { questionId: question.messageId, episode, ...(deliveryTimeout ? { deliveryTimeout: true as const } : {}),
-        ...(postReloadWait ? { postReloadError: true as const } : {}), pro, busyUntil, phase: 'ready' },
+        ...(postReloadWait && !idleSilence ? { postReloadError: true as const } : {}),
+        ...(idleSilence ? { idleSilence: true as const } : {}), pro, busyUntil, phase: 'ready' },
       // Reload alone does not prove failure. Give ChatGPT a quiet grace period to
       // resume the original answer before offering the recovery prompt to the browser.
       silenceBoundary: { turnId, conversationId, workSeq: workSequence(work), acceptedAt: now,
@@ -2643,7 +2661,7 @@ export function claimBrowserInput(id: string, owner: string, conversationId: str
       if (refusal) return null;
     }
     if (entry.purpose === 'decision' && !decisionWaiters.has(id)) return null;
-    if (entry.projectId) await projectWorkspace(entry.projectId);
+    if (entry.projectId) await validateProjectContext(entry.projectId);
     if (entry.sessionId) {
       if (current.some((row) => !sameDelivery(entry, row) && row.sessionId === entry.sessionId && ['browser', 'tool'].includes(row.state))) return null;
       // A row the send check holds waits apart: it never holds back a later message (#1794).
