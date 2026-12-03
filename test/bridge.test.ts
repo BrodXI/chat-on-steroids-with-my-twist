@@ -12683,6 +12683,26 @@ describe('unattributed activity recovery', () => {
     } finally { vi.useRealTimers(); await saveConfig(previous); }
   });
 
+  it('reloads an exact open tool-free question only after twelve idle minutes when automatic recovery is enabled', async () => {
+    const previous = getConfig();
+    await saveConfig({ ...previous, ui: { ...previous.ui, autoContinue: true } });
+    vi.useFakeTimers();
+    try {
+      await pair();
+      const chat = randomUUID(), turn = 'exact-idle-source';
+      await events(chat, [{ kind: 'user_message', messageId: 'idle-question', text: 'Continue the task', time: Date.now(), authoredNow: true },
+        openTurn(turn)]);
+      for (let pass = 0; pass < 5; pass++) {
+        await vi.advanceTimersByTimeAsync(CHAT_SILENCE_MS);
+        await sweepStaleSwarm(Date.now());
+        expect(await maintenance()).toBeNull();
+      }
+      await vi.advanceTimersByTimeAsync(CHAT_SILENCE_MS);
+      await sweepStaleSwarm(Date.now());
+      expect(await maintenance()).toMatchObject({ conversationId: chat, reason: 'silence' });
+    } finally { vi.useRealTimers(); await saveConfig(previous); }
+  });
+
   it('still leaves a chat alone whose newest question is native and never reached a tool call', async () => {
     const previous = getConfig();
     await saveConfig({ ...previous, ui: { ...previous.ui, autoContinue: true } });
