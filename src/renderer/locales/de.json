@@ -4159,5 +4159,15 @@
   "GitHub repository…": "GitHub-Repository…",
   "Sync ChatGPT web Projects…": "ChatGPT-Webprojekte synchronisieren…",
   "ChatGPT Projects synced: {0} new, {1} updated, {2} already present.": "ChatGPT-Projekte synchronisiert: {0} neu, {1} aktualisiert, {2} bereits vorhanden.",
-  "Add a project": "Projekt hinzufügen"
+  "Add a project": "Projekt hinzufügen",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "der neue Chat wurde geöffnet, hat sich aber nie zurückgemeldet; dieser Chat ist freigegeben und behält seine gespeicherte Zusammenfassung",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "Antworten werden auf ChatGPTs neuem Layout wieder aufgezeichnet, Warteschlangen lösen sich früher, endlose Neuladungen enden, und Electron 45.",
+  "Answers recorded again": "Antworten werden wieder aufgezeichnet",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "Seiten mit ChatGPTs neuem Layout verbergen Antworten nicht mehr vor der App, und Komprimieren & Fortsetzen wird wieder fertig.",
+  "Queues release sooner": "Warteschlangen lösen sich früher",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "Eine Nachricht hinter einem hängenden oder aufgegebenen Zug geht raus, sobald nichts mehr arbeitet.",
+  "Goal and Loop let go": "Goal und Loop lassen los",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Ein beendeter Goal- oder Loop-Lauf gibt seine Browser-Tabs frei, und Goal endet nicht mehr, solange der Plan offene Schritte hat.",
+  "A newer browser engine": "Eine neuere Browser-Engine",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Der integrierte Browser läuft jetzt auf Electron 45 (Chromium 156)."
 }
