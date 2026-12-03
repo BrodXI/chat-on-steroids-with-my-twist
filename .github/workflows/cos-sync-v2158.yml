@@ -1,0 +1,46 @@
+name: Integrate upstream v2.1.58
+on:
+  push:
+    branches: [automation/upstream-v2.1.58-20261203]
+    paths: ['.github/workflows/cos-sync-v2158.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  integrate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 4e6a96dda760abe1695e52cf0f3e74a0b5c00504
+          fetch-depth: 0
+      - name: Integrate exact upstream delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=7b1bfad61cb6c8a7ca173fc4af1ce9be221530ec
+          head=4e6a96dda760abe1695e52cf0f3e74a0b5c00504
+          upstream=d78860a61b1b7e2dcd015cdf61a6fa0c13d4df25
+          test "$(git rev-parse HEAD)" = "$head"
+          git fetch --no-tags https://github.com/totec448-spec/chat-on-steroids.git refs/tags/v2.1.57:refs/tags/upstream-v2.1.57 refs/tags/v2.1.58:refs/tags/upstream-v2.1.58
+          test "$(git rev-parse 'upstream-v2.1.57^{commit}')" = "$base"
+          test "$(git rev-parse 'upstream-v2.1.58^{commit}')" = "$upstream"
+          test "$(git rev-parse "$base^{tree}")" = 36ba05d8ededc49b4044d8b52850fa015f98c38f
+          test "$(git rev-parse "$upstream^{tree}")" = 8c19030f45f42e9e7059c1640ce6ef9abc850db9
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          set +e
+          git merge-tree --write-tree --merge-base="$base" "$head" "$upstream" > "$RUNNER_TEMP/merge.txt"
+          result=$?
+          set -e
+          cat "$RUNNER_TEMP/merge.txt"
+          test "$result" -le 1
+          tree=$(head -n1 "$RUNNER_TEMP/merge.txt")
+          test "$(git cat-file -t "$tree")" = tree
+          message='Integrate official upstream v2.1.58 source delta'
+          if [ "$result" -ne 0 ]; then message='WIP: upstream v2.1.58 conflict snapshot - NOT READY'; fi
+          candidate=$(printf '%s\n\nUpstream source: %s\nUpstream delta base: %s\nFork base: %s\n' "$message" "$upstream" "$base" "$head" | git commit-tree "$tree" -p "$head")
+          git push origin "$candidate:refs/heads/sync/upstream-v2.1.58-source-20261203"
+          echo "candidate=$candidate result=$result"
+          test "$result" = 0
