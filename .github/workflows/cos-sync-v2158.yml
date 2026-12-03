@@ -38,9 +38,44 @@ jobs:
           test "$result" -le 1
           tree=$(head -n1 "$RUNNER_TEMP/merge.txt")
           test "$(git cat-file -t "$tree")" = tree
-          message='Integrate official upstream v2.1.58 source delta'
-          if [ "$result" -ne 0 ]; then message='WIP: upstream v2.1.58 conflict snapshot - NOT READY'; fi
-          candidate=$(printf '%s\n\nUpstream source: %s\nUpstream delta base: %s\nFork base: %s\n' "$message" "$upstream" "$base" "$head" | git commit-tree "$tree" -p "$head")
+          # Only the twelve known locale conflicts may be resolved automatically.
+          mapfile -t conflicts < <(sed -n 's/^CONFLICT (content): Merge conflict in //p' "$RUNNER_TEMP/merge.txt")
+          test "${#conflicts[@]}" = 12
+          test "$(grep -c '^CONFLICT ' "$RUNNER_TEMP/merge.txt")" = 12
+          export BASE="$base" HEAD_SOURCE="$head" UPSTREAM="$upstream"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/merge-index"
+          git read-tree "$tree"
+          python3 - <<'PY'
+          import json, os, subprocess
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          missing = object()
+          for locale in ['de','es','fr','ja','ko','pt-BR','pt-PT','ru','tr','vi','zh-CN','zh-TW']:
+              path = f'src/renderer/locales/{locale}.json'
+              def load(ref):
+                  return json.loads(git('show', f'{ref}:{path}'))
+              base, ours, theirs = [load(os.environ[k]) for k in ('BASE','HEAD_SOURCE','UPSTREAM')]
+              merged = {}
+              for key in dict.fromkeys([*ours, *theirs, *base]):
+                  b, o, t = [d.get(key, missing) for d in (base, ours, theirs)]
+                  if o == t or t == b: value = o
+                  elif o == b: value = t
+                  else: raise SystemExit(f'Unresolved translation conflict: {path} {key!r}')
+                  if value is not missing: merged[key] = value
+              data = (json.dumps(merged, ensure_ascii=False, indent=2)+'\n').encode()
+              sha = subprocess.check_output(['git','hash-object','-w','--stdin'], input=data).decode().strip()
+              git('update-index','--cacheinfo',f'100644,{sha},{path}')
+              print(f'Resolved {path}: {len(merged)} keys')
+          # GITHUB_TOKEN cannot change workflow files. The caller applies these
+          # two verified action-pin changes through the authenticated connector.
+          for path in ['.github/workflows/ci.yml','.github/workflows/codeql.yml']:
+              sha = git('rev-parse',f'{os.environ["HEAD_SOURCE"]}:{path}').decode().strip()
+              git('update-index','--cacheinfo',f'100644,{sha},{path}')
+          PY
+          tree=$(git write-tree)
+          unset GIT_INDEX_FILE
+          candidate=$(printf 'Integrate official upstream v2.1.58 source delta\n\nUpstream source: %s\nUpstream delta base: %s\nFork base: %s\n' "$upstream" "$base" "$head" | git commit-tree "$tree" -p "$head")
+          if git grep -nE '^<<<<<<< |^>>>>>>> ' "$candidate" -- src extension test; then exit 1; fi
+          git diff --check "$head" "$candidate"
           git push origin "$candidate:refs/heads/sync/upstream-v2.1.58-source-20261203"
-          echo "candidate=$candidate result=$result"
-          test "$result" = 0
+          echo "candidate=$candidate"
