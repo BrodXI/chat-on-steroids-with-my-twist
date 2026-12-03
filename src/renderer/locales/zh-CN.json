@@ -3983,6 +3983,7 @@
   "Check the Core, Desktop and Plugins tools in ChatGPT": "检查 ChatGPT 中的 Core、Desktop 和 Plugins 工具",
   "Close plugin refresh progress": "关闭插件刷新进度",
   "Installed plugin refresh steps": "已安装插件的刷新步骤",
+<<<<<<< 7478dd29da1b822f637485b89f65059ed69c73f8
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "不再卡住的目标聊天、更整洁的设置、更快的聊天更新，以及聊天修改过的文件。",
   "Goal chats don't stand idle": "目标聊天不再卡住",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "压缩并继续卡住的目标或循环聊天，会从已保存的摘要继续。",
@@ -4039,4 +4040,16 @@
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "在没有托盘的桌面上关闭窗口会将其最小化，而不是隐藏。",
   "Commands say how they ended": "命令会说明如何结束",
   "A command killed by a signal now reports 128 plus the signal number.": "被信号终止的命令现在会报告 128 加信号编号。"
+=======
+  "Automatic tab memory saver": "自动释放标签页内存",
+  "Close idle CoS-managed ChatGPT tabs after this much inactivity. Off disables idle closing; finished workers, superseded handoffs and duplicate tabs may still close safely. Your personal browser tabs are never targeted.": "在指定空闲时间后关闭 CoS 管理的 ChatGPT 标签页。关闭此选项后，已完成的工作、已替换的交接和重复标签页仍可能安全关闭。个人标签页不受影响。",
+  "Off for idle tabs": "不自动关闭空闲标签页",
+  "After 2 minutes": "2 分钟后",
+  "After 5 minutes (default)": "5 分钟后（默认）",
+  "After 10 minutes": "10 分钟后",
+  "After 15 minutes": "15 分钟后",
+  "After 30 minutes": "30 分钟后",
+  "After 60 minutes": "60 分钟后",
+  "Cleanup waits for verified finished or idle work and exact browser proof that the page is safe to close. Foreground tabs, active turns, recovery, and unsent drafts are protected.": "只有确认工作结束或空闲且浏览器验证可以安全关闭时才会清理。当前标签页、正在进行的回复、恢复过程和未发送的草稿均受保护。"
+>>>>>>> 8b04a680db9e1f52c85b100e68a8b72693442238
 }
