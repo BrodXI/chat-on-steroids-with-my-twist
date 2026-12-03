@@ -3983,7 +3983,6 @@
   "Check the Core, Desktop and Plugins tools in ChatGPT": "ChatGPT の Core、Desktop、Plugins ツールを確認する",
   "Close plugin refresh progress": "プラグイン更新の進行状況を閉じる",
   "Installed plugin refresh steps": "インストール済みプラグインの更新手順",
-<<<<<<< 7478dd29da1b822f637485b89f65059ed69c73f8
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "止まらないゴールのチャット、整理された設定、より速いチャット更新、チャットが編集したファイル。",
   "Goal chats don't stand idle": "ゴールのチャットが止まらなくなりました",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "圧縮して再開が止まったゴールまたはループのチャットは、保存済みの要約から続行します。",
@@ -4039,8 +4038,7 @@
   "Linux keeps the app reachable": "Linux でもアプリに届く",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "トレイのないデスクトップでウィンドウを閉じると、隠さず最小化します。",
   "Commands say how they ended": "コマンドが終了の仕方を伝える",
-  "A command killed by a signal now reports 128 plus the signal number.": "シグナルで終了したコマンドは、128 にシグナル番号を足した値を報告します。"
-=======
+  "A command killed by a signal now reports 128 plus the signal number.": "シグナルで終了したコマンドは、128 にシグナル番号を足した値を報告します。",
   "Automatic tab memory saver": "タブのメモリ自動節約",
   "Close idle CoS-managed ChatGPT tabs after this much inactivity. Off disables idle closing; finished workers, superseded handoffs and duplicate tabs may still close safely. Your personal browser tabs are never targeted.": "CoS が管理する ChatGPT タブを指定時間のアイドル後に閉じます。オフでも終了したワーカー、置き換えられた引き継ぎ、重複タブは安全確認後に閉じる場合があります。個人のタブは対象外です。",
   "Off for idle tabs": "アイドルタブの自動終了をオフ",
@@ -4051,5 +4049,4 @@
   "After 30 minutes": "30 分後",
   "After 60 minutes": "60 分後",
   "Cleanup waits for verified finished or idle work and exact browser proof that the page is safe to close. Foreground tabs, active turns, recovery, and unsent drafts are protected.": "作業完了またはアイドル状態とブラウザーの安全確認を得た場合だけ閉じます。表示中のタブ、進行中の応答、復旧、未送信の下書きは保護されます。"
->>>>>>> 8b04a680db9e1f52c85b100e68a8b72693442238
 }

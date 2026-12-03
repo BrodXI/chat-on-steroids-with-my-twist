@@ -4067,7 +4067,6 @@
   "Check the Core, Desktop and Plugins tools in ChatGPT": "ChatGPT'deki Core, Desktop ve Plugins araçlarını kontrol et",
   "Close plugin refresh progress": "Eklenti yenileme ilerlemesini kapat",
   "Installed plugin refresh steps": "Yüklü eklenti yenileme adımları",
-<<<<<<< 7478dd29da1b822f637485b89f65059ed69c73f8
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Takılı kalmayan Hedef sohbetleri, daha derli toplu Ayarlar, daha hızlı sohbet güncellemeleri ve bir sohbetin düzenlediği dosyalar.",
   "Goal chats don't stand idle": "Hedef sohbetleri artık takılı kalmıyor",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Sıkıştır ve sürdür adımı takılan bir Hedef veya Döngü sohbeti, kayıtlı özetinden devam eder.",
@@ -4124,8 +4123,7 @@
   "Linux keeps the app reachable": "Linux uygulamayı erişilebilir tutar",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Tepsisi olmayan bir masaüstünde pencereyi kapatmak onu gizlemek yerine küçültür.",
   "Commands say how they ended": "Komutlar nasıl bittiğini söyler",
-  "A command killed by a signal now reports 128 plus the signal number.": "Bir sinyalle sonlandırılan komut artık 128 artı sinyal numarasını bildirir."
-=======
+  "A command killed by a signal now reports 128 plus the signal number.": "Bir sinyalle sonlandırılan komut artık 128 artı sinyal numarasını bildirir.",
   "Automatic tab memory saver": "Otomatik sekme belleği tasarrufu",
   "Close idle CoS-managed ChatGPT tabs after this much inactivity. Off disables idle closing; finished workers, superseded handoffs and duplicate tabs may still close safely. Your personal browser tabs are never targeted.": "CoS tarafından yönetilen boşta duran ChatGPT sekmelerini seçilen süreden sonra kapatır. Kapalı olsa bile tamamlanan işler, eski devirler ve yinelenen sekmeler güvenle kapatılabilir. Kişisel sekmeler etkilenmez.",
   "Off for idle tabs": "Boştaki sekmeler için kapalı",
@@ -4136,5 +4134,4 @@
   "After 30 minutes": "30 dakika sonra",
   "After 60 minutes": "60 dakika sonra",
   "Cleanup waits for verified finished or idle work and exact browser proof that the page is safe to close. Foreground tabs, active turns, recovery, and unsent drafts are protected.": "Yalnızca işin bittiği veya boşta olduğu ve tarayıcının güvenli kapatmayı doğruladığı durumlarda temizlenir. Ön plandaki sekmeler, etkin yanıtlar, kurtarma ve gönderilmemiş taslaklar korunur."
->>>>>>> 8b04a680db9e1f52c85b100e68a8b72693442238
 }

@@ -4151,7 +4151,6 @@
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Verificar as ferramentas Core, Desktop e Plugins no ChatGPT",
   "Close plugin refresh progress": "Fechar o progresso da atualização de plugins",
   "Installed plugin refresh steps": "Etapas de atualização dos plugins instalados",
-<<<<<<< 7478dd29da1b822f637485b89f65059ed69c73f8
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Chats Goal que não ficam parados, Configurações mais organizadas, atualizações de chat mais rápidas e os arquivos que um chat editou.",
   "Goal chats don't stand idle": "Chats Goal não ficam mais parados",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Um chat Goal ou Loop cujo Compactar e retomar travou segue a partir do resumo salvo.",
@@ -4209,8 +4208,7 @@
   "Linux keeps the app reachable": "O Linux mantém o app acessível",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Fechar a janela em uma área de trabalho sem bandeja a minimiza em vez de escondê-la.",
   "Commands say how they ended": "Comandos dizem como terminaram",
-  "A command killed by a signal now reports 128 plus the signal number.": "Um comando encerrado por um sinal agora informa 128 mais o número do sinal."
-=======
+  "A command killed by a signal now reports 128 plus the signal number.": "Um comando encerrado por um sinal agora informa 128 mais o número do sinal.",
   "Automatic tab memory saver": "Economia automática de memória das abas",
   "Close idle CoS-managed ChatGPT tabs after this much inactivity. Off disables idle closing; finished workers, superseded handoffs and duplicate tabs may still close safely. Your personal browser tabs are never targeted.": "Fecha as abas inativas do ChatGPT gerenciadas pelo CoS após o período escolhido. Desativar não impede o fechamento seguro de trabalhos concluídos, transferências substituídas e duplicatas. Suas abas pessoais não são afetadas.",
   "Off for idle tabs": "Desativado para abas inativas",
@@ -4221,5 +4219,4 @@
   "After 30 minutes": "Após 30 minutos",
   "After 60 minutes": "Após 60 minutos",
   "Cleanup waits for verified finished or idle work and exact browser proof that the page is safe to close. Foreground tabs, active turns, recovery, and unsent drafts are protected.": "A limpeza só ocorre após confirmar que o trabalho terminou ou está inativo e que o navegador permite fechar com segurança. Abas em primeiro plano, respostas em andamento, recuperação e rascunhos não enviados são protegidos."
->>>>>>> 8b04a680db9e1f52c85b100e68a8b72693442238
 }

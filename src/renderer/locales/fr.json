@@ -4151,7 +4151,6 @@
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Vérifier les outils Core, Desktop et Plugins dans ChatGPT",
   "Close plugin refresh progress": "Fermer la progression de l’actualisation des plugins",
   "Installed plugin refresh steps": "Étapes d’actualisation des plugins installés",
-<<<<<<< 7478dd29da1b822f637485b89f65059ed69c73f8
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Des chats Goal qui ne restent pas bloqués, des Réglages mieux rangés, des chats qui se mettent à jour plus vite et les fichiers qu'un chat a modifiés.",
   "Goal chats don't stand idle": "Les chats Goal ne restent plus bloqués",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Un chat Goal ou Loop dont Compacter et reprendre est resté bloqué repart de son résumé enregistré.",
@@ -4209,8 +4208,7 @@
   "Linux keeps the app reachable": "Linux garde l'app accessible",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Fermer la fenêtre sur un bureau sans zone de notification la réduit au lieu de la masquer.",
   "Commands say how they ended": "Les commandes disent comment elles ont fini",
-  "A command killed by a signal now reports 128 plus the signal number.": "Une commande arrêtée par un signal indique désormais 128 plus le numéro du signal."
-=======
+  "A command killed by a signal now reports 128 plus the signal number.": "Une commande arrêtée par un signal indique désormais 128 plus le numéro du signal.",
   "Automatic tab memory saver": "Économie automatique de mémoire des onglets",
   "Close idle CoS-managed ChatGPT tabs after this much inactivity. Off disables idle closing; finished workers, superseded handoffs and duplicate tabs may still close safely. Your personal browser tabs are never targeted.": "Ferme les onglets ChatGPT inactifs gérés par CoS après le délai choisi. Désactiver n'empêche pas la fermeture sûre des travailleurs terminés, transferts remplacés et doublons. Vos onglets personnels ne sont jamais ciblés.",
   "Off for idle tabs": "Désactivé pour les onglets inactifs",
@@ -4221,5 +4219,4 @@
   "After 30 minutes": "Après 30 minutes",
   "After 60 minutes": "Après 60 minutes",
   "Cleanup waits for verified finished or idle work and exact browser proof that the page is safe to close. Foreground tabs, active turns, recovery, and unsent drafts are protected.": "Le nettoyage attend la confirmation que le travail est terminé ou inactif et que le navigateur autorise la fermeture sûre. Les onglets au premier plan, les réponses en cours, la récupération et les brouillons non envoyés sont protégés."
->>>>>>> 8b04a680db9e1f52c85b100e68a8b72693442238
 }

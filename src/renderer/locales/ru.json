@@ -4235,7 +4235,6 @@
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Проверить инструменты Core, Desktop и Plugins в ChatGPT",
   "Close plugin refresh progress": "Закрыть ход обновления плагинов",
   "Installed plugin refresh steps": "Этапы обновления установленных плагинов",
-<<<<<<< 7478dd29da1b822f637485b89f65059ed69c73f8
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Goal-чаты, которые не зависают, более аккуратные настройки, более быстрое обновление чатов и файлы, изменённые чатом.",
   "Goal chats don't stand idle": "Goal-чаты больше не зависают",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Goal- или Loop-чат, у которого застряло «Сжать и продолжить», продолжает работу с сохранённой сводки.",
@@ -4294,8 +4293,7 @@
   "Linux keeps the app reachable": "В Linux приложение остаётся доступным",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Закрытие окна на рабочем столе без трея сворачивает его, а не скрывает.",
   "Commands say how they ended": "Команды сообщают, как завершились",
-  "A command killed by a signal now reports 128 plus the signal number.": "Команда, остановленная сигналом, теперь сообщает 128 плюс номер сигнала."
-=======
+  "A command killed by a signal now reports 128 plus the signal number.": "Команда, остановленная сигналом, теперь сообщает 128 плюс номер сигнала.",
   "Automatic tab memory saver": "Автоматическая экономия памяти вкладок",
   "Close idle CoS-managed ChatGPT tabs after this much inactivity. Off disables idle closing; finished workers, superseded handoffs and duplicate tabs may still close safely. Your personal browser tabs are never targeted.": "Закрывает неактивные вкладки ChatGPT под управлением CoS после выбранного времени. Даже при отключении завершённые рабочие вкладки, прежние передачи и дубликаты могут безопасно закрываться. Личные вкладки не затрагиваются.",
   "Off for idle tabs": "Не закрывать неактивные вкладки",
@@ -4306,5 +4304,4 @@
   "After 30 minutes": "Через 30 минут",
   "After 60 minutes": "Через 60 минут",
   "Cleanup waits for verified finished or idle work and exact browser proof that the page is safe to close. Foreground tabs, active turns, recovery, and unsent drafts are protected.": "Очистка выполняется только после подтверждения завершения или простоя работы и безопасного закрытия вкладки браузером. Активные вкладки, текущие ответы, восстановление и неотправленные черновики защищены."
->>>>>>> 8b04a680db9e1f52c85b100e68a8b72693442238
 }

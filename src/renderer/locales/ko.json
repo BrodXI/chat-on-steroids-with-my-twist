@@ -3983,7 +3983,6 @@
   "Check the Core, Desktop and Plugins tools in ChatGPT": "ChatGPT에서 Core, Desktop 및 Plugins 도구 확인",
   "Close plugin refresh progress": "플러그인 새로 고침 진행 상황 닫기",
   "Installed plugin refresh steps": "설치된 플러그인 새로 고침 단계",
-<<<<<<< 7478dd29da1b822f637485b89f65059ed69c73f8
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "멈추지 않는 Goal 채팅, 더 깔끔해진 설정, 더 빨라진 채팅 업데이트, 채팅이 수정한 파일.",
   "Goal chats don't stand idle": "Goal 채팅이 멈추지 않습니다",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "압축 후 계속가 멈춘 Goal 또는 Loop 채팅은 저장된 요약에서 이어서 진행합니다.",
@@ -4039,8 +4038,7 @@
   "Linux keeps the app reachable": "Linux에서도 앱에 접근 가능",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "트레이가 없는 데스크톱에서 창을 닫으면 숨기지 않고 최소화합니다.",
   "Commands say how they ended": "명령이 종료 방식을 알려 줌",
-  "A command killed by a signal now reports 128 plus the signal number.": "시그널로 종료된 명령은 이제 128에 시그널 번호를 더한 값을 보고합니다."
-=======
+  "A command killed by a signal now reports 128 plus the signal number.": "시그널로 종료된 명령은 이제 128에 시그널 번호를 더한 값을 보고합니다.",
   "Automatic tab memory saver": "탭 메모리 자동 절약",
   "Close idle CoS-managed ChatGPT tabs after this much inactivity. Off disables idle closing; finished workers, superseded handoffs and duplicate tabs may still close safely. Your personal browser tabs are never targeted.": "CoS가 관리하는 ChatGPT 탭이 지정된 시간 동안 유휴 상태이면 닫습니다. 꺼 두어도 완료된 작업, 교체된 인계 및 중복 탭은 안전하게 닫힐 수 있습니다. 개인 탭은 대상이 아닙니다.",
   "Off for idle tabs": "유휴 탭 자동 종료 끄기",
@@ -4051,5 +4049,4 @@
   "After 30 minutes": "30분 후",
   "After 60 minutes": "60분 후",
   "Cleanup waits for verified finished or idle work and exact browser proof that the page is safe to close. Foreground tabs, active turns, recovery, and unsent drafts are protected.": "작업 완료 또는 유휴 상태와 브라우저의 안전한 종료 확인 후에만 정리합니다. 현재 탭, 실행 중인 응답, 복구 및 전송하지 않은 초안은 보호됩니다."
->>>>>>> 8b04a680db9e1f52c85b100e68a8b72693442238
 }

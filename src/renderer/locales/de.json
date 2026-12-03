@@ -4067,7 +4067,6 @@
   "Check the Core, Desktop and Plugins tools in ChatGPT": "Prüfe die Werkzeuge Core, Desktop und Plugins in ChatGPT",
   "Close plugin refresh progress": "Fortschritt der Plugin-Aktualisierung schließen",
   "Installed plugin refresh steps": "Schritte zur Aktualisierung installierter Plugins",
-<<<<<<< 7478dd29da1b822f637485b89f65059ed69c73f8
   "Goal chats that don't stand idle, a tidier Settings, faster chat updates, and the files a chat edited.": "Goal-Chats, die nicht stehen bleiben, ein aufgeräumteres Einstellungsfenster, schnellere Chat-Updates und die Dateien, die ein Chat geändert hat.",
   "Goal chats don't stand idle": "Goal-Chats bleiben nicht stehen",
   "A Goal or Loop chat whose Compact & Resume got stuck goes on from its saved summary.": "Ein Goal- oder Loop-Chat, dessen Komprimieren & Fortsetzen hängt, macht mit seiner gespeicherten Zusammenfassung weiter.",
@@ -4124,8 +4123,7 @@
   "Linux keeps the app reachable": "Linux hält die App erreichbar",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Das Schließen des Fensters auf einem Desktop ohne Tray minimiert es, statt es zu verstecken.",
   "Commands say how they ended": "Befehle sagen, wie sie endeten",
-  "A command killed by a signal now reports 128 plus the signal number.": "Ein von einem Signal beendeter Befehl meldet jetzt 128 plus die Signalnummer."
-=======
+  "A command killed by a signal now reports 128 plus the signal number.": "Ein von einem Signal beendeter Befehl meldet jetzt 128 plus die Signalnummer.",
   "Automatic tab memory saver": "Automatische Tab-Speicherersparnis",
   "Close idle CoS-managed ChatGPT tabs after this much inactivity. Off disables idle closing; finished workers, superseded handoffs and duplicate tabs may still close safely. Your personal browser tabs are never targeted.": "Schließt inaktive, von CoS verwaltete ChatGPT-Tabs nach der gewählten Zeit. Auch bei deaktivierter Funktion dürfen abgeschlossene Worker, ersetzte Übergaben und doppelte Tabs sicher geschlossen werden. Persönliche Tabs bleiben unberührt.",
   "Off for idle tabs": "Für inaktive Tabs aus",
@@ -4136,5 +4134,4 @@
   "After 30 minutes": "Nach 30 Minuten",
   "After 60 minutes": "Nach 60 Minuten",
   "Cleanup waits for verified finished or idle work and exact browser proof that the page is safe to close. Foreground tabs, active turns, recovery, and unsent drafts are protected.": "Erst nach bestätigtem Abschluss oder Leerlauf und sicherer Browserprüfung wird aufgeräumt. Tabs im Vordergrund, laufende Antworten, Wiederherstellung und ungesendete Entwürfe bleiben geschützt."
->>>>>>> 8b04a680db9e1f52c85b100e68a8b72693442238
 }
