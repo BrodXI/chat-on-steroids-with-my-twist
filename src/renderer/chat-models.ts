@@ -187,7 +187,7 @@ function paintPair(modelId: string, effortId: string, modelValue?: string, effor
   nextModel = observed?.id ?? nextModel;
   if (models.length && !nextModel && !automaticModel && !(modelId === 'composerModel' && composerContext?.automatic)) {
     // A preference selects only a model/effort actually observed in this catalog.
-    const preferred = models.find(item => /^gpt[ -]?6$/i.test(item.label) && item.efforts.includes('high'));
+    const preferred = models.find(item => /^(?:gpt[ -]?)?6\.2$/i.test(item.label) && item.efforts.includes('high')) ?? models.find(item => /^gpt[ -]?6$/i.test(item.label) && item.efforts.includes('high'));
     nextModel = (preferred ?? models[0]!).id;
     nextEffort = '';
   }
