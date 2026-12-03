@@ -616,7 +616,8 @@ describe('native Project entry readiness', () => {
     });
     const failure = vi.fn();
     const entered = api.enterProject(entry, undefined, failure);
-    await vi.advanceTimersByTimeAsync(12_500);
+    // Project-home hydration has its own 60-second deadline; navigation still uses 12 seconds.
+    await vi.advanceTimersByTimeAsync(60_500);
     expect(await entered).toBe(false);
     expect(failure).toHaveBeenCalledWith(`transition-timeout:last=composer-not-ready:draft=brief-foreign:clears=0:chips=0:len=${brief.replace(/\s+/g, '').length}:typed=5:lens=105/104/103/102`);
   });
@@ -633,7 +634,8 @@ describe('native Project entry readiness', () => {
     });
     const failure = vi.fn();
     const entered = api.enterProject(entry, undefined, failure);
-    await vi.advanceTimersByTimeAsync(12_500);
+    // Project-home hydration has its own 60-second deadline; navigation still uses 12 seconds.
+    await vi.advanceTimersByTimeAsync(60_500);
     expect(await entered).toBe(false);
     expect(failure).toHaveBeenCalledWith('transition-timeout:last=composer-not-ready:draft=readonly:clears=0:chips=0');
   });
@@ -668,7 +670,8 @@ describe('native Project entry readiness', () => {
     });
     const failure = vi.fn();
     const entered = api.enterProject(entry, undefined, failure);
-    await vi.advanceTimersByTimeAsync(12_500);
+    // Project-home hydration has its own 60-second deadline; navigation still uses 12 seconds.
+    await vi.advanceTimersByTimeAsync(60_500);
     expect(await entered).toBe(false);
     expect(failure).toHaveBeenCalledWith(`transition-timeout:last=composer-not-ready:draft=brief-foreign:clears=0:chips=0:len=${compact(kept)}:typed=2:lens=${compact(first)}/${compact(second)}`);
   });
@@ -816,7 +819,8 @@ describe('native Project entry readiness', () => {
     });
     const failure = vi.fn();
     const entered = api.enterProject(entry, undefined, failure);
-    await vi.advanceTimersByTimeAsync(12_500);
+    // Project-home hydration has its own 60-second deadline; navigation still uses 12 seconds.
+    await vi.advanceTimersByTimeAsync(60_500);
     expect(await entered).toBe(cleared);
     if (cleared) expect(box.textContent).toBe('');
     else {
