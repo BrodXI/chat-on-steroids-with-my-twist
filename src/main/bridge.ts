@@ -9540,6 +9540,22 @@ async function silenceRepairCurrent(conversationId: string, repair: Repair): Pro
   return await silenceSourceCurrent(conversationId, grant!) && current();
 }
 
+/** A tool-free fallback may only keep an exact, unfinished turn alive when automatic recovery
+ * is enabled. Already ended turns use the ordinary stopped-chat/error paths; a disabled
+ * recovery policy or a missing source must never extend the activity grant. */
+async function idleSilenceSourceCurrent(conversationId: string, grant: ActivityGrant): Promise<boolean> {
+  if (!grant.turnId || !recoveryInputAllowed(grant.sessionId, conversationId) ||
+      await readCompletedFinal(grant.sessionId, conversationId, grant.turnId)) return false;
+  const question = await readLatestUserMessage(grant.sessionId, grant.turnId);
+  const boundary = await readRecoveryBoundary(grant.sessionId, grant.turnId);
+  const session = await getSession(grant.sessionId);
+  return !!question?.messageId && !!boundary && boundary.kind !== 'user_message' &&
+    boundary.kind !== 'turn_end' && boundary.turnId === grant.turnId &&
+    session?.conversationId === conversationId && session.activeTurnId === grant.turnId &&
+    session.endedAt === null && session.browserRecoveryDismissedAt === undefined &&
+    recoveryInputAllowed(grant.sessionId, conversationId);
+}
+
 /** Scheduler, page return and pre-action claim share the same durable source verdict. */
 async function silenceSourceCurrent(conversationId: string, grant: ActivityGrant): Promise<boolean> {
   if (!grant.turnId || await readCompletedFinal(grant.sessionId, conversationId, grant.turnId)) return false;
@@ -9547,7 +9563,7 @@ async function silenceSourceCurrent(conversationId: string, grant: ActivityGrant
   // full twelve-minute silence window authorize one reload, not a Send.
   if (!await answerHasMcpCall(grant.sessionId, conversationId, grant.turnId) &&
       (!idleRecoveryDue(grant.evidenceAt, Date.now()) ||
-        !(await readLatestUserMessage(grant.sessionId, grant.turnId))?.messageId)) return false;
+        !await idleSilenceSourceCurrent(conversationId, grant))) return false;
   const boundary = await readRecoveryBoundary(grant.sessionId, grant.turnId);
   const session = await getSession(grant.sessionId);
   return session?.conversationId === conversationId && session.endedAt === null && session.browserRecoveryDismissedAt === undefined &&
@@ -10752,10 +10768,20 @@ async function inspectSilentChats(now: number): Promise<{ queued: boolean; spent
       continue;
     }
     const hasAttributedCall = await answerHasMcpCall(grant.sessionId, conversationId, grant.turnId);
-    if (!hasAttributedCall && !idleRecoveryDue(grant.evidenceAt, now)) {
-      grant.until = grant.evidenceAt + IDLE_RECOVERY_AFTER_MS;
-      deferred = true;
-      continue;
+    if (!hasAttributedCall) {
+      const eligible = await idleSilenceSourceCurrent(conversationId, grant);
+      if (activeUntil.get(conversationId) !== grant) continue;
+      if (!eligible) {
+        noteSilence(conversationId, grant, `not available: turn ${grant.turnId} has no tool call recorded for this chat and no eligible open idle-recovery source`);
+        markSpent(conversationId, grant);
+        continue;
+      }
+      if (!idleRecoveryDue(grant.evidenceAt, now)) {
+        noteSilence(conversationId, grant, `waiting: turn ${grant.turnId} has no tool call recorded for this chat; the open idle-recovery window has not elapsed`);
+        grant.until = grant.evidenceAt + IDLE_RECOVERY_AFTER_MS;
+        deferred = true;
+        continue;
+      }
     }
     const pro = await extendedSilenceWindowFor(conversationId, grant.sessionId);
     const afterTurn = recoveryInputAllowed(grant.sessionId, conversationId) || loopAfterTurnFor(conversationId) || await hasQueuedAfterTurnInput(grant.sessionId);
