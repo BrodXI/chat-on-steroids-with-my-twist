@@ -1,4 +1,4 @@
-name: Integrate cloud-only Projects and memory saver
+name: Integrate cloud-only Projects into memory-saver candidate
 on:
   workflow_dispatch:
 permissions:
@@ -10,46 +10,34 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7478dd29da1b822f637485b89f65059ed69c73f8
+          ref: f4c4d722eed45b09635ce345b0a21e0181374a80
           fetch-depth: 0
-      - name: Source-pinned sequential integration
+      - name: Source-pinned GitHub Project integration
         shell: bash
         run: |
           set -euo pipefail
-          base=7478dd29da1b822f637485b89f65059ed69c73f8
-          memory=8b04a680db9e1f52c85b100e68a8b72693442238
-          projects=4d0ef5bb0651fd40d4f71adbb3eebdc6ec1d486c
-          git fetch origin refs/heads/feature/automatic-tab-memory-saver-20261114 refs/heads/feature/github-project-instructions-logo-20261202
+          head=f4c4d722eed45b09635ce345b0a21e0181374a80
+          feature=4d0ef5bb0651fd40d4f71adbb3eebdc6ec1d486c
+          git fetch origin refs/heads/feature/github-project-instructions-logo-20261202
+          test "$(git rev-parse HEAD)" = "$head"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          test "$(git rev-parse HEAD)" = "$base"
-          test "$(git merge-base "$base" "$memory")" = f30e386c7205ce7eaa8294987dce49e3dedf3254
-          test "$(git merge-base "$base" "$projects")" = af83dc0a6be9675281d0d919f667b83288352855
-          integrate() {
-            local head="$1" feature="$2" label="$3" output="$4"
-            set +e
-            git merge-tree --write-tree "$head" "$feature" > "$RUNNER_TEMP/merge.txt"
-            local status=$?
-            set -e
-            cat "$RUNNER_TEMP/merge.txt"
-            test "$status" -le 1
-            local tree
-            tree=$(head -n1 "$RUNNER_TEMP/merge.txt")
-            git cat-file -t "$tree" | grep -x tree
-            # The old project PR modified this workflow for its one-off tests. Keep main's current CI.
-            GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git read-tree "$tree"
-            local workflow=.github/workflows/cos-integration-candidate.yml
-            local old_blob
-            old_blob=$(git rev-parse "$head:$workflow")
-            GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git update-index --cacheinfo "100644,$old_blob,$workflow"
-            tree=$(GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git write-tree)
-            rm -f "$RUNNER_TEMP/integrate-index"
-            local msg="Integrate $label"
-            if [ "$status" != 0 ]; then msg="WIP: $label conflict snapshot - NOT READY"; fi
-            candidate=$(printf '%s\n\nFeature source: %s\nBase: %s\n' "$msg" "$feature" "$head" | git commit-tree "$tree" -p "$head" -p "$feature")
-            git push origin "$candidate:refs/heads/$output"
-            echo "candidate=$candidate status=$status"
-            test "$status" = 0
-          }
-          integrate "$base" "$memory" 'tab memory saver and recovery' 'sync/memory-saver-v2.1.57-20261202'
-          integrate "$candidate" "$projects" 'GitHub Projects and ChatGPT sync' 'sync/projects-memory-v2.1.57-20261202'
+          set +e
+          git merge-tree --write-tree "$head" "$feature" > "$RUNNER_TEMP/merge.txt"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/merge.txt"
+          test "$status" -le 1
+          tree=$(head -n1 "$RUNNER_TEMP/merge.txt")
+          git cat-file -t "$tree" | grep -x tree
+          GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git read-tree "$tree"
+          workflow=.github/workflows/cos-integration-candidate.yml
+          old_blob=$(git rev-parse "$head:$workflow")
+          GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git update-index --cacheinfo "100644,$old_blob,$workflow"
+          tree=$(GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git write-tree)
+          msg='Integrate GitHub Projects and ChatGPT sync'
+          if [ "$status" != 0 ]; then msg='WIP: Projects integration conflict snapshot - NOT READY'; fi
+          candidate=$(printf '%s\n\nFeature source: %s\nBase: %s\n' "$msg" "$feature" "$head" | git commit-tree "$tree" -p "$head" -p "$feature")
+          git push origin "$candidate:refs/heads/sync/projects-memory-v2.1.57-20261202"
+          echo "candidate=$candidate status=$status"
+          test "$status" = 0
