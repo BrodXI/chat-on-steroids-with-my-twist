@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 25d0374d17aeea5df5b3542a45c2337f460abecf
+          ref: 4c2aab98d5cdeac4242d009c675118225f756965
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -19,7 +19,7 @@ jobs:
       - run: npm ci
       - name: Check integrated source
         run: |
-          test "$(git rev-parse HEAD)" = 25d0374d17aeea5df5b3542a45c2337f460abecf
+          test "$(git rev-parse HEAD)" = 4c2aab98d5cdeac4242d009c675118225f756965
           if git grep -nE '^<<<<<<< |^>>>>>>> ' -- src extension test; then exit 1; fi
           git diff --check 7478dd29da1b822f637485b89f65059ed69c73f8 HEAD || {
             # Check the candidate tree even when checkout is shallow.
