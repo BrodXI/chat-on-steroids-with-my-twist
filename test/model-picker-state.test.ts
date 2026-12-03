@@ -1412,3 +1412,24 @@ it('never clicks an owned control if Enter changed account-selected Fiber state 
   await vi.runAllTimersAsync(); expect(await result).toBe(false); expect(clicked).not.toHaveBeenCalled();
   expect(modelSelectionDiagnostic.parse(reports.at(-1))).toMatchObject({ outcome: 'failed', failedPhase: 'open', failure: 'changed' });
 });
+
+it('discovers GPT-6.2 Instant and thinking lanes and selects the exact observed effort, keeping GPT-6 separate', async () => {
+  const f = fixture();
+  f.versions[1]!.id = '6.2';
+  f.versions[1]!.displayTextForIntelligence = 'GPT-6.2';
+  const original = f.selections[0]![0]!;
+  f.selections[1] = ['none', 'standard', 'extended', 'xhigh'].map((thinkingEffort, i) => ({
+    ...original, bucket: 10 + i, thinkingEffort,
+    modelSlug: i === 0 ? 'gpt-6-2' : 'gpt-6-2-thinking',
+    category: { ...original.category, modelLane: i === 0 ? 'instant' : 'thinking',
+      shortLabel: '6.2', modelVersion: '6.2' }
+  }));
+  const observed = await f.api.inspectModelSettings();
+  const model = observed.find((row: any) => row.label === 'GPT-6.2');
+  expect(model).toBeDefined();
+  expect(model.efforts).toContain('high');
+  expect(model.efforts).toContain('xhigh');
+  expect(await f.api.selectModelSettings('gpt-6-2-thinking', 'xhigh')).toBe(true);
+  expect(f.state.currentSelection.modelSlug).toBe('gpt-6-2-thinking');
+  expect(await f.api.selectModelSettings('gpt-6-2-thinking', 'pro')).toBe(false);
+});

@@ -794,3 +794,19 @@ it('offers Off, the Goal chat\'s own model and this account\'s models for the st
   expect(reviewer.selectedOptions[0]!.disabled).toBe(true);
   expect(reviewer.selectedOptions[0]!.textContent).toBe('retired-model · not verified');
 });
+
+it('prefers observed GPT-6.2 High for an unconfigured composer and retains explicit GPT-6', async () => {
+  dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document);
+  const models = [
+    { id: 'gpt-6', label: 'GPT-6', efforts: ['none', 'medium', 'high', 'xhigh'] },
+    { id: 'gpt-6-2', label: 'GPT-6.2', efforts: ['none', 'medium', 'high', 'xhigh'] },
+    { id: 'gpt-6-pro', label: 'GPT-6 Pro', efforts: ['pro'] }
+  ];
+  Object.assign(dom.window, { api: { getChatModels: async () => ({ ok: true, data: { state: 'ready', requestedAt: 1, observedAt: Date.now(), models } }) } });
+  const { initChatModels, applyChatModels, confirmedComposerModel } = await import('../src/renderer/chat-models.js');
+  initChatModels(); applyChatModels({ multiAgent: {}, goal: {} } as Config); await Promise.resolve();
+  expect(confirmedComposerModel()).toEqual({ model: 'gpt-6-2', reasoningEffort: 'high' });
+  dom.window.document.querySelector<HTMLButtonElement>('[data-model="gpt-6"]')!.click();
+  expect(confirmedComposerModel()?.model).toBe('gpt-6');
+});

@@ -22,3 +22,8 @@ describe('provider model names and execution slugs', () => {
     expect(isProModel(model)).toBe(false);
   });
 });
+
+it.each(['GPT-6.2', 'gpt-6-2', 'gpt-6-2-thinking', 'gpt-6.2-sol'])('does not classify ordinary GPT-6.2 as Astra or Pro: %s', model => {
+  expect(isAstraModel(model, 'high')).toBe(false);
+  expect(isProModel(model, 'high')).toBe(false);
+});

@@ -78,6 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           gh run download "$WIN_RUN" -R "$REPO" -p 'fork-windows-x64-*' -D downloads/windows
+          gh run download "$WIN_RUN" -R "$REPO" -p 'fork-browser-extensions-*' -D downloads/browser
           gh run download "$SIGN_RUN" -R "$REPO" -p 'fork-firefox-unlisted-signed-*' -D downloads/firefox
       - name: Inspect and stage release files
         shell: bash
@@ -93,27 +94,37 @@ jobs:
           test -s "${installers[0]}"
           test -s "${xpis[0]}"
           unzip -tq "${xpis[0]}"
+          app_version="$(gh api "repos/${REPO}/contents/package.json?ref=${SOURCE_SHA}" --jq '.content' | base64 -d | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+          [[ "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          [[ "$RELEASE_TAG" == cos-custom-v"$app_version"-* ]] || exit 1
           actual_version="$(unzip -p "${xpis[0]}" manifest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
-          if [[ "$actual_version" != "2.1.53.${FIREFOX_BUILD}" ]]; then
-            echo "::error::Signed Firefox package version ${actual_version} does not match 2.1.53.${FIREFOX_BUILD}"
+          if [[ "$actual_version" != "${app_version}.${FIREFOX_BUILD}" ]]; then
+            echo "::error::Signed Firefox package version ${actual_version} does not match ${app_version}.${FIREFOX_BUILD}"
             exit 1
           fi
           if ! unzip -Z1 "${xpis[0]}" | grep -qiE '^META-INF/.*(\.rsa|\.sig)$'; then
             echo "::error::Firefox package lacks Mozilla signature metadata"
             exit 1
           fi
-          cp "${installers[0]}" publish/Chat-On-Steroids-Setup-x64-v2.1.53.exe
-          cp "${xpis[0]}" publish/Chat-On-Steroids-Firefox-Signed-v2.1.53.${FIREFOX_BUILD}.xpi
-          (cd publish && sha256sum *.exe *.xpi > SHA256SUMS.txt)
-          printf 'GitHub-hosted custom build of Chat On Steroids v2.1.53.\n\nSource commit: %s\n\n- Windows x64 installer (unsigned): run %s\n- Mozilla-signed unlisted Firefox extension v2.1.53.%s: run %s\n- Typecheck and unit tests: run %s\n\nIncludes SHA256SUMS.txt for integrity verification.\n' "$SOURCE_SHA" "$WIN_RUN" "$FIREFOX_BUILD" "$SIGN_RUN" "$CHECKS_RUN" > publish/RELEASE_NOTES.md
+          cp "${installers[0]}" publish/Chat-On-Steroids-Setup-x64.exe
+          cp "${xpis[0]}" publish/Chat-On-Steroids-Firefox.xpi
+          mapfile -t chrome < <(find downloads/browser -type f -name 'Chat-On-Steroids-Extension.zip')
+          [[ "${#chrome[@]}" -eq 1 ]] || exit 1
+          unzip -tq "${chrome[0]}"
+          chrome_version="$(unzip -p "${chrome[0]}" manifest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+          [[ "$chrome_version" == "$app_version" ]] || exit 1
+          cp "${chrome[0]}" publish/Chat-On-Steroids-Extension.zip
+          (cd publish && sha256sum *.exe *.xpi *.zip > SHA256SUMS.txt)
+          echo "APP_VERSION=$app_version" >> "$GITHUB_ENV"
+          printf 'GitHub-hosted custom build of Chat On Steroids v%s.\n\nSource commit: %s\n\n- Windows x64 installer (unsigned) and Chromium ZIP: run %s\n- Mozilla-signed unlisted Firefox extension v%s.%s: run %s\n- Typecheck and unit tests: run %s\n\nIncludes SHA256SUMS.txt for integrity verification.\n' "$app_version" "$SOURCE_SHA" "$WIN_RUN" "$app_version" "$FIREFOX_BUILD" "$SIGN_RUN" "$CHECKS_RUN" > publish/RELEASE_NOTES.md
       - name: Publish durable release
         shell: bash
         run: |
           set -euo pipefail
           gh release create "$RELEASE_TAG" -R "$REPO" \
             --target "$SOURCE_SHA" \
-            --title 'CoS v2.1.53 Custom Build (Windows x64 + Mozilla-signed Firefox)' \
+            --title "CoS v${APP_VERSION} Custom Build (Windows x64 + Chrome + Mozilla-signed Firefox)" \
             --notes-file publish/RELEASE_NOTES.md \
             --prerelease \
-            publish/*.exe publish/*.xpi publish/SHA256SUMS.txt
+            publish/*.exe publish/*.xpi publish/*.zip publish/SHA256SUMS.txt
           gh release view "$RELEASE_TAG" -R "$REPO" --json url,assets --jq '{url,assets:[.assets[].name]}'
