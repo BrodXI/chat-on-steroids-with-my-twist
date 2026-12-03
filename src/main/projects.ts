@@ -12,16 +12,10 @@ import { bindSessionProject, findSessionByConversation, getSession, indexedSessi
 import { workspaceForChat } from './workspace.js';
 import { moveChatGroup } from './chat-groups.js';
 import type { ChatGroupsState } from '../shared/chat-groups.js';
-<<<<<<< f4c4d722eed45b09635ce345b0a21e0181374a80
 import { logInfo, logWarn } from './logger.js';
-import { isListedChatgptProject } from './chatgpt-project-catalog.js';
-import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type LocalProject, type ProjectColor, type RelatedFolderView } from '../shared/projects.js';
-=======
-import { logInfo } from './logger.js';
 import { chatgptProjectChoices, isListedChatgptProject } from './chatgpt-project-catalog.js';
 import { parseGitHubRepository } from './github-project.js';
 import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type ChatgptProjectSyncResult, type LocalProject, type ProjectColor, type RelatedFolderView } from '../shared/projects.js';
->>>>>>> 4d0ef5bb0651fd40d4f71adbb3eebdc6ec1d486c
 
 const at = z.number().finite().nonnegative();
 const requestId = z.string().uuid();
