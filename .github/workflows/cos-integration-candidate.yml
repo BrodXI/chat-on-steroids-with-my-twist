@@ -1,43 +1,38 @@
-name: Integrate cloud-only Projects into memory-saver candidate
+name: Validate integrated Projects and memory saver
 on:
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
-  integrate:
+  verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: f4c4d722eed45b09635ce345b0a21e0181374a80
-          fetch-depth: 0
-      - name: Source-pinned GitHub Project integration
-        shell: bash
+          ref: 25d0374d17aeea5df5b3542a45c2337f460abecf
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check integrated source
         run: |
-          set -euo pipefail
-          head=f4c4d722eed45b09635ce345b0a21e0181374a80
-          feature=4d0ef5bb0651fd40d4f71adbb3eebdc6ec1d486c
-          git fetch origin refs/heads/feature/github-project-instructions-logo-20261202
-          test "$(git rev-parse HEAD)" = "$head"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          set +e
-          git merge-tree --write-tree "$head" "$feature" > "$RUNNER_TEMP/merge.txt"
-          status=$?
-          set -e
-          cat "$RUNNER_TEMP/merge.txt"
-          test "$status" -le 1
-          tree=$(head -n1 "$RUNNER_TEMP/merge.txt")
-          git cat-file -t "$tree" | grep -x tree
-          GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git read-tree "$tree"
-          workflow=.github/workflows/cos-integration-candidate.yml
-          old_blob=$(git rev-parse "$head:$workflow")
-          GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git update-index --cacheinfo "100644,$old_blob,$workflow"
-          tree=$(GIT_INDEX_FILE="$RUNNER_TEMP/integrate-index" git write-tree)
-          msg='Integrate GitHub Projects and ChatGPT sync'
-          if [ "$status" != 0 ]; then msg='WIP: Projects integration conflict snapshot - NOT READY'; fi
-          candidate=$(printf '%s\n\nFeature source: %s\nBase: %s\n' "$msg" "$feature" "$head" | git commit-tree "$tree" -p "$head" -p "$feature")
-          git push origin "$candidate:refs/heads/sync/projects-memory-v2.1.57-20261202"
-          echo "candidate=$candidate status=$status"
-          test "$status" = 0
+          test "$(git rev-parse HEAD)" = 25d0374d17aeea5df5b3542a45c2337f460abecf
+          if git grep -nE '^<<<<<<< |^>>>>>>> ' -- src extension test; then exit 1; fi
+          git diff --check 7478dd29da1b822f637485b89f65059ed69c73f8 HEAD || {
+            # Check the candidate tree even when checkout is shallow.
+            git fetch --no-tags --depth=1 origin 7478dd29da1b822f637485b89f65059ed69c73f8
+            git diff --check 7478dd29da1b822f637485b89f65059ed69c73f8 HEAD
+          }
+          npm run verify:privacy
+          npm run typecheck
+      - name: Project and memory saver regression tests
+        run: npx vitest run --maxWorkers=2 test/project-import.test.ts test/project-import-dialogs.test.ts test/projects.test.ts test/chatgpt-project-link.test.ts test/chatgpt-project-picker.test.ts test/project-compact-send.test.ts test/config.test.ts test/continuation.test.ts test/extension.test.ts test/recovery-message.test.ts test/scheduled-runs.test.ts test/session-input.test.ts test/goal-settling.test.ts test/handoff-answer-recovery.test.ts test/recorded-handoff-recovery.test.ts test/renderer-i18n.test.ts test/icon-font.test.ts test/firefox-extension-package.test.ts test/feature-parity.test.ts
+      - name: Isolated Project entry tests
+        run: npx vitest run --maxWorkers=1 test/chatgpt-dom-input.test.ts
+      - name: Build app and browser extension
+        run: |
+          npm run build
+          node scripts/build-fork-browser-extensions.mjs
