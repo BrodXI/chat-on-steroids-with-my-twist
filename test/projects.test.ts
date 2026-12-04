@@ -7,7 +7,7 @@ import { bindBrowserInputProject, claimBrowserInput, enqueueInput, listInputs, p
 import { defaultConfig, initConfigPath, saveConfig } from '../src/main/config.js';
 import { flushDurable, initDurableStore, resetDurableForTests, writeDurableNow } from '../src/main/durable.js';
 import { createSession, getSession, initSessionStore, moveSessionProject, rebindSession, resetSessionStoreForTests, setSessionOrigin } from '../src/main/session/store.js';
-import { addProject, armProjectCreate, assignSessionProject, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, getSessionProject, inheritSessionProject, listProjects, markProjectGone, moveChatToProject, moveChatWithGroup, pendingProjectCreates, PROJECT_CREATE_ARMED_MS, PROJECT_CREATE_CLAIM_MS, projectWorkspace, removeProject, retryProjectCreate, sessionSecretsShieldOff, setProjectColor, setProjectSecretsShieldOff } from '../src/main/projects.js';
+import { addGitHubProject, addProject, armProjectCreate, assignSessionProject, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, getSessionProject, inheritSessionProject, listProjects, markProjectGone, moveChatToProject, moveChatWithGroup, pendingProjectCreates, PROJECT_CREATE_ARMED_MS, PROJECT_CREATE_CLAIM_MS, projectWorkspace, removeProject, renameGitHubProject, retryProjectCreate, sessionSecretsShieldOff, setProjectColor, setProjectSecretsShieldOff } from '../src/main/projects.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
 import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
 import { onLog } from '../src/main/logger.js';
@@ -48,6 +48,29 @@ it('persists only predefined presentation colors without changing project worksp
   expect(await listProjects()).toEqual([colored]);
   await expect(setProjectColor(project.id, 'chartreuse' as any)).rejects.toThrow();
   expect(await setProjectColor(project.id, null)).toEqual(project);
+});
+
+it('renames a GitHub-only project locally, retaining its identity, repository and chat across restart and re-add', async () => {
+  const url = 'https://github.com/example/repository';
+  const project = await addGitHubProject(url);
+  const session = await createSession({ title: 'Existing project chat' });
+  await assignSessionProject(session.id, project.id);
+  const renamed = await renameGitHubProject(project.id, '  My project  ');
+  expect(renamed).toEqual({ ...project, name: 'My project' });
+  expect((await getSession(session.id))?.projectId).toBe(project.id);
+  await expect(projectWorkspace(project.id)).rejects.toThrow(/no local folder/);
+  await expect(renameGitHubProject(project.id, '   ')).rejects.toThrow();
+  await expect(renameGitHubProject(project.id, 'x'.repeat(161))).rejects.toThrow();
+  await expect(renameGitHubProject(randomUUID(), 'Other')).rejects.toThrow();
+  resetDurableForTests(); initDurableStore(directory);
+  expect(await getProject(project.id)).toEqual(renamed);
+  expect(await addGitHubProject(url)).toEqual(renamed);
+  await removeProject(project.id);
+  await expect(renameGitHubProject(project.id, 'Hidden')).rejects.toThrow();
+  expect(await addGitHubProject(url)).toEqual(renamed);
+  const local = await addProject(path.join(approved, 'first'));
+  await expect(renameGitHubProject(local.id, 'Other')).rejects.toThrow();
+  expect(await getProject(local.id)).toEqual(local);
 });
 
 it.each(['', '{"unfinished":', 'null'])('keeps an unreadable project catalog intact (%j)', async damaged => {
