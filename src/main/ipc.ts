@@ -1503,7 +1503,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('projects:chatgpt-sync', async payload => {
     const { ids } = z.object({ ids: z.array(z.string().regex(CHATGPT_PROJECT_ID)).max(200).optional() }).strict().parse(payload ?? {});
     if (ids?.length === 0) throw new Error('Select at least one ChatGPT Project');
-    if (!(await chatgptProjectChoices()).length) throw new Error('No ChatGPT Projects found. Open chatgpt.com and refresh its Projects sidebar.');
+    if (!(await chatgptProjectChoices()).length) throw new Error('No ChatGPT Projects found. Open chatgpt.com and refresh the Projects sidebar.');
     const window = getWindow();
     if (!window) throw new Error('No window');
     const result = await dialog.showOpenDialog(window, { ...dialogLabel('Choose a project folder for ChatGPT'), properties: ['openDirectory'] });

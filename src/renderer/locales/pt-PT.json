@@ -1,4 +1,10 @@
 {
+  "Unsent scheduled message cancelled after Compact & Resume.": "A mensagem agendada por enviar foi cancelada após compactar e retomar.",
+  "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "A continuação automática não foi enviada no período de recuperação de 12 horas. Envie Continuar para prosseguir.",
+  "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "Atualize os projetos do ChatGPT e selecione apenas os do espaço de trabalho atual",
+  "Choose a destination folder": "Escolha uma pasta de destino",
+  "This GitHub project has no local folder. Use the connected GitHub tool for repository access.": "Este projeto do GitHub não tem uma pasta local. Utilize a ferramenta GitHub ligada para aceder ao repositório.",
+  "Select at least one ChatGPT Project": "Selecione pelo menos um projeto do ChatGPT",
   "Dismiss official update notice": "Dispensar aviso de atualização oficial",
   "Official CoS {0} is out. Your fork is updated separately.": "O CoS oficial {0} está disponível. O teu fork é atualizado em separado.",
   "View changes": "Ver alterações",

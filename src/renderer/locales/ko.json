@@ -1,4 +1,10 @@
 {
+  "Unsent scheduled message cancelled after Compact & Resume.": "압축 후 재개한 뒤 보내지 않은 예약 메시지를 취소했습니다.",
+  "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "12시간 복구 기간 안에 자동 계속 메시지를 보내지 못했습니다. 계속하려면 직접 계속 메시지를 보내세요.",
+  "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "ChatGPT 프로젝트를 새로 고치고 현재 작업 공간에 표시된 프로젝트만 선택하세요",
+  "Choose a destination folder": "대상 폴더를 선택하세요",
+  "This GitHub project has no local folder. Use the connected GitHub tool for repository access.": "이 GitHub 프로젝트에는 로컬 폴더가 없습니다. 저장소에 액세스하려면 연결된 GitHub 도구를 사용하세요.",
+  "Select at least one ChatGPT Project": "ChatGPT 프로젝트를 하나 이상 선택하세요",
   "Dismiss official update notice": "공식 업데이트 알림 닫기",
   "Official CoS {0} is out. Your fork is updated separately.": "공식 CoS {0}이 출시되었습니다. 포크는 별도로 업데이트됩니다.",
   "View changes": "변경 사항 보기",

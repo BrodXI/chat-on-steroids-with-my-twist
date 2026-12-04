@@ -14356,7 +14356,7 @@
         await flush();
         if (!onTarget()) return fail(t(
           'content_delivery_chat_changed',
-          'The chat changed before direct delivery.'
+          'The chat changed before delivery.'
         ));
       }
       // A message for the running turn keeps that turn's model: the picker belongs to the next turn.

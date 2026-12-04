@@ -1,4 +1,10 @@
 {
+  "Unsent scheduled message cancelled after Compact & Resume.": "压缩并继续后，未发送的定时消息已取消。",
+  "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "未能在 12 小时恢复期限内发送自动继续消息。请手动发送“继续”以接着处理。",
+  "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "刷新 ChatGPT 项目，仅选择当前工作区中列出的项目",
+  "Choose a destination folder": "选择目标文件夹",
+  "This GitHub project has no local folder. Use the connected GitHub tool for repository access.": "此 GitHub 项目没有本地文件夹。请使用已连接的 GitHub 工具访问仓库。",
+  "Select at least one ChatGPT Project": "至少选择一个 ChatGPT 项目",
   "Dismiss official update notice": "关闭官方更新通知",
   "Official CoS {0} is out. Your fork is updated separately.": "官方 CoS {0} 已发布。你的分支会单独更新。",
   "View changes": "查看更新内容",

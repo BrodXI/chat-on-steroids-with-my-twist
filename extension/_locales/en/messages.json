@@ -306,7 +306,7 @@
     "message": "Attachment upload was not confirmed. Check the unsent draft and any file error in ChatGPT before trying again."
   },
   "content_delivery_chat_changed": {
-    "message": "The chat changed before direct delivery."
+    "message": "The chat changed before delivery."
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "The chat changed or did not stop. The message was not sent."

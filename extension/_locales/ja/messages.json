@@ -306,7 +306,7 @@
     "message": "添付ファイルのアップロードを確認できませんでした。再試行する前に、ChatGPT の未送信の下書きとファイルエラーを確認してください。"
   },
   "content_delivery_chat_changed": {
-    "message": "直接送信する前にチャットが変わりました。"
+    "message": "送信する前にチャットが変わりました。"
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "チャットが変わったか、停止しませんでした。メッセージは送信されていません。"

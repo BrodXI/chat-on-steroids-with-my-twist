@@ -306,7 +306,7 @@
     "message": "Ek yüklemesi doğrulanmadı. Yeniden denemeden önce ChatGPT’deki gönderilmemiş taslağı ve varsa dosya hatasını kontrol edin."
   },
   "content_delivery_chat_changed": {
-    "message": "Doğrudan iletimden önce sohbet değişti."
+    "message": "İletimden önce sohbet değişti."
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "Sohbet değişti veya durmadı. Mesaj gönderilmedi."

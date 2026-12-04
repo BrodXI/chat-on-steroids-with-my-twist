@@ -306,7 +306,7 @@
     "message": "Chưa xác nhận tải tệp đính kèm lên. Hãy kiểm tra bản nháp chưa gửi và mọi lỗi tệp trong ChatGPT trước khi thử lại."
   },
   "content_delivery_chat_changed": {
-    "message": "Cuộc trò chuyện đã thay đổi trước khi gửi trực tiếp."
+    "message": "Cuộc trò chuyện đã thay đổi trước khi gửi."
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "Cuộc trò chuyện đã thay đổi hoặc không dừng. Tin nhắn chưa được gửi."

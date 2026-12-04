@@ -306,7 +306,7 @@
     "message": "O carregamento do anexo não foi confirmado. Verifique o rascunho não enviado e qualquer erro de ficheiro no ChatGPT antes de tentar novamente."
   },
   "content_delivery_chat_changed": {
-    "message": "O chat mudou antes da entrega direta."
+    "message": "O chat mudou antes da entrega."
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "O chat mudou ou não parou. A mensagem não foi enviada."

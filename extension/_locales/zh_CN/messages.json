@@ -306,7 +306,7 @@
     "message": "未确认附件上传。重试前，请检查 ChatGPT 中未发送的草稿以及任何文件错误。"
   },
   "content_delivery_chat_changed": {
-    "message": "直接发送前聊天已发生变化。"
+    "message": "发送前聊天已发生变化。"
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "聊天已发生变化或未停止。消息未发送。"
