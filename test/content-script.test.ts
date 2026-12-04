@@ -419,7 +419,12 @@ async function harness(
       for (const listener of clickListeners) listener.call(window.document, event);
     },
     advance,
-    close: () => dom.window.close()
+    close: () => {
+      // The fake clock queues sleeps as microtasks, which closing jsdom cannot cancel.
+      // Retire the real recorder so an open-ended Goal wait stops before closing its DOM.
+      window.__CLF_CONTENT_RECORDER__?.stop();
+      dom.window.close();
+    }
   };
 }
 

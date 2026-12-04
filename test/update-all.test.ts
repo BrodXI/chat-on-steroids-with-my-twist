@@ -188,3 +188,17 @@ it.each([
   expect(owners.connect).not.toHaveBeenCalled(); expect(owners.wake).not.toHaveBeenCalled();
   if (boundary === 'reservation') expect(owners.bridge).not.toHaveBeenCalled();
 });
+
+it('confirms the exact fork tag and reserves connector refresh for the app version', async () => {
+  const tag = 'cos-custom-v' + newerVersion + '-windows';
+  status.latest = tag;
+  status.stage = 'ready';
+  confirmRestart.mockResolvedValueOnce(false);
+  expect(await updateAll(quit, manual, confirmRestart)).toBe('confirm');
+  expect(owners.request).not.toHaveBeenCalled();
+  expect(quit).not.toHaveBeenCalled();
+  expect(await updateAll(quit, manual, confirmRestart)).toBe('restarting');
+  expect(confirmRestart).toHaveBeenLastCalledWith(tag);
+  expect(owners.request).toHaveBeenCalledExactlyOnceWith(newerVersion, ['core']);
+  expect(owners.mark).toHaveBeenCalledExactlyOnceWith(tag);
+});

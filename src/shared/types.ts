@@ -944,6 +944,8 @@ export interface AppState {
   /** Whether the CoS browser holds a ChatGPT sign-in; null while it is not the running browser. */
   cosBrowserSignedIn?: boolean | null;
   update: UpdateStatus;
+  /** Official upstream release announcement only, separate from the fork's installable updates. */
+  upstream?: { latest: string | null; checkedAt: number | null };
   /** Present only on macOS once the in-process native backend has reported its live TCC state. */
   desktopAccess?: MacOSDesktopAccessStatus | null;
   /** This run's settings file could not be read, so the app started read-only; cleared once read-only is off. */
