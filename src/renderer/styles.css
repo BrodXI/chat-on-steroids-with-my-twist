@@ -1386,6 +1386,9 @@ main {
 }
 
 #dismissPluginRefreshReminder { flex: none; }
+.upstream-release-notice { padding: 4px 12px; gap: 7px; min-height: 29px; font-size: calc(11.5px * var(--text-scale, 1)); }
+.upstream-release-notice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upstream-release-notice .btn { flex: none; padding: 3px 6px; }
 /* Two actions beside a long sentence: on a narrow window they move to their own line instead of
    squeezing the sentence into a column (German made the notice 340 px tall). */
 #desktopAccessNotice { flex-wrap: wrap; row-gap: 4px; }
@@ -3605,6 +3608,9 @@ input[readonly] {
 .compaction > summary .state {
   margin-left: 0;
   display: inline;
+  /* The connection `.state` is `flex: none; white-space: nowrap`; a long reason must wrap inside the row instead of running past it. */
+  flex: 0 1 auto;
+  white-space: normal;
   font-weight: 500;
   min-width: 0;
   overflow-wrap: anywhere;

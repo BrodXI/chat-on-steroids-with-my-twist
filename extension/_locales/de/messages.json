@@ -306,7 +306,7 @@
     "message": "Das Hochladen des Anhangs wurde nicht bestätigt. Prüfe den ungesendeten Entwurf und mögliche Dateifehler in ChatGPT, bevor du es erneut versuchst."
   },
   "content_delivery_chat_changed": {
-    "message": "Der Chat hat sich vor der direkten Zustellung geändert."
+    "message": "Der Chat hat sich vor der Zustellung geändert."
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "Der Chat hat sich geändert oder nicht gestoppt. Die Nachricht wurde nicht gesendet."

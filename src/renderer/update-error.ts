@@ -11,6 +11,7 @@ export function updateErrorText(source: string): string {
       return t('The saved plugin update state could not be read.');
     case 'the update staging path must use ordinary directories':
       return t('The update cache and its version folders must be ordinary folders, not files or links.');
+    case 'Invalid fork release asset':
     case 'the latest release has no usable version tag':
     case 'the release page named no usable version tag':
       return t('The release information has no valid version number.');

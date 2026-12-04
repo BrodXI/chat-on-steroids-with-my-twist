@@ -30,7 +30,9 @@ export function updateAll(quit: () => void, openDownload: (url: string) => Promi
     const surfaces = getStatus().surfaces.filter(surface => surface.id === 'core' || (surface.available && surface.tools.length > 0 &&
       (tunnel.kind !== 'openai' || (surface.id === 'desktop' ? tunnel.desktopTunnelId : tunnel.pluginsTunnelId)))).map(surface => surface.id);
     // Core remains requested even if connecting failed before any surface became live.
-    await requestPluginRefreshes(failed ? update.current : update.latest ?? update.current, [...new Set(['core' as const, ...surfaces])]);
+    const target = failed || !update.latest ? update.current
+      : /^(?:cos-custom-v)?(\d+\.\d+\.\d+)(?:-|$)/.exec(update.latest)?.[1];
+    if (target) await requestPluginRefreshes(target, [...new Set(['core' as const, ...surfaces])]);
     if (failed) {
       // GitHub failure does not block the running build's connector check. Keep the
       // release owner's failure and the operation error visible; this is no full pass.

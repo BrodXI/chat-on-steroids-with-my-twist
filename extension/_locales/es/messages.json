@@ -306,7 +306,7 @@
     "message": "No se confirmó la carga del archivo adjunto. Comprueba el borrador sin enviar y cualquier error de archivo en ChatGPT antes de volver a intentarlo."
   },
   "content_delivery_chat_changed": {
-    "message": "El chat cambió antes de la entrega directa."
+    "message": "El chat cambió antes de la entrega."
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "El chat cambió o no se detuvo. No se envió el mensaje."

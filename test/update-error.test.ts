@@ -20,6 +20,7 @@ const reasons = [
   'Could not read plugin-refresh state',
   'the update staging path must use ordinary directories',
   'the latest release has no usable version tag',
+  'Invalid fork release asset',
   'the release page named no usable version tag',
   'it is not the published file',
   'the staged artifact changed after verification',

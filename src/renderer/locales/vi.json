@@ -1,4 +1,13 @@
 {
+  "Unsent scheduled message cancelled after Compact & Resume.": "Tin nhắn đã lên lịch nhưng chưa gửi đã bị hủy sau khi dùng “Compact & Resume”.",
+  "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "Không thể gửi lệnh tiếp tục tự động trong thời hạn khôi phục 12 giờ. Hãy tự gửi lệnh Tiếp tục để làm tiếp.",
+  "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "Làm mới các dự án ChatGPT và chỉ chọn những dự án trong không gian làm việc hiện tại",
+  "Choose a destination folder": "Chọn thư mục đích",
+  "This GitHub project has no local folder. Use the connected GitHub tool for repository access.": "Dự án GitHub này không có thư mục cục bộ. Hãy dùng công cụ GitHub đã kết nối để truy cập kho mã.",
+  "Select at least one ChatGPT Project": "Chọn ít nhất một dự án ChatGPT",
+  "Dismiss official update notice": "Ẩn thông báo cập nhật chính thức",
+  "Official CoS {0} is out. Your fork is updated separately.": "CoS chính thức {0} đã phát hành. Bản fork được cập nhật riêng.",
+  "View changes": "Xem thay đổi",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Giới thiệu về Chat On Steroids (dev)",
   "DEV": "DEV",
@@ -4074,5 +4083,15 @@
   "GitHub repository…": "Kho lưu trữ GitHub…",
   "Sync ChatGPT web Projects…": "Đồng bộ dự án ChatGPT trên web…",
   "ChatGPT Projects synced: {0} new, {1} updated, {2} already present.": "Đã đồng bộ dự án ChatGPT: {0} mới, {1} cập nhật, {2} đã có.",
-  "Add a project": "Thêm dự án"
+  "Add a project": "Thêm dự án",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "cuộc trò chuyện mới đã mở nhưng không bao giờ phản hồi; cuộc trò chuyện này được giải phóng và giữ bản tóm tắt đã lưu",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "Câu trả lời lại được ghi trên bố cục mới của ChatGPT, hàng đợi được giải phóng sớm hơn, các lần tải lại vô tận đã dừng, và Electron 45.",
+  "Answers recorded again": "Câu trả lời lại được ghi",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "Các trang có bố cục mới của ChatGPT không còn giấu câu trả lời khỏi ứng dụng, và Compact & Resume lại hoàn tất.",
+  "Queues release sooner": "Hàng đợi được giải phóng sớm hơn",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "Tin nhắn chờ sau một lượt bị kẹt hoặc bị bỏ sẽ được gửi khi không còn gì đang chạy.",
+  "Goal and Loop let go": "Goal và Loop nhả ra",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Một lần chạy Goal hoặc Loop đã xong sẽ nhả các tab trình duyệt của nó, và Goal không còn kết thúc khi kế hoạch còn bước chưa xong.",
+  "A newer browser engine": "Công cụ trình duyệt mới hơn",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Trình duyệt tích hợp giờ chạy trên Electron 45 (Chromium 156)."
 }

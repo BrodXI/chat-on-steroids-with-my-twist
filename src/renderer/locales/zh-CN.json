@@ -1,4 +1,13 @@
 {
+  "Unsent scheduled message cancelled after Compact & Resume.": "压缩并继续后，未发送的定时消息已取消。",
+  "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "未能在 12 小时恢复期限内发送自动继续消息。请手动发送“继续”以接着处理。",
+  "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "刷新 ChatGPT 项目，仅选择当前工作区中列出的项目",
+  "Choose a destination folder": "选择目标文件夹",
+  "This GitHub project has no local folder. Use the connected GitHub tool for repository access.": "此 GitHub 项目没有本地文件夹。请使用已连接的 GitHub 工具访问仓库。",
+  "Select at least one ChatGPT Project": "至少选择一个 ChatGPT 项目",
+  "Dismiss official update notice": "关闭官方更新通知",
+  "Official CoS {0} is out. Your fork is updated separately.": "官方 CoS {0} 已发布。你的分支会单独更新。",
+  "View changes": "查看更新内容",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "关于 Chat On Steroids (dev)",
   "DEV": "DEV",
@@ -4074,5 +4083,15 @@
   "GitHub repository…": "GitHub 仓库…",
   "Sync ChatGPT web Projects…": "同步 ChatGPT 网页项目…",
   "ChatGPT Projects synced: {0} new, {1} updated, {2} already present.": "ChatGPT 项目已同步：新增 {0} 个，更新 {1} 个，已有 {2} 个。",
-  "Add a project": "添加项目"
+  "Add a project": "添加项目",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "新聊天已打开，但始终没有回应；此聊天已被释放，并保留已保存的摘要",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "ChatGPT 新布局下的回答重新被记录，队列更早释放，无休止的重新加载已停止，并升级到 Electron 45。",
+  "Answers recorded again": "回答重新被记录",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "使用 ChatGPT 新布局的页面不再对应用隐藏回答，压缩并继续 也能再次完成。",
+  "Queues release sooner": "队列更早释放",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "排在卡住或已放弃的轮次之后的消息，会在没有任何工作进行时发出。",
+  "Goal and Loop let go": "目标 和 循环 会放手",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "已结束的 目标 或 循环 运行会释放它用过的浏览器标签页，计划中仍有未完成步骤时 目标 不再结束。",
+  "A newer browser engine": "更新的浏览器引擎",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "内置浏览器现在运行在 Electron 45（Chromium 156）上。"
 }

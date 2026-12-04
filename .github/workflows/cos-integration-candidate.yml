@@ -51,6 +51,37 @@ jobs:
       - name: Project entry readiness tests (isolated from extension load)
         run: npx vitest run --maxWorkers=1 test/chatgpt-dom-input.test.ts
 
+  regression:
+    if: github.event_name == 'workflow_dispatch'
+    name: Full regression (shard ${{ matrix.shard }}/12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Verify pinned source and install the Electron runtime
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node -e "require('electron')"
+      - name: Verify dependency notices
+        if: matrix.shard == 1
+        run: npm run verify:notices
+      - name: Unit tests
+        run: npx vitest run --maxWorkers=2 --shard=${{ matrix.shard }}/12 --exclude test/computer.test.ts --exclude test/mcp-shutdown.test.ts --reporter=verbose
+      - name: Isolated computer and shutdown tests
+        if: matrix.shard == 1
+        run: npx vitest run --maxWorkers=1 test/computer.test.ts test/mcp-shutdown.test.ts
+
   browser-extensions:
     needs: checks
     name: Build Chrome and Firefox companion extensions
@@ -108,7 +139,7 @@ jobs:
           retention-days: 3
 
   sign-unlisted:
-    needs: checks
+    needs: [checks, regression]
     if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
     name: Sign fork-specific Firefox add-on for self-distribution
     runs-on: ubuntu-24.04
@@ -193,7 +224,7 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [checks, browser-extensions, windows-installer, sign-unlisted]
+    needs: [checks, regression, browser-extensions, windows-installer, sign-unlisted]
     if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
     permissions:
       contents: write
@@ -222,7 +253,11 @@ jobs:
           # The workflow's immutable head SHA is also the checked-out source of every dependency.
           actual_sha="$(gh api "repos/${REPO}/actions/runs/${GITHUB_RUN_ID}" --jq '.head_sha')"
           [[ "$actual_sha" == "$SOURCE_SHA" ]] || exit 1
-          gh api "repos/${REPO}/commits/${SOURCE_SHA}" --jq '.sha'
+          main_relation="$(gh api "repos/${REPO}/compare/${SOURCE_SHA}...main" --jq '.status')"
+          [[ "$main_relation" == "ahead" || "$main_relation" == "identical" ]] || {
+            echo "::error::The validated source must be reachable from main before publication"
+            exit 1
+          }
           if gh release view "$RELEASE_TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "::error::Release tag already exists"
             exit 1

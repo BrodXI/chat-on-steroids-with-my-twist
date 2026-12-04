@@ -12,14 +12,18 @@
  * extension does nothing" into a diagnosable mismatch.
  */
 
-export const APP_VERSION = '2.1.57';
+export const APP_VERSION = '2.1.58';
+
+/** Source revision embedded in the packaged main process. */
+declare const __COS_BUILD_COMMIT__: string;
+export const BUILD_COMMIT = typeof __COS_BUILD_COMMIT__ === 'string' ? __COS_BUILD_COMMIT__ : '';
 
 /**
  * Standalone extension recovery must stay on the app's own release. Using GitHub's moving
  * `latest` asset can pair an older installed app with a newer, incompatible bridge protocol.
  */
 export function extensionDownloadUrl(version = APP_VERSION): string {
-  return `https://github.com/totec448-spec/chat-on-steroids/releases/download/v${encodeURIComponent(version)}/Chat-On-Steroids-Extension.zip`;
+  return `https://github.com/BrodXI/chat-on-steroids-with-my-twist/releases/download/v${encodeURIComponent(version)}/Chat-On-Steroids-Extension.zip`;
 }
 
 /**

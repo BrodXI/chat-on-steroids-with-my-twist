@@ -306,7 +306,7 @@
     "message": "L’envoi de la pièce jointe n’a pas été confirmé. Vérifiez le brouillon non envoyé et toute erreur de fichier dans ChatGPT avant de réessayer."
   },
   "content_delivery_chat_changed": {
-    "message": "Le chat a changé avant l’envoi direct."
+    "message": "Le chat a changé avant l’envoi."
   },
   "content_delivery_chat_changed_or_busy": {
     "message": "Le chat a changé ou ne s’est pas arrêté. Le message n’a pas été envoyé."
