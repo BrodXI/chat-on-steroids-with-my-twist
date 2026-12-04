@@ -1,5 +1,5 @@
 {
-  "Unsent scheduled message cancelled after Compact & Resume.": "Неотправленное запланированное сообщение отменено после сжатия и возобновления.",
+  "Unsent scheduled message cancelled after Compact & Resume.": "Неотправленное запланированное сообщение отменено после «Сжать и продолжить».",
   "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "Не удалось отправить автоматическое продолжение за 12 часов восстановления. Отправьте «Продолжить» вручную.",
   "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "Обновите список проектов ChatGPT и выберите только проекты из текущего рабочего пространства",
   "Choose a destination folder": "Выберите папку назначения",

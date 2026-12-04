@@ -1,5 +1,5 @@
 {
-  "Unsent scheduled message cancelled after Compact & Resume.": "Die nicht gesendete geplante Nachricht wurde nach „Kompakt fortsetzen“ abgebrochen.",
+  "Unsent scheduled message cancelled after Compact & Resume.": "Die nicht gesendete geplante Nachricht wurde nach „Komprimieren & Fortsetzen“ abgebrochen.",
   "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "Die automatische Fortsetzung konnte innerhalb von 12 Stunden nicht gesendet werden. Sende „Fortsetzen“ selbst, um weiterzumachen.",
   "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "Aktualisiere die ChatGPT-Projekte und wähle nur Projekte aus dem aktuellen Arbeitsbereich aus",
   "Choose a destination folder": "Wähle einen Zielordner",
