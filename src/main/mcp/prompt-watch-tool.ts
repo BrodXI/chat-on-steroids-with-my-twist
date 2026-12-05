@@ -5,7 +5,7 @@ import { toolDeclaration } from './tool-declarations.js';
 import { conversationAttachment } from '../session/store.js';
 import { runningExecProcesses } from '../codex/ownership.js';
 import { getConfig } from '../config.js';
-import { cancelPromptWatch, completeExecProcessWatches, createPromptWatch, githubRunTarget, inspectGithubRun, listPromptWatches } from '../prompt-watches.js';
+import { cancelPromptWatch, completeExecProcessWatches, createPromptWatch, githubRunTarget, inspectGithubRun, listPromptWatches, nativeGitHubWatchScope, type NativeGitHubWatchScope } from '../prompt-watches.js';
 import { unifiedExecManager } from '../codex/manager.js';
 
 const createInterval = z.object({ action: z.literal('interval'), everyMinutes: z.number().int().min(1).max(1440),
@@ -56,9 +56,12 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
     if (input.action === 'github_run' && !githubRunTarget(input.url)) return fail('Invalid GitHub Actions run URL. Supply https://github.com/owner/repo/actions/runs/12345');
     if (input.action === 'signal' && !(getConfig().controlApi.enabled && getConfig().controlApi.allowActions))
       return fail('Local completion signals require Settings → Local control API → Local control API and Allow actions. Enable both before creating a signal watch. No watch was created.');
+    let native: NativeGitHubWatchScope | undefined;
     if (input.action === 'github_run') {
-      try { await inspectGithubRun(input.url); }
-      catch { return fail('GitHub run could not be checked. Install/authenticate GitHub CLI (gh auth login), or use action=interval for periodic prompts. No watch was created.'); }
+      try {
+        native = await nativeGitHubWatchScope(caller.sessionId, input.url);
+        await inspectGithubRun(input.url, caller.sessionId, native);
+      } catch { return fail('GitHub run could not be checked. Confirm the native repository connection, or authenticate GitHub CLI for legacy projects. No watch was created.'); }
     }
     let process: ReturnType<typeof runningExecProcesses>[number] | undefined;
     if (input.action === 'exec_process') {
@@ -67,7 +70,7 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
     }
     const watch = await createPromptWatch(caller.sessionId, input.action === 'interval'
       ? { kind: 'interval', prompt: input.prompt, everyMinutes: input.everyMinutes }
-      : input.action === 'github_run' ? { kind: 'github_run', url: input.url, prompt: input.prompt, pollMinutes: input.pollMinutes }
+      : input.action === 'github_run' ? { kind: 'github_run', url: input.url, prompt: input.prompt, pollMinutes: input.pollMinutes, native }
       : input.action === 'exec_process' ? { kind: 'exec_process', processId: process!.processId, incarnation: process!.incarnation, prompt: input.prompt }
       : { kind: 'signal', label: input.label, prompt: input.prompt });
     if (watch.kind === 'exec_process') {
