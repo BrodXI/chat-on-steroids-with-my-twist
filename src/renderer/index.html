@@ -1736,7 +1736,32 @@
     <dialog class="plugin-dialog github-project-dialog" id="githubProjectDialog" aria-labelledby="githubProjectTitle">
       <div class="plugin-dialog-head"><h2 id="githubProjectTitle">Add a GitHub repository</h2><button class="btn" id="githubProjectClose" type="button">Close</button></div>
       <form id="githubProjectForm" class="plugin-dialog-body">
-          <p>Use the connected GitHub tool to access this repository. CoS will not clone it or create a local folder.</p>
+        <p>CoS will not clone this repository or create a local folder.</p>
+        <section id="githubNativePanel" hidden>
+          <h3>Native GitHub</h3>
+          <p id="githubNativeStatus" role="status"></p>
+          <div id="githubNativeConnect">
+            <label class="plugin-field"><span>GitHub App client ID</span><input id="githubNativeClientId" autocomplete="off" spellcheck="false" translate="no" placeholder="Iv1.…" /></label>
+            <button class="btn" id="githubNativeSignIn" type="button">Sign in with GitHub</button>
+            <p id="githubNativeCode" translate="no" hidden></p>
+            <details>
+              <summary>Use a fine-grained access token</summary>
+              <label class="plugin-field"><span>Fine-grained personal access token</span><input id="githubNativeToken" type="password" autocomplete="off" spellcheck="false" translate="no" /></label>
+              <button class="btn" id="githubNativeTokenConnect" type="button">Connect</button>
+            </details>
+            <p>Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.</p>
+          </div>
+          <div id="githubNativeConnected" hidden>
+            <button class="btn" id="githubNativeDisconnect" type="button">Disconnect</button>
+            <label class="plugin-field"><span>Search repositories</span><input id="githubNativeSearch" type="search" autocomplete="off" /></label>
+            <div id="githubNativeRepos" class="chatgpt-sync-list" role="group" aria-label="GitHub repositories"></div>
+            <label><input id="githubNativeWrite" type="checkbox" /> Allow AI to commit on cos/ branches and open draft pull requests</label>
+            <label><input id="githubNativeActions" type="checkbox" /> Allow AI to dispatch, retry and cancel GitHub Actions</label>
+            <p>Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.</p>
+          </div>
+          <p id="githubNativeError" class="plugin-error" role="alert" hidden></p>
+        </section>
+        <p>Without a native account, you can still use the connected GitHub tool.</p>
         <label class="plugin-field" for="githubProjectUrl"><span>GitHub repository URL</span><input id="githubProjectUrl" required autocomplete="off" spellcheck="false" translate="no" placeholder="https://github.com/owner/repo or git@github.com:owner/repo.git" /></label>
         <p id="githubProjectError" class="plugin-error" role="alert" hidden></p>
           <div class="pet-delete-actions"><button class="btn" id="githubProjectCancel" type="button">Cancel</button><button class="btn btn-solid" id="githubProjectSubmit" type="submit">Create cloud project</button></div>
