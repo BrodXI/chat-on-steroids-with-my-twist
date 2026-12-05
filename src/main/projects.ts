@@ -185,7 +185,7 @@ export function renameGitHubProject(projectId: string, name: string): Promise<Lo
     const normalized = z.string().trim().min(1).max(160).parse(name);
     const projects = await listProjects();
     const project = projects.find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
-    if (!project) throw new Error('GitHub project not found');
+    if (!project) throw new Error('Project not found');
     if (project.name === normalized) return project;
     const updated = { ...project, name: normalized };
     await writeDurableNow('projects', projects.map(row => row.id === projectId ? updated : row));
