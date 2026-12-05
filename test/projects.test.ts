@@ -819,3 +819,19 @@ it('keeps a pending ungrouping across project-only round trips and a restart', a
   expect((await getSession(chat.id))?.projectId).toBe(first.id);
   expect((await groups.chatGroupsState()).members[chat.id]).toBeUndefined();
 });
+
+it('upgrades a URL-only GitHub project in place with independently revocable native permissions', async () => {
+  const url = 'https://github.com/example/repository';
+  const original = await addGitHubProject(url);
+  const renamed = await renameGitHubProject(original.id, 'My repo');
+  const session = await createSession({ title: 'Existing chat' });
+  await assignSessionProject(session.id, original.id);
+  const binding = { accountId: 7, repositoryId: 42, write: true, actions: false };
+  const linked = await addGitHubProject(url, binding);
+  expect(linked).toEqual({ ...renamed, githubNative: binding });
+  expect((await getSession(session.id))?.projectId).toBe(original.id);
+  const updated = await addGitHubProject(url, { ...binding, write: false, actions: true });
+  resetDurableForTests(); initDurableStore(directory);
+  expect(await getProject(original.id)).toEqual(updated);
+  await expect(projectWorkspace(original.id)).rejects.toThrow(/no local folder/);
+});

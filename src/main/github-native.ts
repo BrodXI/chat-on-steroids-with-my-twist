@@ -244,7 +244,7 @@ export async function nativeGitHubRepository(url: string, binding: GitHubNativeB
       return api(saved.token, path + suffix, schema, method, body);
     },
     commit: async (branch: string, expectedHeadOid: string, message: string, files: { path: string; content: string }[]) => {
-      if (!binding.write) throw new Error('Repository writes are disabled in CoS.');
+      if (!binding.write || !branch.startsWith('cos/') || branch === choice.defaultBranch) throw new Error('Repository writes are disabled for this branch in CoS.');
       const latest = await currentCredential();
       if (latest.token !== saved.token || latest.account.id !== binding.accountId)
         throw new Error('GitHub connection changed. Inspect repository state before retrying.');

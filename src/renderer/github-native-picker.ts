@@ -46,7 +46,7 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'btn chatgpt-sync-choice';
-      button.textContent = repo.name + (repo.private ? ' · ' + t('Private repository') : '');
+      button.textContent = repo.name + (repo.private ? ' · 🔒' : '');
       button.disabled = busy || linking;
       button.addEventListener('click', () => {
         if (busy || linking) return;
@@ -84,7 +84,7 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
     setBusy(true); showError(null);
     try { await operation(version); }
     catch (err) { if (active && epoch === version) showError(err instanceof Error ? err.message : String(err)); }
-    finally { if (active && epoch === version) setBusy(false); }
+    finally { if (active && epoch === version && code.hidden) setBusy(false); }
   };
   const poll = (version: number, delay: number) => {
     if (!active || version !== epoch) return;
@@ -120,7 +120,7 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
         code.textContent = result.data.userCode;
         code.hidden = false;
         poll(version, result.data.pollAfterMs);
-      }).then(() => { if (active && !code.hidden) setBusy(true); });
+      });
     });
     get<HTMLButtonElement>('githubNativeTokenConnect').addEventListener('click', () => {
       const value = token.value.trim(); token.value = '';
