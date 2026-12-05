@@ -69,7 +69,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { StalledWorkForegroundGate, workHasBeenQuietLongEnough } from './stalled-work-foreground.js';
 import http from 'node:http';
 import type { BridgeStatus, CompanionDiagnostics, CompanionEnvironment, CompanionPageDiagnostics, CompanionTabDiagnostics, CompanionTraceEntry } from '../shared/types.js';
-import { BROWSER_PICKUP_ATTEMPT_LIMIT, BROWSER_PICKUP_BACKOFF_MS, BROWSER_PICKUP_MAX_ATTEMPTS, BROWSER_PICKUP_SLOW_MS, browserPickupDelay, recoveryBusyMs, idleRecoveryDue, IDLE_RECOVERY_AFTER_MS, IDLE_RECOVERY_POST_RELOAD_MS } from '../shared/recovery.js';
+import { BROWSER_PICKUP_ATTEMPT_LIMIT, BROWSER_PICKUP_BACKOFF_MS, BROWSER_PICKUP_MAX_ATTEMPTS, BROWSER_PICKUP_SLOW_MS, browserPickupDelay, recoveryBusyMs, idleRecoveryDue, IDLE_RECOVERY_AFTER_MS, IDLE_RECOVERY_POST_RELOAD_MS, isConversationLengthLimit } from '../shared/recovery.js';
 import { CHAT_ACTIVE_MS, CHAT_SILENCE_MS, continuationMarkerOf, isReasoningEffort, normalizedToolOutcome, toolCallSummary, unescapeMarkdown,
   type ReasoningEffort, type SessionEvent, type SessionOrigin, type StoredText, type ToolCallRecord } from '../shared/session.js';
 import { blockedChatIds, isChatBlocked, chatBlockedAt } from './session/blocked-chats.js';
@@ -171,6 +171,7 @@ import {
 import { inFlightMcpRequests, inFlightToolCalls, onRunningToolChange, runningToolCalls, runningToolConversations, runningToolProgress, sentResults, settlingToolCalls } from './mcp/call-context.js';
 import { automaticSendRefusal, chatsAtOnceStatus, noteChatLimit, restoreChatsAtOnce, setWorkingChatsSource } from './chats-at-once.js';
 import { nativeHandoffPrompt } from './session/handoff-prompt.js';
+import { buildEmergencyHandoff } from './session/emergency-history.js';
 import { DEFAULT_HANDOFF_PROMPT } from '../shared/handoff.js';
 import { briefShortfall, resumeBootstrapText } from './session/handoff.js';
 import { ownCoreHint,
@@ -251,6 +252,7 @@ import {
   releaseUndeliveredSourceDispatchNow,
   normalizeProjectId,
   openContinuationNow,
+  markEmergencyContinuationNow,
   reopenWithHandoffNow,
   savedSummaryUsable,
   releaseContinuationDestinationSendNow,
@@ -631,7 +633,7 @@ export interface BridgeCommand {
   /** Absolute browser-delivery deadline for this leased command. */
   expiresAt: number;
   /** Project entry is navigation authority only; the source composer must never receive the brief. */
-  projectEntry?: { id: string; sourceConversationId: string };
+  projectEntry?: { id: string; sourceConversationId: string; emergency?: true };
   kind: 'open-chat' | 'stop-turn';
   turnId?: string;
   userMessageId?: string;
@@ -2288,6 +2290,7 @@ function parseObservations(input: unknown): ChatObservation[] {
       observation.reason = 'thinking_failed';
     }
     if (kind === 'chat_error' && item['reason'] === 'stream_gone') observation.reason = 'stream_gone';
+    if (kind === 'chat_error' && item['reason'] === 'conversation_length' && isConversationLengthLimit(observation.text)) observation.reason = 'conversation_length';
     if (
       item['goalEligible'] === true &&
       kind === 'assistant_message' &&
@@ -3226,8 +3229,14 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
   if (goalWorkerChat(id)) throw new Error('worker_compaction_disabled');
   if (isChatBlocked(id)) throw new Error('chat_blocked');
-  if (automatic && !automaticCompactionAllowed(await getSession(sessionId))) throw new Error('automatic_compaction_disabled');
   const existing = continuationForSession(sessionId);
+  const limit = await currentConversationLengthError(sessionId, id);
+  if (limit && (!automatic || getConfig().compaction.auto)) {
+    const recovered = await startEmergencyCompaction(sessionId, id, limit.hardLimitProject ?? null, !automatic);
+    if (recovered) return { opened: recovered, started: !existing };
+    throw new Error('emergency_compaction_not_eligible');
+  }
+  if (automatic && !automaticCompactionAllowed(await getSession(sessionId))) throw new Error('automatic_compaction_disabled');
   const opened = existing ?? await openContinuationNow(sessionId, id, automatic);
   rememberToken(sessionId, opened.token);
   notifyBrowserActivity(id);
@@ -3236,7 +3245,7 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
 }
 export async function compactSession(sessionId: string): Promise<SessionControlsView> {
   const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId));
-  if (opened.state === 'awaiting-summary') {
+  if (opened.state === 'awaiting-summary' && !opened.emergency) {
     // The companion owns exact-tab discovery/opening even when Chrome is already
     // running. A cold process start alone cannot deliver a manual desktop request.
     queueBrowserRecovery(opened.from, sessionId,
@@ -4257,6 +4266,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const traces = parsed.flatMap(item => item.kind === 'request_trace' ? item.traces ?? [] : []);
     if (traces.length) noteRequestTraces(id, traces);
     const observations = parsed.filter(item => item.kind !== 'app_sightings' && item.kind !== 'request_trace');
+    for (const item of observations) if (item.reason === 'conversation_length') item.hardLimitProject = normalizeProjectId(body['chatgptProject']);
     if (!observations.length && parsed.length) return json(res, 200, { ok: true, stored: 0 }, origin);
     observationWritesInFlight += 1;
     let committed: { sessionId: string | null; stored: number; wake: boolean } | undefined;
@@ -5014,7 +5024,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const checkpoint = continuationByToken(checkpointToken);
     if (checkpoint?.automatic &&
         (body['sourceAttempt'] === true || body['sourceDispatch'] === true || body['destinationAttempt'] === true || body['destinationDispatch'] === true) &&
-        !automaticCompactionAllowed(await getSession(checkpoint.sessionId))) {
+        !(checkpoint.emergency ? getConfig().compaction.auto : automaticCompactionAllowed(await getSession(checkpoint.sessionId)))) {
       await cancelAutomaticResumesNow(checkpoint.sessionId);
       return json(res, 409, { error: 'automatic_compaction_disabled' }, origin);
     }
@@ -5281,7 +5291,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (!autoAllowed) {
       const pending = continuationForSession(sessionId);
       await cancelAutomaticResumesNow(sessionId);
-      if (body['automatic'] === true || (pending?.automatic && body['ticket'] !== true)) {
+      if (!(pending?.emergency && getConfig().compaction.auto) && (body['automatic'] === true || (pending?.automatic && body['ticket'] !== true))) {
         return json(res, 409, { error: 'automatic_compaction_disabled', sessionId }, origin);
       }
     }
@@ -5370,7 +5380,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
     let opened;
     try {
-      opened = await openContinuationNow(sessionId, id, false);
+      opened = (await fileCompactionTicket(sessionId, id, false)).opened;
     } catch (err) {
       logWarn(`bridge: could not durably open Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
       return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
@@ -5390,7 +5400,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         token: opened.token,
         sourceSend: opened.sourceSend,
         // The prompt the page injects as the compaction turn. Its answer is the brief.
-        prompt: nativeHandoffPrompt(
+        prompt: opened.emergency ? null : nativeHandoffPrompt(
           opened.token,
           getConfig().goal.includeToolCalls === true,
           getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
@@ -7937,7 +7947,7 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
 async function cancelAutomaticResumesNow(sessionId?: string): Promise<number> {
   let cancelled = 0;
   for (const entry of pendingContinuations()) {
-    if (!entry.automatic) continue;
+    if (!entry.automatic || (entry.emergency && getConfig().compaction.auto)) continue;
     if (sessionId && entry.sessionId !== sessionId) continue;
     if (await cancelResumeNow(entry.sessionId)) cancelled += 1;
     compactionWatch.delete(entry.from);
@@ -8245,6 +8255,7 @@ async function captureCompactionBrief(
   collectPlacement = true
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const { sessionId, token } = entry;
+  if (entry.emergency && !entry.handoffId) return { status: 409, body: { error: 'emergency_handoff_owned_by_recorder', sessionId, job: resumeJobFor(sessionId) } };
   // The handoff owner freezes and budgets the brief with its saved plan and
   // exact replacement framing. No executor/project setup is added on resume.
   const brief = text.trim();
@@ -8516,6 +8527,7 @@ function grantActivity(conversationId: string, sessionId: string, at = Date.now(
 
 /** Chats whose automatic ticket is being filed right now, so one working turn files one. */
 const compactionFilings = new Set<string>();
+const emergencyBuilds = new Set<string>();
 
 /**
  * When each chat's last local tool call was attributed to it, and the quiet a Goal draft needs.
@@ -8841,6 +8853,71 @@ async function failedCompactionTurnCurrent(conversationId: string, sessionId: st
   if (await readCompletedFinal(sessionId, conversationId, turnId)) return false;
   const after = await getSession(sessionId);
   return !!after && after.conversationId === conversationId && !after.activeTurnId && after.events === before.events;
+}
+
+/** Only the current frontend's durable, explicitly classified hard-limit notice can
+ * replace source-generated compaction. A historical or quoted message grants no authority. */
+async function currentConversationLengthError(sessionId: string, id: string) {
+  const session = await getSession(sessionId);
+  if (session?.conversationId !== id) return null;
+  const events = await readRecentEvents(sessionId, 12, { kinds: ['chat_error'] });
+  const notice = events.find(event => event.kind === 'chat_error' && event.reason === 'conversation_length' &&
+    event.conversationId === id && isConversationLengthLimit(event.message.text) && !supersededTurn(session, event.turnId));
+  return notice?.kind === 'chat_error' ? notice : null;
+}
+
+/** Resume preparation is recoverable from the continuation WAL after a crash.
+ * The source fence is already durable before any recorded context is assembled. */
+async function advanceEmergencyCompaction(entry: ContinuationView): Promise<boolean> {
+  if (!entry.emergency || entry.state !== 'awaiting-summary' || emergencyBuilds.has(entry.token) ||
+      runningToolCalls(entry.from) > 0 || settlingToolCalls(entry.from) > 0) return false;
+  emergencyBuilds.add(entry.token);
+  try {
+    const session = await getSession(entry.sessionId);
+    if (session?.conversationId !== entry.from || session.endedAt !== null || goalFencedChat(entry.from) ||
+        stopRequestedFor(entry.from) || (entry.automatic && (!getConfig().compaction.auto || session.browserRecoveryDismissedAt !== undefined)) ||
+        !getConfig().sessions.record) return false;
+    const brief = await buildEmergencyHandoff(entry.sessionId);
+    const current = continuationByToken(entry.token);
+    if (!current?.emergency || current.state !== 'awaiting-summary' || goalFencedChat(entry.from) ||
+        stopRequestedFor(entry.from) || runningToolCalls(entry.from) > 0 || settlingToolCalls(entry.from) > 0 ||
+        (current.automatic && !getConfig().compaction.auto)) return false;
+    const handoff = await attachSummary(entry.token, brief);
+    const captured = continuationByToken(entry.token);
+    if (!handoff || captured?.state !== 'awaiting-chat' || captured.handoffId !== handoff.id) return false;
+    queueResumeCommand(entry.sessionId, entry.token);
+    void recordNote(entry.sessionId, 'Emergency Compact & Resume: the conversation reached its maximum length. CoS reconstructed the handoff from recorded history without asking the old chat to respond.', entry.token).catch(() => undefined);
+    logInfo(`bridge: emergency handoff ${handoff.id} for ${entry.from} stored; opening replacement`);
+    await deliver();
+    return true;
+  } catch (err) {
+    // Keep the durable emergency ticket fenced. Maintenance retries the local read/write,
+    // never a prompt to a conversation that can no longer answer.
+    logWarn(`bridge: emergency handoff for ${entry.from} is still pending — ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  } finally {
+    emergencyBuilds.delete(entry.token);
+  }
+}
+
+async function startEmergencyCompaction(sessionId: string, id: string, project: string | null, manual = false): Promise<ContinuationView | null> {
+  const session = await getSession(sessionId);
+  const existing = continuationForSession(sessionId);
+  if (!session || session.conversationId !== id || session.endedAt !== null || session.origin?.kind === 'worker' ||
+      !getConfig().sessions.record || goalFencedChat(id) || stopRequestedFor(id) || existing && existing.from !== id) return null;
+  if (!manual && ((!getConfig().compaction.auto && (!existing || existing.automatic)) ||
+      session.browserRecoveryDismissedAt !== undefined ||
+      (!existing && ((session.autoCompactionRefusal?.conversationId === id && session.autoCompactionRefusal.emergency === true) || (!session.activeTurnId && session.lastTurnOutcome === 'stopped'))))) return null;
+  const opened = existing ?? await openContinuationNow(sessionId, id, !manual, project, true);
+  const entry = await markEmergencyContinuationNow(opened.token, project);
+  if (!entry) return null;
+  rememberToken(sessionId, entry.token);
+  endActivity(id);
+  repairsInFlight.delete(id);
+  notifyBrowserActivity(id);
+  changed();
+  if (entry.emergency) await advanceEmergencyCompaction(entry);
+  return continuationByToken(entry.token) ?? entry;
 }
 
 async function considerAutomaticCompaction(conversationId: string, sessionId: string, failedTurn?: string): Promise<void> {
@@ -9987,6 +10064,8 @@ function queueBrowserRecovery(
   // assistant-error, goal, compaction — so refusing here refuses all of them, and none of them
   // needs its own exemption.
   if (!sessionId || !workerRecoveryAllowed(conversationId) || isChatBlocked(conversationId) || stopRequestedFor(conversationId)) return false;
+  const emergency = continuationForSession(sessionId);
+  if (emergency?.emergency && emergency.from === conversationId) return false;
   // Already answered: this chat has no page, and a fresh episode cannot change that.
   if (pagelessChats.has(conversationId)) return false;
   // The turn's one error reload, already spent. Checked before the episode and state guards
@@ -10177,6 +10256,17 @@ async function noteRecoveryObservations(
     // Departure already consumed the old activity. A late page batch cannot
     // erase newer server-side work which arrived while its tab was closed.
     if (repairsInFlight.get(conversationId)?.state !== 'done') repairsInFlight.delete(conversationId);
+    return;
+  }
+  const hardLimit = observations.find(item => item.kind === 'chat_error' && item.reason === 'conversation_length' &&
+    item.authoredTime !== true && isConversationLengthLimit(item.text) && !supersededTurn(recorded, item.turnId) &&
+    (!item.turnId || !recorded?.activeTurnId || recorded.activeTurnId === item.turnId));
+  if (hardLimit && sessionId && recorded?.conversationId === conversationId) {
+    // This provider failure is permanent for this frontend. Do not spend a reload,
+    // ordinary recovery prompt or another native handoff request on it.
+    endActivity(conversationId);
+    repairsInFlight.delete(conversationId);
+    await startEmergencyCompaction(sessionId, conversationId, hardLimit.hardLimitProject ?? null);
     return;
   }
   const ended = observations.findLast(item => item.kind === 'turn_end');
@@ -11377,9 +11467,13 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
   let queued = false;
   for (const entry of owed.values()) {
     const session = await getSession(entry.sessionId);
-    if (session?.conversationId !== entry.from || session.browserRecoveryDismissedAt !== undefined) continue;
-    if (entry.automatic && !automaticCompactionAllowed(await getSession(entry.sessionId))) {
+    if (session?.conversationId !== entry.from || (session.browserRecoveryDismissedAt !== undefined && (!entry.emergency || entry.automatic))) continue;
+    if (entry.automatic && !(entry.emergency ? getConfig().compaction.auto : automaticCompactionAllowed(session))) {
       await cancelAutomaticResumesNow(entry.sessionId);
+      continue;
+    }
+    if (entry.emergency && entry.state === 'awaiting-summary') {
+      queued = await advanceEmergencyCompaction(entry) || queued;
       continue;
     }
     const phase = compactionPhaseOf(entry);
@@ -13199,7 +13293,8 @@ function describe(command: Command, client: string | null, claimedSummary?: stri
     expiresAt,
     kind: 'open-chat',
     ...(spec.type === 'resume' && commandProject(command) ? {
-      projectEntry: { id: commandProject(command)!, sourceConversationId: continuationByToken(spec.token)!.from }
+      projectEntry: { id: commandProject(command)!, sourceConversationId: continuationByToken(spec.token)!.from,
+        ...(continuationByToken(spec.token)?.emergency ? { emergency: true as const } : {}) }
     } : {}),
     type: spec.type,
     text,
@@ -13919,6 +14014,7 @@ export function resetBridgeForTests(): void {
   refusalNoticedAt.clear();
   pickupWatch.clear();
   compactionWatch.clear();
+  emergencyBuilds.clear();
   // Re-armed rather than cleared: the seam stands in for a process that has just started
   // serving, which is exactly what the fence measures. Clearing it would leave the watchdog
   // permanently off in every suite that starts the bridge once and resets between tests.

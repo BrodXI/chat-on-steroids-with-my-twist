@@ -20985,3 +20985,101 @@ describe('turn_messages retraction over bridge', () => {
     ]);
   });
 });
+
+describe('emergency conversation length recovery', () => {
+  const limit = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+  const error = () => ({ kind: 'chat_error', time: Date.now(), text: limit, reason: 'conversation_length', recoverable: false });
+  async function recorded() {
+    const conversationId = randomUUID();
+    const reply = await request('POST', '/events', { body: { conversationId, events: [
+      { kind: 'user_message', time: Date.now(), messageId: 'emergency-original', text: 'Implement the original task; preserve the existing working branch.' },
+      { kind: 'turn_start', time: Date.now(), turnId: 'emergency-turn' },
+      { kind: 'assistant_message', time: Date.now(), turnId: 'emergency-turn', messageId: 'emergency-progress', text: 'The focused tests still need verification.', state: 'streaming' }
+    ] } });
+    expect(reply.status).toBe(200);
+    return { conversationId, sessionId: (await findSessionByConversation(conversationId))!.id };
+  }
+
+  it('uses the same session and one destination without ever asking the locked source for a brief', async () => {
+    await pair();
+    await saveConfig({ ...getConfig(), compaction: { ...getConfig().compaction, auto: true } });
+    const { conversationId, sessionId } = await recorded();
+    const prior = await openContinuationNow(sessionId, conversationId, true);
+    const report = () => request('POST', '/events', { body: { conversationId, events: [error()] } });
+    expect((await report()).status).toBe(200);
+    await waitForOpened(1, 10_000);
+    expect(continuationForSession(sessionId)).toMatchObject({ token: prior.token, emergency: true,
+      state: 'awaiting-chat', sourceSend: { state: 'sent', messageId: null } });
+    expect((await getSession(sessionId))?.conversationId).toBe(conversationId);
+    const job = await redeem();
+    expect(job.text).toContain('EMERGENCY RECOVERY');
+    expect(job.text).toContain('Implement the original task');
+    expect(job.text).toContain('history_read');
+    expect((await report()).status).toBe(200);
+    expect(opened).toHaveLength(1);
+    const destination = randomUUID();
+    const ack = await request('POST', '/commands/ack', { body: { id: job.id, status: 'sent', conversationId: destination } });
+    expect(ack.body.committed).toBe(true);
+    expect((await getSession(sessionId))?.conversationId).toBe(destination);
+    expect((await readEvents(sessionId, { kinds: ['user_message'] })).some(event =>
+      event.kind === 'user_message' && event.message.text.includes('Implement the original task'))).toBe(true);
+  });
+
+  it('recovers after an earlier predictive refusal, but does not override emergency cancellation', async () => {
+    await pair();
+    await saveConfig({ ...getConfig(), compaction: { ...getConfig().compaction, auto: true } });
+    const { conversationId, sessionId } = await recorded();
+    await sessionStoreModule.refuseAutomaticCompactionNow(sessionId, conversationId, 'emergency-turn');
+    expect((await getSession(sessionId))?.autoCompactionRefusal).toMatchObject({ conversationId, turnId: 'emergency-turn' });
+    const report = () => request('POST', '/events', { body: { conversationId, events: [error()] } });
+    expect((await report()).status).toBe(200);
+    await waitForOpened(1, 10_000);
+    expect(continuationForSession(sessionId)).toMatchObject({ emergency: true, state: 'awaiting-chat' });
+    expect(await cancelResumeNow(sessionId)).toBe(true);
+    expect((await getSession(sessionId))?.autoCompactionRefusal).toMatchObject({ conversationId, emergency: true });
+    expect((await report()).status).toBe(200);
+    expect(continuationForSession(sessionId)).toBeNull();
+    expect(opened).toHaveLength(1);
+  });
+
+  it('honors Auto Off, but the explicit Compact action still reconstructs a handoff', async () => {
+    await pair();
+    await saveConfig({ ...getConfig(), compaction: { ...getConfig().compaction, auto: false } });
+    const { conversationId, sessionId } = await recorded();
+    expect((await request('POST', '/events', { body: { conversationId, events: [error()] } })).status).toBe(200);
+    expect(continuationForSession(sessionId)).toBeNull();
+    expect(opened).toEqual([]);
+    await compactSession(sessionId);
+    await waitForOpened(1, 10_000);
+    expect(continuationForSession(sessionId)).toMatchObject({ emergency: true, automatic: false, state: 'awaiting-chat' });
+  });
+
+  it('requires the provider classification and exact error copy, not merely a conversation mentioning its limit', async () => {
+    await pair();
+    const { conversationId, sessionId } = await recorded();
+    await request('POST', '/events', { body: { conversationId, events: [
+      { ...error(), reason: undefined },
+      { ...error(), text: 'A different provider problem' },
+      { kind: 'assistant_message', time: Date.now(), messageId: 'quoted-error', text: limit, state: 'final', final: true }
+    ] } });
+    expect(continuationForSession(sessionId)).toBeNull();
+    expect(opened).toEqual([]);
+  });
+
+  it('retains native Project affinity on a first-time emergency', async () => {
+    await pair();
+    await saveConfig({ ...getConfig(), compaction: { ...getConfig().compaction, auto: true } });
+    const { conversationId, sessionId } = await recorded();
+    const project = 'g-p-11111111222233334444555555555555';
+    await request('POST', '/events', { body: { conversationId, chatgptProject: project, events: [error()] } });
+    await waitForOpened(1, 10_000);
+    expect(continuationForSession(sessionId)).toMatchObject({ emergency: true, project });
+    const id = new URL(opened[0]!).searchParams.get('clf')!;
+    expect(opened[0]).toBe(commandUrl(id, null, null, project, conversationId));
+    const claimed = await request('POST', '/commands/redeem', {
+      body: { id, client: 'emergency-project-page', conversationId, projectEntry: true }
+    });
+    expect(claimed.status).toBe(200);
+    expect(claimed.body.command.projectEntry).toEqual({ id: project, sourceConversationId: conversationId, emergency: true });
+  });
+});

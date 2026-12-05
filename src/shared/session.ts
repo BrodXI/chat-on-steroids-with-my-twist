@@ -556,7 +556,7 @@ export type SessionEvent =
    * `retryAt` is the first time ChatGPT said a blocking history limit may be retried, kept for the
    * timeline to show. The live hold follows each newer deadline; this one is never an authority.
    */
-  | (BaseEvent & { kind: 'chat_error'; message: StoredText; recoverable?: boolean; blocking?: boolean; retryAt?: number; reason?: 'thinking_failed' | 'stream_gone' })
+  | (BaseEvent & { kind: 'chat_error'; message: StoredText; recoverable?: boolean; blocking?: boolean; retryAt?: number; reason?: 'thinking_failed' | 'stream_gone' | 'conversation_length'; conversationId?: string; hardLimitProject?: string | null })
   | (BaseEvent & { kind: 'tool_call'; call: ToolCallRecord; origin?: number })
   /**
    * An app-authored line. `continuation` names the Compact & Resume it is about, so the
@@ -837,7 +837,7 @@ export interface SessionSummary {
   /** Durable open-turn projection. Undefined only on pre-1.8.8 metadata. */
   activeTurnId?: string | null;
   /** A pre-Send automatic handoff refusal lasts until a different turn or frontend. */
-  autoCompactionRefusal?: { conversationId: string; turnId: string | null };
+  autoCompactionRefusal?: { conversationId: string; turnId: string | null; emergency?: true };
   /** Constant-size projection of app finish receipts for the most recently started turn. */
   finishTurn?: {
     turnId: string;

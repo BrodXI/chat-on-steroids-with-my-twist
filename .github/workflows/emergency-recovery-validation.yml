@@ -1,0 +1,62 @@
+name: Emergency conversation recovery validation
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emergency-recovery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    if: github.event_name == 'workflow_dispatch' || (github.head_ref == 'cos/emergency-conversation-resume-20261204' && github.event.pull_request.head.repo.full_name == github.repository)
+    name: Privacy, types and application build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run verify:privacy
+      - run: npm run typecheck
+      - run: npm run build
+
+  focused:
+    if: github.event_name == 'workflow_dispatch' || (github.head_ref == 'cos/emergency-conversation-resume-20261204' && github.event.pull_request.head.repo.full_name == github.repository)
+    name: Recovery regressions (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: bridge
+            files: test/bridge.test.ts
+          - group: MCP
+            files: test/mcp.test.ts
+          - group: continuation
+            files: test/continuation.test.ts test/handoff-answer-recovery.test.ts test/recorded-handoff-recovery.test.ts test/prompt-watches.test.ts
+          - group: browser
+            files: test/chatgpt-dom-input.test.ts test/extension.test.ts test/firefox-extension-package.test.ts test/project-compact-send.test.ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run rg
+      - run: npx vitest run --maxWorkers=1 ${{ matrix.files }}
