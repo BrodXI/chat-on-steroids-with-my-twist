@@ -78,6 +78,7 @@ describe('portable browser-backed feature parity', () => {
       'prompt_watch',
       'github_read',
       'github_write',
+      'history_read',
       'agents',
       'session_finish',
       'usage',
