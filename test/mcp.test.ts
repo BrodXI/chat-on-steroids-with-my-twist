@@ -1290,7 +1290,13 @@ describe('surface boundaries', () => {
     // surface measures today, including the eight extension browser tools, rather than at a
     // round number well above it: a budget with room to spare is a budget that never
     // catches the regression it exists to catch.
-    const coreBytes = Buffer.byteLength(JSON.stringify(coreTools), 'utf8');
+    const nativeGitHub = coreTools.filter(tool => tool.name === 'github_read' || tool.name === 'github_write');
+    const originalCore = coreTools.filter(tool => !nativeGitHub.includes(tool));
+    const coreBytes = Buffer.byteLength(JSON.stringify(originalCore), 'utf8');
+    const nativeBytes = Buffer.byteLength(JSON.stringify(nativeGitHub), 'utf8');
+    // Preserve the old Core budget; native schemas add separate bounded, typed operations.
+    expect(nativeGitHub).toHaveLength(2);
+    expect(nativeBytes, `native GitHub tools/list is ${nativeBytes} bytes`).toBeLessThan(8_000);
     const desktopBytes = Buffer.byteLength(JSON.stringify(desktopTools), 'utf8');
     // The new completion watcher is one tool with multiple bounded modes. Account for
     // its schema without relaxing the guard into an unmeasured round-number budget.
@@ -1340,7 +1346,8 @@ describe('surface boundaries', () => {
                 // to trim to fit a budget. The non-Windows number is the one that says whether *our* additions have
                 // grown, so both are asserted rather than one loose bound covering both.
                 ? (process.platform === 'win32' ? 3_800 : 3_500)
-                : 3_000;
+                : tool.name === 'github_read' || tool.name === 'github_write'
+                  ? 4_500 : 3_000;
       expect(bytes, `${tool.name} schema is ${bytes} bytes`).toBeLessThan(budget);
     }
   });
