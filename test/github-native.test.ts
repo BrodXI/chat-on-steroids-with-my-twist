@@ -1,0 +1,87 @@
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+
+const secrets = vi.hoisted(() => ({ value: null as string | null }));
+vi.mock('../src/main/secrets.js', () => ({
+  getSecret: async () => secrets.value,
+  setSecret: async (_key: string, value: string) => { secrets.value = value || null; }
+}));
+const token = 'github_pat_' + 'x'.repeat(80);
+const url = 'https://github.com/Owner/Repo';
+const repo = { id: 42, full_name: 'Owner/Repo', private: true, default_branch: 'main', html_url: url, permissions: { push: true } };
+const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
+const network = vi.fn<typeof fetch>();
+beforeEach(() => {
+  vi.resetModules(); secrets.value = null; network.mockReset(); vi.stubGlobal('fetch', network);
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it('connects only a fine-grained credential and never exposes it in account metadata', async () => {
+  const g = await import('../src/main/github-native.js');
+  await expect(g.connectNativeGitHubToken('ghp_' + 'x'.repeat(40))).rejects.toThrow();
+  expect(network).not.toHaveBeenCalled();
+  network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
+  expect(await g.connectNativeGitHubToken(token)).toEqual({ accountId: 7, login: 'owner', kind: 'pat' });
+  expect(JSON.stringify(await g.nativeGitHubStatus())).not.toContain(token);
+  expect(network.mock.calls[0]?.[0]).toBe('https://api.github.com/user');
+  expect(network.mock.calls[0]?.[1]?.redirect).toBe('error');
+  await g.disconnectNativeGitHub();
+  expect(await g.nativeGitHubStatus()).toBeNull();
+});
+
+it('pins the account and numeric repository identity; enforces separate read/write and Actions grants', async () => {
+  const g = await import('../src/main/github-native.js');
+  network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
+  await g.connectNativeGitHubToken(token);
+  await expect(g.nativeGitHubBinding(url, 8, false, false)).rejects.toThrow(/account changed/i);
+  network.mockResolvedValueOnce(json(repo));
+  const binding = await g.nativeGitHubBinding(url, 7, false, false);
+  expect(binding).toEqual({ accountId: 7, repositoryId: 42, write: false, actions: false });
+  network.mockResolvedValueOnce(json({ ...repo, id: 43 }));
+  await expect(g.nativeGitHubRepository(url, binding)).rejects.toThrow(/identity changed/i);
+  network.mockResolvedValueOnce(json(repo));
+  const read = await g.nativeGitHubRepository(url, binding);
+  await expect(read.mutate('/git/refs', z.unknown(), 'POST', {})).rejects.toThrow(/disabled/i);
+  await expect(read.mutate('/actions/runs/1/cancel', z.unknown(), 'POST', {}, 'actions')).rejects.toThrow(/disabled/i);
+  await expect(read.commit('cos/test', 'a'.repeat(40), 'test', [])).rejects.toThrow(/disabled/i);
+  expect(network).toHaveBeenCalledTimes(4);
+});
+
+it('uses one atomic expected-head GraphQL commit and refuses after disconnect', async () => {
+  const g = await import('../src/main/github-native.js');
+  network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
+  await g.connectNativeGitHubToken(token);
+  network.mockResolvedValueOnce(json(repo));
+  const connection = await g.nativeGitHubRepository(url, { accountId: 7, repositoryId: 42, write: true, actions: false });
+  network.mockResolvedValueOnce(json({ data: { createCommitOnBranch: { commit: { oid: 'b'.repeat(40), url: url + '/commit/' + 'b'.repeat(40) } } } }));
+  const result = await connection.commit('cos/test', 'a'.repeat(40), 'Change', [{ path: 'readme.md', content: 'Hello' }]);
+  expect(result.oid).toBe('b'.repeat(40));
+  const [endpoint, options] = network.mock.calls.at(-1)!;
+  expect(endpoint).toBe('https://api.github.com/graphql');
+  expect(JSON.parse(String(options?.body)).variables.input).toMatchObject({
+    branch: { repositoryNameWithOwner: 'Owner/Repo', branchName: 'cos/test' },
+    expectedHeadOid: 'a'.repeat(40), fileChanges: { additions: [{ path: 'readme.md', contents: 'SGVsbG8=' }] }
+  });
+  await g.disconnectNativeGitHub();
+  await expect(connection.commit('cos/test', 'b'.repeat(40), 'Change', [])).rejects.toThrow();
+  expect(network).toHaveBeenCalledTimes(3);
+});
+
+it('device sign-in returns only the user code, respects polling interval and stores the verified account', async () => {
+  const g = await import('../src/main/github-native.js');
+  vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-04T12:00:00Z'));
+  network.mockResolvedValueOnce(json({ device_code: 'device-secret-code', user_code: 'ABCD-EFGH',
+    verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }));
+  const start = await g.beginNativeGitHubSignIn('Iv1.1234567890abcdef');
+  expect(start.userCode).toBe('ABCD-EFGH');
+  expect(JSON.stringify(start)).not.toContain('device-secret-code');
+  expect(await g.pollNativeGitHubSignIn()).toEqual({ state: 'pending', pollAfterMs: 5000 });
+  expect(network).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(Date.now() + 5000);
+  network.mockResolvedValueOnce(json({ error: 'slow_down' }));
+  expect(await g.pollNativeGitHubSignIn()).toEqual({ state: 'pending', pollAfterMs: 10000 });
+  vi.setSystemTime(Date.now() + 10000);
+  network.mockResolvedValueOnce(json({ access_token: 'ghu_' + 'a'.repeat(40) }));
+  network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
+  expect(await g.pollNativeGitHubSignIn()).toEqual({ state: 'connected', account: { accountId: 7, login: 'owner', kind: 'app' } });
+});
