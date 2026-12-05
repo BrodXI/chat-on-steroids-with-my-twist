@@ -4093,5 +4093,18 @@
   "Goal and Loop let go": "Goal và Loop nhả ra",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Một lần chạy Goal hoặc Loop đã xong sẽ nhả các tab trình duyệt của nó, và Goal không còn kết thúc khi kế hoạch còn bước chưa xong.",
   "A newer browser engine": "Công cụ trình duyệt mới hơn",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Trình duyệt tích hợp giờ chạy trên Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Trình duyệt tích hợp giờ chạy trên Electron 45 (Chromium 156).",
+  "CoS will not clone this repository or create a local folder.": "CoS sẽ không sao chép kho lưu trữ này hoặc tạo thư mục cục bộ.",
+  "Native GitHub": "GitHub tích hợp",
+  "GitHub App client ID": "ID ứng dụng khách GitHub App",
+  "Sign in with GitHub": "Đăng nhập bằng GitHub",
+  "Use a fine-grained access token": "Dùng mã truy cập có quyền chi tiết",
+  "Fine-grained personal access token": "Mã truy cập cá nhân có quyền chi tiết",
+  "Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.": "Tạo GitHub App đã bật luồng thiết bị hoặc dùng mã có quyền chi tiết giới hạn trong kho lưu trữ. Thông tin xác thực được lưu trong bộ lưu trữ an toàn của hệ điều hành.",
+  "Search repositories": "Tìm kho lưu trữ",
+  "Allow AI to commit on cos/ branches and open draft pull requests": "Cho phép AI commit vào nhánh cos/ và mở pull request nháp",
+  "Allow AI to dispatch, retry and cancel GitHub Actions": "Cho phép AI chạy, thử lại và hủy GitHub Actions",
+  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "Quyền không được chọn là chỉ đọc. Có thể liên kết lại kho lưu trữ hiện có tại đây để thay đổi quyền.",
+  "Without a native account, you can still use the connected GitHub tool.": "Nếu không có tài khoản tích hợp, bạn vẫn có thể dùng công cụ GitHub đã kết nối.",
+  "GitHub repositories": "Kho lưu trữ GitHub"
 }

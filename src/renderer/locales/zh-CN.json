@@ -4093,5 +4093,18 @@
   "Goal and Loop let go": "目标 和 循环 会放手",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "已结束的 目标 或 循环 运行会释放它用过的浏览器标签页，计划中仍有未完成步骤时 目标 不再结束。",
   "A newer browser engine": "更新的浏览器引擎",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "内置浏览器现在运行在 Electron 45（Chromium 156）上。"
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "内置浏览器现在运行在 Electron 45（Chromium 156）上。",
+  "CoS will not clone this repository or create a local folder.": "CoS 不会克隆此仓库或创建本地文件夹。",
+  "Native GitHub": "原生 GitHub",
+  "GitHub App client ID": "GitHub App 客户端 ID",
+  "Sign in with GitHub": "使用 GitHub 登录",
+  "Use a fine-grained access token": "使用细粒度访问令牌",
+  "Fine-grained personal access token": "细粒度个人访问令牌",
+  "Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.": "创建启用设备流程的 GitHub App，或使用仅限所选仓库的细粒度令牌。凭据存储在操作系统的安全存储中。",
+  "Search repositories": "搜索仓库",
+  "Allow AI to commit on cos/ branches and open draft pull requests": "允许 AI 在 cos/ 分支提交更改并创建草稿拉取请求",
+  "Allow AI to dispatch, retry and cancel GitHub Actions": "允许 AI 启动、重试和取消 GitHub Actions",
+  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "未勾选的权限为只读。可在此重新关联现有仓库以更改权限。",
+  "Without a native account, you can still use the connected GitHub tool.": "即使没有原生账户，仍可使用已连接的 GitHub 工具。",
+  "GitHub repositories": "GitHub 仓库"
 }

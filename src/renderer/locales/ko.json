@@ -4093,5 +4093,18 @@
   "Goal and Loop let go": "Goal과 Loop가 놓아 줍니다",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "끝난 Goal 또는 Loop 실행은 브라우저 탭을 풀어 주고, Goal은 계획에 남은 단계가 있는 동안 끝나지 않습니다.",
   "A newer browser engine": "더 새로운 브라우저 엔진",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "내장 브라우저가 이제 Electron 45(Chromium 156)로 실행됩니다."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "내장 브라우저가 이제 Electron 45(Chromium 156)로 실행됩니다.",
+  "CoS will not clone this repository or create a local folder.": "CoS는 이 저장소를 복제하거나 로컬 폴더를 만들지 않습니다.",
+  "Native GitHub": "네이티브 GitHub",
+  "GitHub App client ID": "GitHub App 클라이언트 ID",
+  "Sign in with GitHub": "GitHub로 로그인",
+  "Use a fine-grained access token": "세분화된 액세스 토큰 사용",
+  "Fine-grained personal access token": "세분화된 개인 액세스 토큰",
+  "Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.": "디바이스 흐름을 활성화한 GitHub App을 만들거나 저장소 범위의 세분화된 토큰을 사용하세요. 인증 정보는 운영 체제의 보안 저장소에 저장됩니다.",
+  "Search repositories": "저장소 검색",
+  "Allow AI to commit on cos/ branches and open draft pull requests": "AI가 cos/ 브랜치에 커밋하고 초안 풀 리퀘스트를 열도록 허용",
+  "Allow AI to dispatch, retry and cancel GitHub Actions": "AI가 GitHub Actions를 실행, 재시도 및 취소하도록 허용",
+  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "선택하지 않은 권한은 읽기 전용입니다. 기존 저장소를 여기에서 다시 연결해 권한을 변경할 수 있습니다.",
+  "Without a native account, you can still use the connected GitHub tool.": "네이티브 계정 없이도 연결된 GitHub 도구를 사용할 수 있습니다.",
+  "GitHub repositories": "GitHub 저장소"
 }

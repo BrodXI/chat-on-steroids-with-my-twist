@@ -4093,5 +4093,18 @@
   "Goal and Loop let go": "ゴール と ループ が手放します",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "終了した ゴール または ループ の実行はブラウザータブを解放し、ゴール はプランに未完了のステップがある間は終了しません。",
   "A newer browser engine": "新しいブラウザーエンジン",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "内蔵ブラウザーは Electron 45（Chromium 156）で動作します。"
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "内蔵ブラウザーは Electron 45（Chromium 156）で動作します。",
+  "CoS will not clone this repository or create a local folder.": "CoS はこのリポジトリをクローンせず、ローカルフォルダーも作成しません。",
+  "Native GitHub": "ネイティブ GitHub",
+  "GitHub App client ID": "GitHub App のクライアント ID",
+  "Sign in with GitHub": "GitHub でサインイン",
+  "Use a fine-grained access token": "細かい権限設定のアクセストークンを使用",
+  "Fine-grained personal access token": "細かい権限設定の個人用アクセストークン",
+  "Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.": "デバイスフローを有効にした GitHub App を作成するか、リポジトリに限定された細かい権限設定のトークンを使用してください。認証情報は OS の安全なストレージに保存されます。",
+  "Search repositories": "リポジトリを検索",
+  "Allow AI to commit on cos/ branches and open draft pull requests": "AI に cos/ ブランチへのコミットとドラフトプルリクエストの作成を許可",
+  "Allow AI to dispatch, retry and cancel GitHub Actions": "AI に GitHub Actions の開始、再試行、キャンセルを許可",
+  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "未選択の権限は読み取り専用です。既存のリポジトリをここで再接続して権限を変更できます。",
+  "Without a native account, you can still use the connected GitHub tool.": "ネイティブアカウントがなくても接続済みの GitHub ツールを使用できます。",
+  "GitHub repositories": "GitHub リポジトリ"
 }
