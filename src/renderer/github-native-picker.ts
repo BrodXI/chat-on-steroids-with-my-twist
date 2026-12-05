@@ -46,7 +46,7 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'btn chatgpt-sync-choice';
-      button.textContent = repo.name + (repo.private ? ' · ' + t('Private') : '');
+      button.textContent = repo.name + (repo.private ? ' · ' + t('Private repository') : '');
       button.disabled = busy || linking;
       button.addEventListener('click', () => {
         if (busy || linking) return;
