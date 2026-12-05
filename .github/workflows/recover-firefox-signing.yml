@@ -1,0 +1,201 @@
+name: Recover existing Firefox signing and publish
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Original integration candidate run ID
+        required: true
+        type: string
+      firefox_build:
+        description: Previously submitted Firefox suffix
+        required: true
+        type: string
+      amo_version_id:
+        description: Existing Mozilla version ID from signing log
+        required: true
+        type: string
+      release_tag:
+        description: Unique original release tag
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: fork-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      FIREFOX_BUILD: ${{ inputs.firefox_build }}
+      AMO_VERSION_ID: ${{ inputs.amo_version_id }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Verify original tests and retrieve immutable build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, pathlib
+          def check(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', path]))
+          repo = os.environ['REPO']
+          run_id = os.environ['BUILD_RUN']
+          suffix = os.environ['FIREFOX_BUILD']
+          tag = os.environ['RELEASE_TAG']
+          check(re.fullmatch(r'[0-9]+', run_id), 'Invalid run ID')
+          check(re.fullmatch(r'[1-9][0-9]{0,2}', suffix), 'Invalid Firefox suffix')
+          check(re.fullmatch(r'[0-9]+', os.environ['AMO_VERSION_ID']), 'Invalid AMO version ID')
+          check(re.fullmatch(r'cos-custom-v[0-9]+\.[0-9]+\.[0-9]+-[a-zA-Z0-9-]+', tag), 'Invalid release tag')
+          run = api(f'repos/{repo}/actions/runs/{run_id}')
+          check(run['path'] == '.github/workflows/cos-integration-candidate.yml' and run['event'] == 'workflow_dispatch' and run['status'] == 'completed', 'Not a completed integration candidate')
+          sha = run['head_sha']
+          check(re.fullmatch(r'[0-9a-f]{40}', sha), 'Invalid source SHA')
+          check(api(f'repos/{repo}/compare/{sha}...main')['status'] in ('identical', 'ahead'), 'Source not reachable from main')
+          jobs = api(f'repos/{repo}/actions/runs/{run_id}/jobs?per_page=100')['jobs']
+          required = ['Typecheck and focused integration tests', 'Build Windows x64 and smoke-test packaged runtime', 'Build Chrome and Firefox companion extensions'] + [f'Full regression (shard {i}/12)' for i in range(1,13)]
+          for name in required:
+              matches = [j for j in jobs if j['name'] == name]
+              check(len(matches) == 1 and matches[0]['conclusion'] == 'success', f'Missing successful job: {name}')
+          signing = [j for j in jobs if j['name'] == 'Sign fork-specific Firefox add-on for self-distribution']
+          check(len(signing) == 1 and signing[0]['conclusion'] == 'failure', 'Recovery requires an unsuccessful signing job')
+          log = subprocess.check_output(['gh','run','view',run_id,'-R',repo,'--job',str(signing[0]['id']),'--log'], text=True)
+          check('Approval: timeout exceeded' in log and '/versions/' + os.environ['AMO_VERSION_ID'] in log, 'No matching Mozilla approval timeout in original job')
+          import base64
+          version = json.loads(base64.b64decode(api(f'repos/{repo}/contents/package.json?ref={sha}')['content']))['version']
+          check(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) and tag.startswith(f'cos-custom-v{version}-'), 'Release tag does not match source version')
+          check(f'Prepared fork-only unlisted Firefox signing version {version}.{suffix}' in log, 'Firefox suffix does not match original submission')
+          check(subprocess.run(['gh','release','view',tag,'-R',repo],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode != 0, 'Release already exists')
+          for name,folder in [('fork-windows-x64','windows'),('fork-browser-extensions','browser')]:
+              subprocess.run(['gh','run','download',run_id,'-R',repo,'-n',f"{name}-{run['run_number']}",'-D',f'downloads/{folder}'],check=True)
+          with open(os.environ['GITHUB_ENV'],'a') as out:
+              out.write(f'SOURCE_SHA={sha}\nAPP_VERSION={version}\n')
+          print(f'All 15 build/test jobs passed at {sha}; original submission verified.')
+          PY
+      - name: Retrieve existing Mozilla approval without submitting again
+        env:
+          AMO_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -u - <<'PY'
+          import base64, hashlib, hmac, json, os, time, uuid, urllib.request, urllib.error, urllib.parse, pathlib
+          def check(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          def b64(data):
+              return base64.urlsafe_b64encode(data).rstrip(b'=')
+          def token():
+              now = int(time.time())
+              payload = {'iss':os.environ['AMO_KEY'],'iat':now,'exp':now+60,'jti':uuid.uuid4().hex}
+              data = b64(b'{"alg":"HS256","typ":"JWT"}') + b'.' + b64(json.dumps(payload).encode())
+              return (data + b'.' + b64(hmac.new(os.environ['AMO_SECRET'].encode(),data,hashlib.sha256).digest())).decode()
+          def trusted(url):
+              parsed = urllib.parse.urlparse(url)
+              return parsed.scheme == 'https' and parsed.hostname in ('addons.mozilla.org','addons.cdn.mozilla.net') and not parsed.username and not parsed.password and parsed.port in (None,443)
+          class SafeRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  check(trusted(newurl), 'Unexpected Mozilla download redirect')
+                  result = super().redirect_request(req,fp,code,msg,headers,newurl)
+                  if result:
+                      result.remove_header('Authorization')
+                  return result
+          opener = urllib.request.build_opener(SafeRedirect())
+          def get(url, limit):
+              check(trusted(url), 'Unexpected Mozilla URL')
+              headers = {'Authorization':'JWT '+token()} if urllib.parse.urlparse(url).hostname == 'addons.mozilla.org' else {}
+              with opener.open(urllib.request.Request(url,headers=headers),timeout=45) as response:
+                  data = response.read(limit+1)
+                  check(len(data) <= limit, 'Mozilla response exceeds size limit')
+                  return data
+          check(os.environ.get('AMO_KEY') and os.environ.get('AMO_SECRET'), 'Mozilla credentials missing')
+          version = os.environ['APP_VERSION'] + '.' + os.environ['FIREFOX_BUILD']
+          version_id = os.environ['AMO_VERSION_ID']
+          url = 'https://addons.mozilla.org/api/v5/addons/addon/companion%40brodxi.local/versions/' + version_id + '/'
+          deadline = time.monotonic() + 120*60
+          while True:
+              try:
+                  info = json.loads(get(url,1024*1024))
+                  check(str(info['id']) == version_id and info['version'] == version and info['channel'] == 'unlisted', 'Wrong Mozilla submission')
+                  check(not info.get('is_disabled'), 'Mozilla version disabled')
+                  file = info['file']
+                  status = file['status']
+                  print('Mozilla status:',status,flush=True)
+                  if status == 'public':
+                      data = get(file['url'],30*1024*1024)
+                      expected = file.get('hash','')
+                      if expected.startswith('sha256:'):
+                          check('sha256:'+hashlib.sha256(data).hexdigest() == expected, 'Mozilla file hash mismatch')
+                      pathlib.Path('downloads/firefox.xpi').write_bytes(data)
+                      break
+                  check(status == 'unreviewed', 'Mozilla version not awaiting approval; review Developer Hub')
+              except urllib.error.HTTPError as e:
+                  if e.code != 429 and e.code < 500:
+                      raise SystemExit(f'Mozilla API HTTP {e.code}; check Developer Hub') from None
+                  print(f'Mozilla transient HTTP {e.code}',flush=True)
+              except (TimeoutError, urllib.error.URLError):
+                  print('Mozilla temporary network error',flush=True)
+              if time.monotonic() >= deadline:
+                  raise SystemExit('Mozilla approval still pending; rerun this recovery workflow, never resubmit the version')
+              time.sleep(60)
+          PY
+      - name: Match signed contents to tested package and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil, zipfile
+          def check(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          def entries(z):
+              files = [i.filename for i in z.infolist() if not i.is_dir()]
+              check(len(files)==len(set(files)), 'Duplicate ZIP entries')
+              check(z.testzip() is None, 'Corrupt ZIP')
+              return set(files)
+          root = pathlib.Path('downloads')
+          output = pathlib.Path('publish')
+          output.mkdir()
+          version = os.environ['APP_VERSION']
+          with zipfile.ZipFile(root/'browser/Chat-On-Steroids-Firefox-Unsigned.zip') as unsigned, zipfile.ZipFile(root/'firefox.xpi') as signed:
+              u, s = entries(unsigned), entries(signed)
+              check(any(n.startswith('META-INF/') and n.lower().endswith(('.rsa','.sig')) for n in s),'Missing signature metadata')
+              check(u == {n for n in s if not n.startswith('META-INF/')},'Signed payload file list differs from tested package')
+              before = json.loads(unsigned.read('manifest.json'))
+              after = json.loads(signed.read('manifest.json'))
+              check(before['version']==version and before['browser_specific_settings']['gecko']['id']=='companion@brodxi.local','Wrong original Firefox identity/version')
+              before['version'] = version+'.'+os.environ['FIREFOX_BUILD']
+              check(before==after,'Signed manifest differs from tested manifest')
+              for name in sorted(u-{'manifest.json'}):
+                  check(unsigned.read(name)==signed.read(name),f'Signed payload differs: {name}')
+          chrome = root/'browser/Chat-On-Steroids-Extension.zip'
+          with zipfile.ZipFile(chrome) as z:
+              entries(z)
+              check(json.loads(z.read('manifest.json'))['version']==version,'Chrome version mismatch')
+          installer = root/'windows/Chat-On-Steroids-Setup-x64.exe'
+          check(installer.stat().st_size>0,'Empty installer')
+          shutil.copyfile(installer,output/installer.name)
+          shutil.copyfile(chrome,output/chrome.name)
+          shutil.copyfile(root/'firefox.xpi',output/'Chat-On-Steroids-Firefox.xpi')
+          with (output/'SHA256SUMS.txt').open('w') as out:
+              for file in sorted(output.iterdir()):
+                  if file.name!='SHA256SUMS.txt':
+                      out.write(f'{hashlib.file_digest(file.open("rb"),"sha256").hexdigest()}  {file.name}\n')
+          PY
+          relation="$(gh api "repos/$REPO/compare/$SOURCE_SHA...main" --jq .status)"
+          [[ "$relation" == ahead || "$relation" == identical ]]
+          printf 'Source commit: %s\n\nOriginal validated build: %s\nMozilla version: %s.%s (submission %s)\nRecovered signed package verified byte-for-byte against original unsigned payload, except the signing metadata and version suffix.\n' "$SOURCE_SHA" "$BUILD_RUN" "$APP_VERSION" "$FIREFOX_BUILD" "$AMO_VERSION_ID" > notes.md
+          gh release create "$RELEASE_TAG" -R "$REPO" --target "$SOURCE_SHA" --prerelease --title "CoS v$APP_VERSION Custom Build (Windows x64 + Chrome + Mozilla-signed Firefox)" --notes-file notes.md publish/*
+          gh release view "$RELEASE_TAG" -R "$REPO" --json url,assets
