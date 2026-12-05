@@ -19,6 +19,7 @@ import { appearanceSchema } from './appearance-schema.js';
 import { mergeAppearance } from '../shared/appearance.js';
 import { prepareSessionPrompt, prepareSkillFollowup } from './session/prompt.js';
 import { importSkillFile, importSkillPackage, listManagedSkills, listSkills, managedSkillDirectory, removeSkill, setManagedSkillEnabled } from './skills.js';
+import { beginNativeGitHubSignIn, pollNativeGitHubSignIn, cancelNativeGitHubSignIn, connectNativeGitHubToken, disconnectNativeGitHub, nativeGitHubStatus, nativeGitHubRepositories, nativeGitHubBinding } from './github-native.js';
 import { checkGitHubSkillUpdates, importGitHubSkill, linkGitHubSkill, updateGitHubSkill } from './skill-github.js';
 import { SKILL_ID_PATTERN } from '../shared/skills.js';
 import { listSkillLibrary } from './skill-library.js';
@@ -1489,6 +1490,29 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     push('session:changed');
     // Its native ChatGPT Project is created by the browser; tell it there is work.
     if (project.chatgpt?.state === 'requested') wakeBrowserWork();
+    return project;
+  });
+  // Native GitHub account credentials never cross out of the main process.
+  handle('github:status', async () => nativeGitHubStatus());
+  handle('github:device-start', async payload => {
+    const { clientId } = z.object({ clientId: z.string().min(10).max(100) }).strict().parse(payload);
+    const attempt = await beginNativeGitHubSignIn(clientId);
+    await shell.openExternal('https://github.com/login/device');
+    return attempt;
+  });
+  handle('github:device-poll', async () => pollNativeGitHubSignIn());
+  handle('github:device-cancel', async () => cancelNativeGitHubSignIn());
+  handle('github:connect-token', async payload => {
+    const { token } = z.object({ token: z.string().min(20).max(512) }).strict().parse(payload);
+    return connectNativeGitHubToken(token);
+  });
+  handle('github:disconnect', async () => disconnectNativeGitHub());
+  handle('github:repositories', async () => nativeGitHubRepositories());
+  handle('github:link-project', async payload => {
+    const { url, accountId, write, actions } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), write: z.boolean(), actions: z.boolean() }).strict().parse(payload);
+    const binding = await nativeGitHubBinding(url, accountId, write, actions);
+    const project = await addGitHubProject(url, binding);
+    push('session:changed');
     return project;
   });
   // GitHub-only projects are catalog metadata. Never clone, pick a folder or approve roots.

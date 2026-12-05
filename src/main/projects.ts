@@ -15,6 +15,7 @@ import type { ChatGroupsState } from '../shared/chat-groups.js';
 import { logInfo, logWarn } from './logger.js';
 import { chatgptProjectChoices, isListedChatgptProject } from './chatgpt-project-catalog.js';
 import { parseGitHubRepository } from './github-project.js';
+import type { GitHubNativeBinding } from '../shared/github-native.js';
 import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type ChatgptProjectSyncResult, type LocalProject, type ProjectColor, type RelatedFolderView } from '../shared/projects.js';
 
 const at = z.number().finite().nonnegative();
@@ -30,6 +31,7 @@ const chatgptSchema = z.discriminatedUnion('state', [
 const projectSchema = z.object({
   id: z.string().uuid(), name: z.string().min(1).max(160), path: z.string().min(1).max(32768),
   github: z.string().url().max(300).optional(), githubOnly: z.literal(true).optional(), syncedFromChatgpt: z.literal(true).optional(),
+  githubNative: z.object({ accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), write: z.boolean(), actions: z.boolean() }).strict().optional(),
   color: z.enum(PROJECT_COLORS).optional(),
   createdAt: z.number().finite().nonnegative(), ungrouped: z.boolean().optional(), secretsShieldOff: z.boolean().optional(),
   chatgpt: chatgptSchema.optional(),
@@ -37,7 +39,10 @@ const projectSchema = z.object({
   // A damaged list is read as none rather than failing the whole catalog (#1689).
   relatedFolders: z.array(z.string().min(1).max(32768)).max(MAX_RELATED_FOLDERS).optional().catch(undefined)
 }).superRefine((row, context) => {
-  if (!row.githubOnly) return;
+  if (!row.githubOnly) {
+    if (row.githubNative) context.addIssue({ code: 'custom', message: 'Native GitHub binding requires a GitHub-only project' });
+    return;
+  }
   try {
     if (!row.github || parseGitHubRepository(row.github).url !== row.github || row.path !== row.github || row.remote || row.relatedFolders?.length) {
       context.addIssue({ code: 'custom', message: 'GitHub-only project must have a canonical GitHub URL and no local or server workspace' });
@@ -106,21 +111,22 @@ export function addProject(folderPath: string, options: { chatgpt?: 'later'; git
 /** A cloud-only GitHub project. The only persistent data is the catalog's repo URL and identity.
  * No Git process, folder picker, disk I/O or filesystem root approval is involved.
  */
-export function addGitHubProject(repositoryUrl: string): Promise<LocalProject> {
+export function addGitHubProject(repositoryUrl: string, binding?: GitHubNativeBinding): Promise<LocalProject> {
   const repository = parseGitHubRepository(repositoryUrl);
   const operation = mutations.then(async () => {
     const projects = await listProjects();
     const existing = projects.find(row => row.githubOnly && row.github?.toLowerCase() === repository.url.toLowerCase());
     if (existing) {
-      if (!existing.ungrouped) return existing;
-      const { ungrouped: _, ...restored } = existing;
+      if (!existing.ungrouped && !binding) return existing;
+      const { ungrouped: _, ...active } = existing;
+      const restored = binding ? { ...active, githubNative: binding } : active;
       await writeDurableNow('projects', projects.map(row => row.id === existing.id ? restored : row));
       return restored;
     }
     if (projects.length >= 200) throw new Error('Project catalog limit reached');
     const project: LocalProject = {
       id: randomUUID(), name: repository.name, path: repository.url, github: repository.url,
-      githubOnly: true, createdAt: Date.now()
+      githubOnly: true, ...(binding ? { githubNative: binding } : {}), createdAt: Date.now()
     };
     await writeDurableNow('projects', [...projects, project]);
     logInfo(`projects: cloud-only GitHub project ${project.id} added`);

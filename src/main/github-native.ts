@@ -9,7 +9,7 @@ import type { GitHubAccountView, GitHubRepoChoice, GitHubNativeBinding } from '.
 
 const SLOT = 'githubNativeCredential' as const;
 const token = z.string().min(20).max(512).regex(/^(?:ghu_|github_pat_)[A-Za-z0-9_]+$/);
-const client = z.string().trim().min(10).max(100).regex(/^[A-Za-z0-9]+$/);
+const client = z.string().trim().min(10).max(100).regex(/^[A-Za-z0-9.]+$/);
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const userSchema = z.object({ id, login: z.string().min(1).max(100) });
 const credentialSchema = z.object({ token, account: userSchema, kind: z.enum(['app', 'pat']),
@@ -213,13 +213,14 @@ export async function nativeGitHubRepositories(): Promise<GitHubRepoChoice[]> {
   return [...new Map(rows.map(row => [row.id, repoChoice(row)])).values()].slice(0, 300);
 }
 
-export async function nativeGitHubBinding(url: string, write: boolean): Promise<GitHubNativeBinding> {
+export async function nativeGitHubBinding(url: string, accountId: number, write: boolean, actions: boolean): Promise<GitHubNativeBinding> {
   const saved = await currentCredential();
+  if (saved.account.id !== accountId) throw new Error('GitHub account changed. Select the repository again.');
   const repo = await api(saved.token, repositoryPath(url), repoSchema);
   const choice = repoChoice(repo);
   if (choice.url.toLowerCase() !== parseGitHubRepository(url).url.toLowerCase()) throw new Error('GitHub repository identity changed. Select the repository again.');
   if (write && repo.permissions?.push === false) throw new Error('Your GitHub account does not have write access to this repository.');
-  return { accountId: saved.account.id, repositoryId: repo.id, write };
+  return { accountId: saved.account.id, repositoryId: repo.id, write, actions };
 }
 
 /** Capability object for one verified account and repository. No token is returned. */
@@ -234,13 +235,25 @@ export async function nativeGitHubRepository(url: string, binding: GitHubNativeB
   return {
     info: choice,
     get: <T extends z.ZodType>(suffix: string, schema: T) => api(saved.token, path + suffix, schema),
-    mutate: async <T extends z.ZodType>(suffix: string, schema: T, method: 'POST' | 'PATCH', body: unknown) => {
-      if (!binding.write) throw new Error('Repository writes are disabled in CoS.');
+    mutate: async <T extends z.ZodType>(suffix: string, schema: T, method: 'POST' | 'PATCH', body: unknown, permission: 'write' | 'actions' = 'write') => {
+      if (!binding[permission]) throw new Error('Repository mutation is disabled in CoS.');
       // Refuse if the user switched accounts/disconnected while a tool was preparing a write.
       const latest = await currentCredential();
       if (latest.token !== saved.token || latest.account.id !== binding.accountId)
         throw new Error('GitHub connection changed. Inspect repository state before retrying.');
       return api(saved.token, path + suffix, schema, method, body);
+    },
+    commit: async (branch: string, expectedHeadOid: string, message: string, files: { path: string; content: string }[]) => {
+      if (!binding.write) throw new Error('Repository writes are disabled in CoS.');
+      const latest = await currentCredential();
+      if (latest.token !== saved.token || latest.account.id !== binding.accountId)
+        throw new Error('GitHub connection changed. Inspect repository state before retrying.');
+      const result = await api(saved.token, '/graphql', z.object({ data: z.object({ createCommitOnBranch: z.object({ commit: z.object({ oid: z.string().regex(/^[0-9a-f]{40}$/), url: z.string() }) }).nullable() }).nullable().optional(), errors: z.array(z.unknown()).optional() }), 'POST', {
+        query: 'mutation CoSCommit($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }',
+        variables: { input: { branch: { repositoryNameWithOwner: choice.name, branchName: branch }, expectedHeadOid, message: { headline: message }, fileChanges: { additions: files.map(file => ({ path: file.path, contents: Buffer.from(file.content, 'utf8').toString('base64') })) } } }
+      });
+      if (result.errors?.length || !result.data?.createCommitOnBranch) throw new Error('GitHub rejected the commit. Check the branch head, permissions and rules before retrying.');
+      return result.data.createCommitOnBranch.commit;
     }
   };
 }
