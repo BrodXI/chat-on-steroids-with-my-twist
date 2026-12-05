@@ -5199,7 +5199,12 @@ no browser-opening or tool authority. A passive discovery or failed handoff emit
 Electron fixture, including simultaneous images, zoom, translated labels and native enlargement.
 
 The sidebar groups local projects/sessions, exposes worker state and retains deliberate width
-and expansion preferences. Project chat titles align with the project name. Groups initially
+and expansion preferences. Project chat titles align with the project name. A GitHub-only project's shared tree/Inbox menu
+offers Rename using the in-app name dialog. The catalog mutation `renameGitHubProject`
+(`projects:github-rename`) saves only its trimmed, nonempty display name (up to 160 characters)
+through the existing serialized durable project writes. Its UUID, canonical repository URL,
+ChatGPT link and chats are untouched; re-adding the same repository preserves the chosen name.
+Groups initially
 start collapsed; a summary pointer/keyboard click commits its disclosure intent before a repaint.
 Activity repaints preserve the focused project summary without taking composer focus, and repeated
 activation of the already visible chat panel does not start another sidebar refresh.

@@ -114,7 +114,7 @@ import type { WorkerWorktreeCleanupOffer } from '../shared/session.js';
 import { unifiedExecManager } from './codex/manager.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import { RESERVED_ROOT_NAMES, uniqueRootName, validateNewRoot, SandboxError, resolvePath } from './sandbox.js';
-import { addGitHubProject, addProject, addRemoteProject, createChatgptProjectFor, linkChatgptProject, unlinkChatgptProject, expireArmedProjectCreates, getSessionProject, listProjects, localProjectPath, moveChatWithGroup, onProjectLinkChange, projectWorkspace, relatedFolderViews, removeProject, retryProjectCreate, setProjectColor, setProjectSecretsShieldOff, setRelatedFolders, syncChatgptProjects } from './projects.js';
+import { addGitHubProject, addProject, addRemoteProject, createChatgptProjectFor, linkChatgptProject, unlinkChatgptProject, expireArmedProjectCreates, getSessionProject, listProjects, localProjectPath, moveChatWithGroup, onProjectLinkChange, projectWorkspace, relatedFolderViews, removeProject, renameGitHubProject, retryProjectCreate, setProjectColor, setProjectSecretsShieldOff, setRelatedFolders, syncChatgptProjects } from './projects.js';
 import { createProjectEntry, listProjectDirectory, previewProjectFile, projectFileTarget, renameProjectEntry, revalidateProjectFileTarget, saveProjectTextFile, serverFileSnapshot } from './project-files.js';
 import { ProjectFileWatchSet } from './project-file-watcher.js';
 import { ProjectGitWatchSet, readProjectGitDiff, readProjectGitSnapshot } from './project-git.js';
@@ -1638,6 +1638,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const project = await setRelatedFolders(id, folders);
     push('session:changed');
     return relatedFolderViews(project);
+  });
+  handle('projects:github-rename', async payload => {
+    const { id, name } = z.object({ id: z.string().uuid(), name: z.string().trim().min(1).max(160) }).strict().parse(payload);
+    const project = await renameGitHubProject(id, name);
+    push('session:changed');
+    return project;
   });
   handle('projects:color', async payload => {
     const { id, color } = z.object({ id: z.string().uuid(), color: z.enum(PROJECT_COLORS).nullable() }).strict().parse(payload);

@@ -178,6 +178,23 @@ export function addRemoteProject(address: string, folder: string, deps: { connec
   return operation;
 }
 
+/** Rename only the CoS label of a GitHub-only project; the repository URL and UUID stay fixed. */
+export function renameGitHubProject(projectId: string, name: string): Promise<LocalProject> {
+  const operation = mutations.then(async () => {
+    z.string().uuid().parse(projectId);
+    const normalized = z.string().trim().min(1).max(160).parse(name);
+    const projects = await listProjects();
+    const project = projects.find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
+    if (!project) throw new Error('GitHub project not found');
+    if (project.name === normalized) return project;
+    const updated = { ...project, name: normalized };
+    await writeDurableNow('projects', projects.map(row => row.id === projectId ? updated : row));
+    return updated;
+  });
+  mutations = operation.catch(() => undefined);
+  return operation;
+}
+
 /** Presentation metadata only; changing it never revalidates or alters project workspace authority. */
 export function setProjectColor(projectId: string, color: ProjectColor | null): Promise<LocalProject> {
   const operation = mutations.then(async () => {

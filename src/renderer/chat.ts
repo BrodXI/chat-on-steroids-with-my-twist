@@ -344,7 +344,8 @@ function rowMenuButton(owner: string): HTMLElement | null {
   return [...document.querySelectorAll<HTMLElement>('[data-row-menu]')].find(button => button.dataset.rowMenu === owner) ?? null;
 }
 
-/** Projects whose color or removal is being saved: their choices wait for the answer. */
+/** Projects whose name, color or removal is being saved: their choices wait for the answer. */
+const renamingGitHubProject = new Set<string>();
 const savingProjectColor = new Set<string>();
 const removingProject = new Set<string>();
 
@@ -361,6 +362,10 @@ function projectMenuItems(id: string): RowMenuItem[] {
     { action: 'chat-new', icon: 'i-plus', label: () => t('New chat'), title: () => t('New chat in this project'), run: () => selectNewChat(id) },
     { action: 'group-new', icon: 'i-group', label: () => t('New group'), title: () => t('Add a group to sort this project\'s chats'),
       run: () => void newChatGroup(id) },
+    ...(cloudOnly ? [{
+      action: 'rename', icon: 'i-pencil', label: () => t('Rename'),
+      disabled: renamingGitHubProject.has(id), run: () => void renameGitHubProject(id)
+    } satisfies RowMenuItem] : []),
     // A project without a ChatGPT Project, or whose creation failed, can take a new or an existing one (#1756).
     ...(!link || link.state === 'failed' || link.state === 'uncertain' ? [{
       action: 'chatgpt-link', icon: 'i-folder',
@@ -479,6 +484,28 @@ function chatgptProjectWait(entry: InputEntry): 'chatgpt-project' | 'chatgpt-pro
   // retry from. Adding the folder again restores both, and the message goes out.
   if (project.ungrouped) return 'project-removed';
   return link.state === 'failed' || link.state === 'uncertain' ? 'chatgpt-project-failed' : 'chatgpt-project';
+}
+
+async function renameGitHubProject(id: string): Promise<void> {
+  const project = projects.find(row => row.id === id && row.githubOnly && !row.ungrouped);
+  if (!project || renamingGitHubProject.has(id)) return;
+  renamingGitHubProject.add(id);
+  try {
+    const name = await requestName({
+      title: t('Rename'), confirm: t('Rename'), initial: project.name, maxLength: 160,
+      validate: value => value.length >= 1 && value.length <= 160 ? null : t('Name is invalid')
+    });
+    if (!name || name === project.name) return;
+    const updated = await run(api.renameGitHubProject(id, name));
+    if (!updated) return;
+    ++sessionsLoadGeneration;
+    projects = projects.map(row => row.id === id ? updated : row);
+    paintSessions();
+    if (selectedLocalProject()?.id === id) {
+      $('chatProjectName').textContent = updated.name;
+      setComposerPlaceholder(composerPlaceholder);
+    }
+  } finally { renamingGitHubProject.delete(id); }
 }
 
 async function saveProjectColor(id: string, choice: ProjectColor | null): Promise<void> {
