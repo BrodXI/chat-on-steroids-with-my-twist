@@ -21025,6 +21025,23 @@ describe('emergency conversation length recovery', () => {
       event.kind === 'user_message' && event.message.text.includes('Implement the original task'))).toBe(true);
   });
 
+  it('recovers after an earlier predictive refusal, but does not override emergency cancellation', async () => {
+    await pair();
+    await saveConfig({ ...getConfig(), compaction: { ...getConfig().compaction, auto: true } });
+    const { conversationId, sessionId } = await recorded();
+    await sessionStoreModule.refuseAutomaticCompactionNow(sessionId, conversationId, 'emergency-turn');
+    expect((await getSession(sessionId))?.autoCompactionRefusal).toMatchObject({ conversationId, turnId: 'emergency-turn' });
+    const report = () => request('POST', '/events', { body: { conversationId, events: [error()] } });
+    expect((await report()).status).toBe(200);
+    await waitForOpened(1, 10_000);
+    expect(continuationForSession(sessionId)).toMatchObject({ emergency: true, state: 'awaiting-chat' });
+    expect(await cancelResumeNow(sessionId)).toBe(true);
+    expect((await getSession(sessionId))?.autoCompactionRefusal).toMatchObject({ conversationId, emergency: true });
+    expect((await report()).status).toBe(200);
+    expect(continuationForSession(sessionId)).toBeNull();
+    expect(opened).toHaveLength(1);
+  });
+
   it('honors Auto Off, but the explicit Compact action still reconstructs a handoff', async () => {
     await pair();
     await saveConfig({ ...getConfig(), compaction: { ...getConfig().compaction, auto: false } });

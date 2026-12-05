@@ -283,12 +283,12 @@ describe('native Project entry readiness', () => {
     return header.querySelector('a')!;
   }
 
-  it('enters the exact Project from a locked source without an editor', async () => {
+  it.each([true, false])('enters the exact Project from a locked source without an editor (notice visible: %s)', async noticeVisible => {
     const link = sourceLink();
     const notice = document.createElement('div');
     notice.setAttribute('role', 'alert');
     notice.textContent = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
-    document.body.append(notice);
+    if (noticeVisible) document.body.append(notice);
     box.textContent = '';
     box.remove();
     const clicks = vi.fn((event: Event) => {

@@ -4362,10 +4362,11 @@ var CLF_DOM = (() => {
         // actual editor is mounted and ready.
         const source = composer();
         // Emergency resumes open a separate, command-owned copy of the source.
-        // The native hard-limit notice proves the locked source is hydrated even
-        // when it has no writable editor. Never clear its draft for this exception.
+        // The durable hard-limit ticket is proof even when reopening removes the
+        // notice. Only the command-owned copy may take this exception: no source
+        // draft is cleared or submitted, and the exact native link remains mandatory.
         const lockedSource = entry.emergency === true && !generating() && !stopButton() &&
-          !hasComposerAttachments() && errors().some(error => error.reason === 'conversation_length');
+          !hasComposerAttachments();
         if (!lockedSource && (!source?.isConnected || !composerSubmitReady() || hasComposerAttachments())) {
           // The source chat's composer can hold the app's own text that ChatGPT put back as a draft (the handoff
           // request it just sent): emptied like the Project home's, never a person's.

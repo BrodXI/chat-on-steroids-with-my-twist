@@ -8907,7 +8907,7 @@ async function startEmergencyCompaction(sessionId: string, id: string, project: 
       !getConfig().sessions.record || goalFencedChat(id) || stopRequestedFor(id) || existing && existing.from !== id) return null;
   if (!manual && ((!getConfig().compaction.auto && (!existing || existing.automatic)) ||
       session.browserRecoveryDismissedAt !== undefined ||
-      (!existing && (session.autoCompactionRefusal?.conversationId === id || (!session.activeTurnId && session.lastTurnOutcome === 'stopped'))))) return null;
+      (!existing && ((session.autoCompactionRefusal?.conversationId === id && session.autoCompactionRefusal.emergency === true) || (!session.activeTurnId && session.lastTurnOutcome === 'stopped'))))) return null;
   const opened = existing ?? await openContinuationNow(sessionId, id, !manual, project, true);
   const entry = await markEmergencyContinuationNow(opened.token, project);
   if (!entry) return null;
@@ -10259,7 +10259,8 @@ async function noteRecoveryObservations(
     return;
   }
   const hardLimit = observations.find(item => item.kind === 'chat_error' && item.reason === 'conversation_length' &&
-    item.authoredTime !== true && isConversationLengthLimit(item.text) && !supersededTurn(recorded, item.turnId));
+    item.authoredTime !== true && isConversationLengthLimit(item.text) && !supersededTurn(recorded, item.turnId) &&
+    (!item.turnId || !recorded?.activeTurnId || recorded.activeTurnId === item.turnId));
   if (hardLimit && sessionId && recorded?.conversationId === conversationId) {
     // This provider failure is permanent for this frontend. Do not spend a reload,
     // ordinary recovery prompt or another native handoff request on it.

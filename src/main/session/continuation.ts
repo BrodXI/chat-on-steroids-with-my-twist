@@ -1773,12 +1773,12 @@ export async function abortContinuationNow(token: string, reason: string, onlyWh
     // Read under the lock: a caller that decided from an earlier copy of the ticket must not end one whose new chat has
     // reported its message meanwhile (#2336).
     if (onlyWhileDestination && !onlyWhileDestination.includes(entry.destinationSend.state)) return false;
-    if (entry.automatic) {
+    if (entry.automatic || entry.emergency) {
       const source = await getSession(entry.sessionId);
       // The dispatched handoff may already be a new turn. Refuse that current
       // source turn before retiring the ticket; later authored work can rearm it.
       if (source?.conversationId === entry.from) {
-        await refuseAutomaticCompactionNow(entry.sessionId, entry.from, source.activeTurnId ?? entry.sourceTurnId);
+        await refuseAutomaticCompactionNow(entry.sessionId, entry.from, source.activeTurnId ?? entry.sourceTurnId, entry.emergency === true);
       }
     }
     await transitionNow(entry, (current) => ({ ...current, state: 'aborted', error: reason }));

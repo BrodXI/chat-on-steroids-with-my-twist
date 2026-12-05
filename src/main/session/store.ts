@@ -1388,12 +1388,12 @@ export function autoCompactionReady(
 }
 
 /** Persist eligibility before retiring the ticket, so a restart cannot refile the refused turn. */
-export async function refuseAutomaticCompactionNow(id: string, conversationId: string, turnId: string | null): Promise<void> {
+export async function refuseAutomaticCompactionNow(id: string, conversationId: string, turnId: string | null, emergency = false): Promise<void> {
   const entry = await ensureOpen(id);
   await enqueueSessionOperation(entry, 'automatic compaction refusal', async () => {
     if (entry.summary.conversationId !== conversationId ||
         (entry.summary.activeTurnId && entry.summary.activeTurnId !== turnId)) return;
-    const staged = { ...entry.summary, autoCompactionRefusal: { conversationId, turnId } };
+    const staged = { ...entry.summary, autoCompactionRefusal: { conversationId, turnId, ...(emergency ? { emergency: true as const } : {}) } };
     await writeSummary(staged, entry.historySeq);
     entry.summary = staged;
     publishAttachmentSummary(staged);
