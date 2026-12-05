@@ -1,3 +1,4 @@
+import type { GitHubAccountView, GitHubRepoChoice } from '../shared/github-native.js';
 import type { ChatGroup, ChatGroupsState } from '../shared/chat-groups.js';
 import type { DesktopAskPending } from '../shared/desktop-ask.js';
 import type { WorkspaceTerminalEvent, WorkspaceTerminalInfo } from '../shared/workspace-terminal.js';
@@ -353,6 +354,14 @@ const api = {
   // `chatgpt: 'later'`: the person picks a new or an existing ChatGPT Project next (#1756).
   addProject: (options?: { chatgpt?: 'later' }) => call<LocalProject | null>('projects:add', options ?? {}),
   addGitHubProject: (url: string) => call<LocalProject>('projects:github-add', { url }),
+  githubStatus: () => call<GitHubAccountView | null>('github:status'),
+  githubDeviceStart: (clientId: string) => call<{ userCode: string; expiresAt: number; pollAfterMs: number }>('github:device-start', { clientId }),
+  githubDevicePoll: () => call<{ state: 'pending'; pollAfterMs: number } | { state: 'connected'; account: GitHubAccountView }>('github:device-poll'),
+  githubDeviceCancel: () => call<void>('github:device-cancel'),
+  githubConnectToken: (token: string) => call<GitHubAccountView>('github:connect-token', { token }),
+  githubDisconnect: () => call<void>('github:disconnect'),
+  githubRepositories: () => call<GitHubRepoChoice[]>('github:repositories'),
+  githubLinkProject: (url: string, accountId: number, write: boolean, actions: boolean) => call<LocalProject>('github:link-project', { url, accountId, write, actions }),
   renameGitHubProject: (id: string, name: string) => call<LocalProject>('projects:github-rename', { id, name }),
   syncChatgptProjects: (ids?: string[]) => call<ChatgptProjectSyncResult | null>('projects:chatgpt-sync', ids ? { ids } : {}),
   addRemoteProject: (address: string, folder: string, options?: { chatgpt?: 'later' }) => call<LocalProject>('projects:addRemote', { address, folder, ...(options ?? {}) }),

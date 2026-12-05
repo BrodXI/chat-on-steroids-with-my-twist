@@ -4178,5 +4178,18 @@
   "Goal and Loop let go": "Goal und Loop lassen los",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Ein beendeter Goal- oder Loop-Lauf gibt seine Browser-Tabs frei, und Goal endet nicht mehr, solange der Plan offene Schritte hat.",
   "A newer browser engine": "Eine neuere Browser-Engine",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Der integrierte Browser läuft jetzt auf Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Der integrierte Browser läuft jetzt auf Electron 45 (Chromium 156).",
+  "CoS will not clone this repository or create a local folder.": "CoS klont dieses Repository nicht und erstellt keinen lokalen Ordner.",
+  "Native GitHub": "Natives GitHub",
+  "GitHub App client ID": "GitHub-App-Client-ID",
+  "Sign in with GitHub": "Mit GitHub anmelden",
+  "Use a fine-grained access token": "Feingranulares Zugriffstoken verwenden",
+  "Fine-grained personal access token": "Feingranulares persönliches Zugriffstoken",
+  "Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.": "Erstelle eine GitHub-App mit aktiviertem Gerätefluss oder verwende ein auf das Repository beschränktes feingranulares Token. Zugangsdaten werden im sicheren Speicher des Betriebssystems gespeichert.",
+  "Search repositories": "Repositories suchen",
+  "Allow AI to commit on cos/ branches and open draft pull requests": "KI erlauben, auf cos/-Branches zu committen und Pull-Request-Entwürfe zu öffnen",
+  "Allow AI to dispatch, retry and cancel GitHub Actions": "KI erlauben, GitHub Actions zu starten, zu wiederholen und abzubrechen",
+  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "Nicht aktivierte Berechtigungen erlauben nur Lesen. Bestehende Repositories können hier erneut verknüpft werden, um Berechtigungen zu ändern.",
+  "Without a native account, you can still use the connected GitHub tool.": "Ohne natives Konto kannst du weiterhin das verbundene GitHub-Tool verwenden.",
+  "GitHub repositories": "GitHub-Repositories"
 }

@@ -4178,5 +4178,18 @@
   "Goal and Loop let go": "Hedef ve Döngü bırakıyor",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Biten bir Hedef veya Döngü çalışması tarayıcı sekmelerini serbest bırakıyor ve Hedef, planda açık adımlar varken artık bitmiyor.",
   "A newer browser engine": "Daha yeni bir tarayıcı motoru",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Yerleşik tarayıcı artık Electron 45 (Chromium 156) üzerinde çalışıyor."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Yerleşik tarayıcı artık Electron 45 (Chromium 156) üzerinde çalışıyor.",
+  "CoS will not clone this repository or create a local folder.": "CoS bu depoyu klonlamaz veya yerel klasör oluşturmaz.",
+  "Native GitHub": "Yerleşik GitHub",
+  "GitHub App client ID": "GitHub App istemci kimliği",
+  "Sign in with GitHub": "GitHub ile oturum aç",
+  "Use a fine-grained access token": "Ayrıntılı erişim belirteci kullan",
+  "Fine-grained personal access token": "Ayrıntılı kişisel erişim belirteci",
+  "Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.": "Cihaz akışı etkin bir GitHub App oluşturun veya depoyla sınırlı ayrıntılı bir belirteç kullanın. Kimlik bilgileri işletim sisteminin güvenli deposunda saklanır.",
+  "Search repositories": "Depolarda ara",
+  "Allow AI to commit on cos/ branches and open draft pull requests": "Yapay zekânın cos/ dallarına commit yapmasına ve taslak pull request açmasına izin ver",
+  "Allow AI to dispatch, retry and cancel GitHub Actions": "Yapay zekânın GitHub Actions başlatmasına, yeniden denemesine ve iptal etmesine izin ver",
+  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "İşaretlenmemiş izinler salt okunurdur. İzinleri değiştirmek için mevcut depoları burada yeniden bağlayabilirsiniz.",
+  "Without a native account, you can still use the connected GitHub tool.": "Yerleşik bir hesap olmadan da bağlı GitHub aracını kullanabilirsiniz.",
+  "GitHub repositories": "GitHub depoları"
 }

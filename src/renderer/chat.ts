@@ -345,6 +345,7 @@ function rowMenuButton(owner: string): HTMLElement | null {
 }
 
 /** Projects whose name, color or removal is being saved: their choices wait for the answer. */
+let openGitHubRepositorySettings: (project: LocalProject) => void = () => {};
 const renamingGitHubProject = new Set<string>();
 const savingProjectColor = new Set<string>();
 const removingProject = new Set<string>();
@@ -365,6 +366,9 @@ function projectMenuItems(id: string): RowMenuItem[] {
     ...(cloudOnly ? [{
       action: 'rename', icon: 'i-pencil', label: () => t('Rename'),
       disabled: renamingGitHubProject.has(id), run: () => void renameGitHubProject(id)
+    } satisfies RowMenuItem, {
+      action: 'github-settings', icon: 'i-github', label: () => t('GitHub repository…'),
+      run: () => { const selected = projects.find(row => row.id === id); if (selected) openGitHubRepositorySettings(selected); }
     } satisfies RowMenuItem] : []),
     // A project without a ChatGPT Project, or whose creation failed, can take a new or an existing one (#1756).
     ...(!link || link.state === 'failed' || link.state === 'uncertain' ? [{
@@ -10780,6 +10784,7 @@ export function initChat(next: Deps): void {
         [result.created.length, result.updated.length, result.skipped]));
     }
   });
+  openGitHubRepositorySettings = project => { githubProjectGeneration = selectionGeneration; importDialogs.openGithub(project); };
   // A folder on this computer, or one on a server (#1469).
   $('addProject').addEventListener('click', event => {
     event.preventDefault();
@@ -10789,9 +10794,9 @@ export function initChat(next: Deps): void {
       anchor: () => $('chatList').querySelector<HTMLElement>('[data-inbox-control="add"]') ?? document.getElementById('addProject'),
       label: () => t('Add a project'),
       items: () => [
+        { action: 'add-github-project', label: () => t('GitHub repository…'), icon: 'i-github', run: () => { githubProjectGeneration = selectionGeneration; importDialogs.openGithub(); } },
         { action: 'add-local-project', label: () => t('Folder on this computer…'), icon: 'i-folder', run: () => void addLocalProject() },
         { action: 'add-ssh-project', label: () => t('Folder on a server (SSH)…'), icon: 'i-terminal', run: () => { sshDialogGeneration = selectionGeneration; sshProjectDialog.open(); } },
-        { action: 'add-github-project', label: () => t('GitHub repository…'), icon: 'i-github', run: () => { githubProjectGeneration = selectionGeneration; importDialogs.openGithub(); } },
         { action: 'sync-chatgpt-projects', label: () => t('Sync ChatGPT web Projects…'), icon: 'i-loop', separated: true, run: () => void importDialogs.openChatgpt() }
       ]
     });

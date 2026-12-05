@@ -4263,5 +4263,18 @@
   "Goal and Loop let go": "Goal et Loop lâchent prise",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Une exécution terminée de Goal ou Loop libère ses onglets de navigateur, et Goal ne s'arrête plus tant que le plan a des étapes ouvertes.",
   "A newer browser engine": "Un moteur de navigateur plus récent",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Le navigateur intégré fonctionne désormais sur Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Le navigateur intégré fonctionne désormais sur Electron 45 (Chromium 156).",
+  "CoS will not clone this repository or create a local folder.": "CoS ne clonera pas ce dépôt et ne créera pas de dossier local.",
+  "Native GitHub": "GitHub natif",
+  "GitHub App client ID": "ID client de l’application GitHub",
+  "Sign in with GitHub": "Se connecter avec GitHub",
+  "Use a fine-grained access token": "Utiliser un jeton d’accès à granularité fine",
+  "Fine-grained personal access token": "Jeton d’accès personnel à granularité fine",
+  "Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.": "Créez une application GitHub avec le flux d’appareil activé ou utilisez un jeton à granularité fine limité au dépôt. Les identifiants sont conservés dans le stockage sécurisé du système d’exploitation.",
+  "Search repositories": "Rechercher des dépôts",
+  "Allow AI to commit on cos/ branches and open draft pull requests": "Autoriser l’IA à créer des commits sur les branches cos/ et à ouvrir des brouillons de pull requests",
+  "Allow AI to dispatch, retry and cancel GitHub Actions": "Autoriser l’IA à lancer, relancer et annuler les GitHub Actions",
+  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "Les autorisations non cochées sont en lecture seule. Vous pouvez reconnecter les dépôts existants ici pour modifier les autorisations.",
+  "Without a native account, you can still use the connected GitHub tool.": "Sans compte natif, vous pouvez toujours utiliser l’outil GitHub connecté.",
+  "GitHub repositories": "Dépôts GitHub"
 }

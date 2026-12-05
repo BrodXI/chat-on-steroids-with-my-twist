@@ -47,3 +47,11 @@ folder for the new Project workspaces.
 
 **Only ChatGPT web Project sync** requires choosing a local folder. GitHub-only
 Projects grant no local filesystem permissions or working directories.
+
+## Native GitHub V1 (custom fork)
+
+Open **Projects + → GitHub repository…**, or an existing cloud repository's menu. Connect using a fine-grained personal access token restricted to selected repositories, or use the device sign-in flow with your own GitHub App client ID. For device sign-in, register a GitHub App in GitHub developer settings, enable device flow, install it on selected repositories, and copy its public client ID. No client secret or private key belongs in CoS. V1 does not bundle an official CoS GitHub App registration. The app needs Metadata read, Contents read, Pull requests read, Issues read, and Actions read for corresponding reads; optionally grant Contents/Pull requests write and Actions write for the operations you need. GitHub's permissions remain authoritative. Fine-grained tokens have equivalent repository-specific permissions.
+
+Select a repository from the picker (up to 300 results) or enter its exact URL. Code writes and workflow actions are separately opt-in; leave both unchecked for read-only use. Re-linking a project preserves its name and chats and updates the local grant. Disconnect removes the saved local credential; revoke tokens or app authorization on GitHub to revoke server-side access. A change of account or numeric repository ID blocks access until explicitly re-linked. The credential is stored through the existing OS-backed encrypted store and excluded from settings backups. Refresh the Core connector's tools in ChatGPT if the new tools are not visible.
+
+Native Core tools: github_read (repository info, branches, commit-pinned trees/text reads, issues, PRs, Actions run/job/artifact metadata, releases), github_write (cos/ branches, expected-head atomic text commits, draft PRs, dispatch/retry/cancel Actions). The default branch cannot be edited by the native tools. No local checkout, direct merge, deletion, release publication, workflow-file edits, binary writes or job-log download in V1. Existing prompt_watch monitors native-linked repositories without GitHub CLI and persists the account and repository identity. Legacy URL-only projects and local projects still work as before.

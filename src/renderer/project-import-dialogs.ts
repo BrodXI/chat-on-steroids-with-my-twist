@@ -1,8 +1,9 @@
 import type { AppApi } from '../preload/index.js';
 import type { ChatgptProjectChoice, ChatgptProjectSyncResult, LocalProject } from '../shared/projects.js';
 import { t } from './i18n.js';
+import { initNativeGitHubPicker } from './github-native-picker.js';
 
-type ImportApi = Pick<AppApi, 'addGitHubProject' | 'chatgptProjectChoices' | 'syncChatgptProjects'>;
+type ImportApi = Pick<AppApi, 'addGitHubProject' | 'chatgptProjectChoices' | 'syncChatgptProjects'> & Partial<AppApi>;
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 
 const element = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -22,32 +23,36 @@ const errorText = (id: string, message: string | null) => {
 export function initProjectImportDialogs(api: ImportApi, callbacks: {
   githubAdded(project: LocalProject): void;
   chatgptSynced(result: ChatgptProjectSyncResult): void;
-}): { openGithub(): void; openChatgpt(): Promise<void> } {
+}): { openGithub(project?: LocalProject): void; openChatgpt(): Promise<void> } {
   const github = element<HTMLDialogElement>('githubProjectDialog');
   const githubForm = element<HTMLFormElement>('githubProjectForm');
   const githubUrl = element<HTMLInputElement>('githubProjectUrl');
   const githubSubmit = element<HTMLButtonElement>('githubProjectSubmit');
   const githubCancel = [element<HTMLButtonElement>('githubProjectCancel'), element<HTMLButtonElement>('githubProjectClose')];
   let githubBusy = false;
+  const native = initNativeGitHubPicker(api, githubUrl);
 
   const githubSetBusy = (busy: boolean) => {
     githubBusy = busy;
+    native.setLinking(busy);
     githubSubmit.disabled = busy;
     githubSubmit.textContent = busy ? t('Creating project…') : t('Create cloud project');
     for (const button of githubCancel) button.disabled = busy;
     githubUrl.disabled = busy;
   };
-  github.addEventListener('cancel', event => { if (githubBusy) event.preventDefault(); });
-  for (const button of githubCancel) button.addEventListener('click', () => { if (!githubBusy) closeModal(github); });
+  github.addEventListener('cancel', event => { if (githubBusy) event.preventDefault(); else native.close(); });
+  github.addEventListener('close', () => native.close());
+  for (const button of githubCancel) button.addEventListener('click', () => { if (!githubBusy) { native.close(); closeModal(github); } });
   githubForm.addEventListener('submit', async event => {
     event.preventDefault();
-    if (githubBusy) return;
+    if (githubBusy || native.busy) return;
     errorText('githubProjectError', null);
     githubSetBusy(true);
     try {
-      const reply = await api.addGitHubProject(githubUrl.value.trim());
+      const value = githubUrl.value.trim();
+      const reply = await (native.link(value) ?? api.addGitHubProject(value));
       if (!reply.ok) { errorText('githubProjectError', reply.error); return; }
-      if (reply.data) { closeModal(github); callbacks.githubAdded(reply.data); }
+      if (reply.data) { native.close(); closeModal(github); callbacks.githubAdded(reply.data); }
     } catch (error) {
       errorText('githubProjectError', error instanceof Error ? error.message : String(error));
     } finally { githubSetBusy(false); }
@@ -128,8 +133,10 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
   allButton.addEventListener('click', () => void performSync());
 
   return {
-    openGithub() {
+    openGithub(project?: LocalProject) {
       githubForm.reset();
+      githubUrl.value = project?.github ?? '';
+      native.open(project);
       errorText('githubProjectError', null);
       githubSetBusy(false);
       showModal(github);

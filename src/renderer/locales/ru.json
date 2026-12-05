@@ -4348,5 +4348,18 @@
   "Goal and Loop let go": "Цель и Цикл отпускают вкладки",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Завершённый запуск Цель или Цикл освобождает свои вкладки браузера, а Цель больше не завершается, пока в плане есть открытые шаги.",
   "A newer browser engine": "Более новый движок браузера",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Встроенный браузер теперь работает на Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Встроенный браузер теперь работает на Electron 45 (Chromium 156).",
+  "CoS will not clone this repository or create a local folder.": "CoS не будет клонировать этот репозиторий или создавать локальную папку.",
+  "Native GitHub": "Встроенный GitHub",
+  "GitHub App client ID": "Идентификатор клиента приложения GitHub",
+  "Sign in with GitHub": "Войти через GitHub",
+  "Use a fine-grained access token": "Использовать токен с гибкими разрешениями",
+  "Fine-grained personal access token": "Персональный токен доступа с гибкими разрешениями",
+  "Create a GitHub App with device flow enabled, or use a repository-scoped fine-grained token. Credentials are stored using your operating system's secure storage.": "Создайте приложение GitHub с включённым потоком устройств или используйте токен с гибкими разрешениями для выбранного репозитория. Учётные данные хранятся в защищённом хранилище операционной системы.",
+  "Search repositories": "Поиск репозиториев",
+  "Allow AI to commit on cos/ branches and open draft pull requests": "Разрешить ИИ создавать коммиты в ветках cos/ и открывать черновики pull request",
+  "Allow AI to dispatch, retry and cancel GitHub Actions": "Разрешить ИИ запускать, повторять и отменять GitHub Actions",
+  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "Неотмеченные разрешения доступны только для чтения. Здесь можно повторно связать существующие репозитории и изменить разрешения.",
+  "Without a native account, you can still use the connected GitHub tool.": "Без встроенной учётной записи можно по-прежнему использовать подключённый инструмент GitHub.",
+  "GitHub repositories": "Репозитории GitHub"
 }
