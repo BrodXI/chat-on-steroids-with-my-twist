@@ -904,7 +904,7 @@ describe('surface boundaries', () => {
     everything();
     const names = toolNames(await core('tools/list'));
     // find is absent because exec_command is present — they are mutually exclusive.
-    expect(names).toEqual(['agents', 'apply_patch', 'ask_user_to_run', 'exec', 'exec_command', 'github_read', 'github_write', 'prompt_watch', 'read', 'save_image', 'update_plan', 'usage', 'user_request_status', 'view_image', 'write_stdin']);
+    expect(names).toEqual(['agents', 'apply_patch', 'ask_user_to_run', 'exec', 'exec_command', 'github_read', 'github_write', 'history_read', 'prompt_watch', 'read', 'save_image', 'update_plan', 'usage', 'user_request_status', 'view_image', 'write_stdin']);
     for (const name of surfaceDefinition('desktop').tools.filter(name => name !== 'exec')) expect(names, name).not.toContain(name);
   });
 
@@ -1282,7 +1282,7 @@ describe('surface boundaries', () => {
     const desktopTools = toolList(await desktop('tools/list'));
 
     // Each populated surface includes code mode; find and the shell exec pair remain exclusive.
-    expect(coreTools).toHaveLength(15);
+    expect(coreTools).toHaveLength(16);
     expect(desktopTools).toHaveLength(BROWSER_TOOLS.length + (IS_WINDOWS ? 16 : process.platform === 'darwin' ? 3 : 1));
 
     // And the size, which is what a discovery pull actually costs the model on every
@@ -1291,7 +1291,10 @@ describe('surface boundaries', () => {
     // round number well above it: a budget with room to spare is a budget that never
     // catches the regression it exists to catch.
     const nativeGitHub = coreTools.filter(tool => tool.name === 'github_read' || tool.name === 'github_write');
-    const originalCore = coreTools.filter(tool => !nativeGitHub.includes(tool));
+    const history = coreTools.filter(tool => tool.name === 'history_read');
+    expect(history).toHaveLength(1);
+    expect(Buffer.byteLength(JSON.stringify(history), 'utf8')).toBeLessThan(2_000);
+    const originalCore = coreTools.filter(tool => !nativeGitHub.includes(tool) && !history.includes(tool));
     const coreBytes = Buffer.byteLength(JSON.stringify(originalCore), 'utf8');
     const nativeBytes = Buffer.byteLength(JSON.stringify(nativeGitHub), 'utf8');
     // Preserve the old Core budget; native schemas add separate bounded, typed operations.
@@ -5151,5 +5154,41 @@ describe('blocked chats', () => {
     const nextEpisode = foldProgress(await readRecentEvents(session.id, 20))
       .filter(event => event.kind === 'progress' && /untrusted chat was refused/.test(event.message.text));
     expect(nextEpisode).toHaveLength(2);
+  });
+});
+
+describe('scoped persistent history', () => {
+  it('reads only the exact current session and retains access across a committed resume', async () => {
+    ctx.sessionTools = true;
+    const own = await createSession({ conversationId: 'history-own-chat' });
+    const other = await createSession({ conversationId: 'history-other-chat' });
+    const store = await import('../src/main/session/store.js');
+    const write = (id: string, value: string) => store.appendEvent(id, {
+      kind: 'user_message', time: Date.now(), source: 'extension', messageId: value,
+      message: { text: value, chars: value.length, truncated: false }
+    });
+    const saved = await write(own.id, 'unique-own-requirement');
+    await write(other.id, 'unique-other-requirement');
+    const call = (requestId: string | null, args: Record<string, unknown>) => modern('tools/call',
+      { name: 'history_read', arguments: args }, requestId ? { 'x-request-id': requestId + '/att1' } : {});
+    const prove = (requestId: string, conversationId: string) => observeRequestCorrelation({
+      requestId, conversationId, sessionId: own.id, messageId: 'msg-' + requestId, tool: 'history_read', observedAt: Date.now()
+    });
+    expect(failed(await call(null, { action: 'recent' }))).toBe(true);
+    expect(prove('history-read-own', 'history-own-chat')).toBe('stored');
+    const recent = await call('history-read-own', { action: 'recent' });
+    expect(failed(recent)).toBe(false);
+    expect(textOf(recent)).toContain('unique-own-requirement');
+    expect(textOf(recent)).not.toContain('unique-other-requirement');
+    const ticket = await openContinuationNow(own.id, 'history-own-chat');
+    await attachSummary(ticket.token, 'Continue the original task. '.repeat(20));
+    expect(await claimContinuationNow(ticket.token, 'history-destination')).not.toBeNull();
+    expect(await commitContinuation(ticket.token, 'history-new-chat')).toBe(true);
+    expect(prove('history-read-resumed', 'history-new-chat')).toBe('stored');
+    const exact = await call('history-read-resumed', { action: 'read', seq: saved.seq });
+    expect(failed(exact)).toBe(false);
+    expect(textOf(exact)).toContain('unique-own-requirement');
+    expect(prove('history-read-retired', 'history-own-chat')).toBe('stored');
+    expect(failed(await call('history-read-retired', { action: 'recent' }))).toBe(true);
   });
 });

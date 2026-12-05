@@ -2185,3 +2185,25 @@ describe('an exact handoff response owns its waiting deadline', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe('emergency continuation durability', () => {
+  it('restores the local recovery obligation and never permits a source send', async () => {
+    const session = await createSession({ conversationId: CHAT_A, title: 'locked source' });
+    const entry = await openContinuationNow(session.id, CHAT_A, true, null, true);
+    const snapshot = snapshotContinuations();
+    resetContinuationsForTests();
+    await restoreContinuations(snapshot);
+    expect(continuationByToken(entry.token)).toMatchObject({ emergency: true, state: 'awaiting-summary',
+      sourceSend: { state: 'sent', messageId: null } });
+    expect((await beginContinuationSourceSendNow(entry.token))?.allowed).toBe(false);
+    expect(await dispatchContinuationSourceSendNow(entry.token)).toBe(false);
+    const { buildEmergencyHandoff } = await import('../src/main/session/emergency-history.js');
+    const brief = await buildEmergencyHandoff(session.id);
+    expect(brief).toContain('EMERGENCY RECOVERY');
+    const saved = await attachSummary(entry.token, brief);
+    expect(saved?.notes).toContain('emergency-conversation-length');
+    expect(await claimContinuationNow(entry.token, 'destination')).not.toBeNull();
+    expect(await commitContinuation(entry.token, CHAT_B)).toBe(true);
+    expect(await attachedChat(session.id)).toBe(CHAT_B);
+  });
+});

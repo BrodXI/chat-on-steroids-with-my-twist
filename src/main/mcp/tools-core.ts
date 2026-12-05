@@ -1,4 +1,5 @@
 import { toolDeclaration } from './tool-declarations.js';
+import { registerSessionHistory } from './session-history-tool.js';
 import { registerPlanTool } from './plan-tool.js';
 import { registerPromptWatchTool } from './prompt-watch-tool.js';
 import { registerNativeGitHubRead } from './github-read-tool.js';
@@ -1212,6 +1213,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
 
   if (reg.sessionToolsExposed) {
     registerPlanTool(reg);
+    registerSessionHistory(reg);
     registerPromptWatchTool(reg);
     registerNativeGitHubRead(reg);
     registerNativeGitHubWrite(reg);

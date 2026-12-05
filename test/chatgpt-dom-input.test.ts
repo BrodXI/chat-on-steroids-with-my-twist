@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const source = readFileSync(new URL('../extension/chatgpt-dom.js', import.meta.url), 'utf8');
 interface DomApi {
   insertPrompt(text: string, mode?: boolean | 'append', failure?: (reason: string) => void): boolean;
-  enterProject(entry: { id: string; sourceConversationId: string }, current?: () => boolean,
+  enterProject(entry: { id: string; sourceConversationId: string; emergency?: true }, current?: () => boolean,
     failure?: (reason: string) => void): Promise<boolean>;
   setConnectorApps(value: { core?: Array<{ appId: string; linkId: string | null; name: string | null }> } | null): boolean;
   composer(): HTMLElement | null;
@@ -15,7 +15,7 @@ interface DomApi {
   sendButton(): HTMLButtonElement | null;
   temporaryChatReady(): boolean;
   confirmTemporaryChatIntroduction(): void;
-  errors(): Array<{ text: string; recoverable: boolean; blocking?: boolean }>;
+  errors(): Array<{ text: string; recoverable: boolean; blocking?: boolean; reason?: string }>;
   captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void };
   visibleModelSelection(): { model: string; reasoningEffort?: string } | null;
   hasComposerAttachments(): boolean;
@@ -282,6 +282,25 @@ describe('native Project entry readiness', () => {
     document.body.prepend(header);
     return header.querySelector('a')!;
   }
+
+  it('enters the exact Project from a locked source without an editor', async () => {
+    const link = sourceLink();
+    const notice = document.createElement('div');
+    notice.setAttribute('role', 'alert');
+    notice.textContent = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+    document.body.append(notice);
+    box.textContent = '';
+    box.remove();
+    const clicks = vi.fn((event: Event) => {
+      event.preventDefault();
+      notice.remove();
+      dom.reconfigure({ url: projectUrl });
+      document.querySelector('form')!.prepend(box);
+    });
+    link.addEventListener('click', clicks);
+    expect(await api.enterProject({ ...entry, emergency: true })).toBe(true);
+    expect(clicks).toHaveBeenCalledTimes(1);
+  });
 
   it('waits for the mounted source editor before spending its one native click', async () => {
     const link = sourceLink();
@@ -2436,5 +2455,30 @@ describe('whether ChatGPT\'s sidebar lists a Project (#1759)', () => {
   ])('cannot tell when %s', (_name, build) => {
     build();
     expect(api.sidebarListsProject(ours)).toBeNull();
+  });
+});
+
+describe('native conversation length notice', () => {
+  const message = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+  it.each([true, false])('classifies an exact visible native notice (alert role: %s)', alert => {
+    const main = document.createElement('main');
+    const notice = document.createElement('div');
+    if (alert) notice.setAttribute('role', 'alert');
+    notice.textContent = message;
+    main.append(notice); document.body.append(main);
+    expect(api.errors()).toContainEqual(expect.objectContaining({ text: message, reason: 'conversation_length', recoverable: false }));
+  });
+  it('does not classify quoted transcript text or a hidden stale page', () => {
+    const main = document.createElement('main');
+    const authored = document.createElement('div');
+    authored.setAttribute('data-message-author-role', 'assistant');
+    authored.innerHTML = '<div class="markdown" role="alert"></div>';
+    authored.firstElementChild!.textContent = message;
+    const hidden = document.createElement('div');
+    hidden.setAttribute('role', 'alert');
+    hidden.style.display = 'none';
+    hidden.textContent = message;
+    main.append(authored, hidden); document.body.append(main);
+    expect(api.errors()).not.toContainEqual(expect.objectContaining({ reason: 'conversation_length' }));
   });
 });

@@ -114,3 +114,8 @@ export const recoveryBusyMs = (pro: boolean): number => (pro ? 5 : 1) * 60_000;
 export function rotationMessage(): string {
   return 'Continue the task from where you are. (Chat On Steroids starts a fresh turn every so often so long work stays reliable; nothing else changed.)';
 }
+
+/** A permanent conversation ceiling, distinct from transient stream or usage limits. */
+export function isConversationLengthLimit(text: string | null | undefined): boolean {
+  return /^you(?:'|’)ve reached the maximum length for this conversation, but you can keep talking by starting a new chat\.?$/i.test((text ?? '').replace(/\s+/g, ' ').trim());
+}

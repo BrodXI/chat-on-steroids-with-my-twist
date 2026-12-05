@@ -236,6 +236,8 @@ interface Continuation {
   sourceProgress: number;
   /** Auto-compaction ticket: survives page/retry clocks until commit or explicit Off/cancel. */
   automatic: boolean;
+  /** Provider hard limit: the app reconstructs the handoff from its own journal. */
+  emergency?: true;
   /** When the brief request first went on its way; the automatic clock starts here. */
   askedAt: number | null;
   state: ContinuationState;
@@ -293,6 +295,7 @@ interface ContinuationRecord {
   sourceProgress?: number;
   /** Absent in records written before durable auto-compaction tickets existed. */
   automatic?: boolean;
+  emergency?: true;
   /** Absent in records written before automatic handovers had a deadline. */
   askedAt?: number | null;
   /** Absent in records written before Project affinity was carried; null means the site root. */
@@ -327,6 +330,7 @@ function durableRecord(entry: Continuation): ContinuationRecord {
     touchedAt: entry.touchedAt,
     sourceProgress: entry.sourceProgress,
     automatic: entry.automatic,
+    ...(entry.emergency ? { emergency: true as const } : {}),
     askedAt: entry.askedAt,
     project: entry.project,
     state: entry.state,
@@ -382,6 +386,7 @@ function publishRecord(entry: Continuation, record: ContinuationRecord): void {
   entry.touchedAt = Math.max(entry.touchedAt, record.touchedAt ?? record.openedAt);
   entry.sourceProgress = record.sourceProgress ?? 0;
   entry.automatic = record.automatic === true;
+  entry.emergency = record.emergency === true ? true : undefined;
   entry.state = record.state;
   entry.summary = record.summary;
   entry.handoffId = record.handoffId;
@@ -461,6 +466,8 @@ export interface ContinuationView {
   error: string | null;
   openedAt: number;
   automatic: boolean;
+  /** Provider hard limit: the app reconstructs the handoff from its own journal. */
+  emergency?: true;
   /** When the brief request first went on its way, or null while it has not. */
   askedAt: number | null;
   /** The Project the replacement chat belongs in, or null for the site root. */
@@ -481,6 +488,7 @@ const view = (entry: Continuation): ContinuationView => ({
   error: entry.error,
   openedAt: entry.openedAt,
   automatic: entry.automatic,
+  ...(entry.emergency ? { emergency: true as const } : {}),
   askedAt: entry.askedAt,
   project: entry.project,
   sourceSend: { ...entry.sourceSend },
@@ -802,7 +810,8 @@ export async function openContinuationNow(
   sessionId: string,
   fromConversationId: string,
   automatic = false,
-  project: string | null = null
+  project: string | null = null,
+  emergency = false
 ): Promise<ContinuationView> {
   sweep();
   const existing = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
@@ -814,6 +823,13 @@ export async function openContinuationNow(
     const again = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
     if (again) return view(again);
     const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project));
+    if (emergency) {
+      entry.emergency = true;
+      // The same no-source-send checkpoint as reopening a saved summary. No provider
+      // message id is invented, and the explicit emergency flag survives restart.
+      entry.sourceSend = { state: 'sent', messageId: null };
+      entry.askedAt = Date.now();
+    }
     const source = await getSession(sessionId);
     entry.sourceTurnId = source?.activeTurnId ?? null;
     if (source?.conversationId === fromConversationId && source.selectedModel?.conversationId === fromConversationId) {
@@ -851,6 +867,23 @@ async function withCheckpointLock<T>(token: string, work: () => Promise<T>): Pro
   } finally {
     if (checkpointLocks.get(token) === current) checkpointLocks.delete(token);
   }
+}
+
+/** A hard-limit error can replace an outstanding request for a native summary in-place.
+ * The original token and prime transfer remain the only transaction owner. */
+export async function markEmergencyContinuationNow(token: string, project: string | null): Promise<ContinuationView | null> {
+  return withCheckpointLock(token, async () => {
+    const entry = byToken.get(token);
+    if (!entry || !isOpen(entry)) return null;
+    if (entry.state !== 'awaiting-summary' || entry.emergency) return view(entry);
+    await transitionNow(entry, current => ({
+      ...current, emergency: true,
+      project: normalizeProjectId(project) ?? current.project ?? null,
+      sourceSend: { state: 'sent', messageId: null },
+      askedAt: Date.now()
+    }));
+    return view(entry);
+  });
 }
 
 /**
@@ -1127,7 +1160,8 @@ export async function attachSummary(token: string, text: string): Promise<Handof
       text: brief,
       continuationToken: entry.token,
       sourceConversationId: entry.from,
-      sourceTurnId: entry.sourceTurnId
+      sourceTurnId: entry.sourceTurnId,
+      ...(entry.emergency ? { notes: ['emergency-conversation-length'] } : {})
     })
   );
 }
@@ -1195,7 +1229,9 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
   if (!entry || opened.state !== 'awaiting-summary') return null;
   const marked = await withCheckpointLock(entry.token, async () => {
     if (!isOpen(entry) || entry.state !== 'awaiting-summary' || entry.sourceSend.state !== 'not-attempted') return false;
-    await transitionNow(entry, (current) => ({ ...current, sourceSend: { state: 'sent', messageId: null } }));
+    await transitionNow(entry, (current) => ({ ...current,
+      ...(saved.notes?.includes('emergency-conversation-length') && saved.provenance?.sourceConversationId === session.conversationId ? { emergency: true as const } : {}),
+      sourceSend: { state: 'sent', messageId: null } }));
     return true;
   });
   if (!marked) return null;
@@ -1813,6 +1849,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       sourceProgress: Number.isSafeInteger(raw.sourceProgress) && raw.sourceProgress! >= 0 && raw.sourceProgress! <= 4_000_000 ? raw.sourceProgress! : 0,
       touchedAt: Number.isFinite(raw.touchedAt) && raw.touchedAt! >= raw.openedAt && raw.touchedAt! <= now ? Number(raw.touchedAt) : raw.openedAt,
       automatic: raw.automatic === true,
+      ...(raw.emergency === true ? { emergency: true as const } : {}),
       askedAt: null,
       state: raw.state,
       summary: typeof raw.summary === 'string' ? raw.summary.slice(0, 512 * 1024) : '',

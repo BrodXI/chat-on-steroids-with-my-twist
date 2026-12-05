@@ -91,8 +91,9 @@ export function resumeBootstrapText(summary: string, token = ''): string {
   const identity = destinationContinuationMarker(token);
   return (
     (identity ? `${identity}\n\n` : '') +
-    'Continuing a Chat On Steroids session that was compacted. This is the brief the previous chat wrote about ' +
-    'its own work; carry on from it rather than starting again.\n\n' +
+    (summary.startsWith('EMERGENCY RECOVERY — reconstructed from the local CoS recording')
+      ? 'Continuing a Chat On Steroids session after the previous conversation reached its maximum length. CoS reconstructed the recovery packet below from recorded history. Continue the same task.\n\n'
+      : 'Continuing a Chat On Steroids session that was compacted. This is the brief the previous chat wrote about its own work; carry on from it rather than starting again.\n\n') +
     summary
   );
 }
@@ -214,7 +215,7 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
     : '';
   const planNotice = handoffPlanNotice(await readSessionPlan(input.sessionId)) +
     handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)) + scheduleNotice;
-  const overhead = resumeBootstrapText('', input.continuationToken).length + planNotice.length;
+  const overhead = resumeBootstrapText(text, input.continuationToken).length - text.length + planNotice.length;
   text = boundBrief(text, MAX_CHATGPT_MESSAGE_CHARS - overhead);
   // Checked again here, and not only at the bridge route that can word the refusal well,
   // because this is the one function that writes a handoff to disk. A stub that reaches the

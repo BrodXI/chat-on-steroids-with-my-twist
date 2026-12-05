@@ -1838,6 +1838,14 @@ var CLF_DOM = (() => {
   function accessNoticeSince(since) {
     return lastAccessNotice && lastAccessNotice.at >= since ? lastAccessNotice.text : '';
   }
+  function conversationLengthFailure(value) {
+    return /^you(?:'|’)ve reached the maximum length for this conversation, but you can keep talking by starting a new chat\.?$/i.test(String(value || '').replace(/\s+/g, ' ').trim());
+  }
+  // A hard ceiling is a provider UI notice, not an assistant quoting that notice.
+  function conversationLengthNode(node) {
+    return node && !node.closest(`${OWN_SURFACES},.markdown,[data-message-author-role],[hidden],[inert],[aria-hidden="true"],nav,aside`) &&
+      displayed(node) && composerCssVisible(node);
+  }
   function errors() {
     return safe(() => {
       const out = [];
@@ -1875,9 +1883,37 @@ var CLF_DOM = (() => {
         // Provider live regions also announce successful settings/actions changes. Only the
         // existing transport classifier makes an announcement a chat error. A failed send
         // can precede an assistant section, so recognized failures still need no turn id.
+        if (conversationLengthFailure(value) && conversationLengthNode(node)) {
+          out.push({ text: value, node, turnId: null, recoverable: false, reason: 'conversation_length' });
+          texts.add(value);
+          continue;
+        }
         if (!transportFailure(value)) continue;
         out.push({ text: value, node, turnId: null, recoverable: true });
         texts.add(value);
+      }
+      // Some permanent-limit cards have no ARIA alert. Inspect the native main
+      // surface only when the exact notice's distinctive text is present. Walk text
+      // nodes instead of repeatedly reading every large transcript ancestor.
+      const main = document.querySelector('main');
+      if (main && !out.some(error => error.reason === 'conversation_length') &&
+          /maximum length for this conversation/i.test(main.textContent || '')) {
+        safe(() => {
+          const walker = document.createTreeWalker(main, 4); // SHOW_TEXT
+          for (let leaf = walker.nextNode(); leaf; leaf = walker.nextNode()) {
+            if (!/maximum length|reached the maximum/i.test(leaf.nodeValue || '')) continue;
+            let node = leaf.parentElement;
+            for (let depth = 0; node && node !== main && depth < 5; depth++, node = node.parentElement) {
+              if (!conversationLengthNode(node)) break;
+              const value = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+              if (value.length > 500) break;
+              if (!conversationLengthFailure(value) || texts.has(value)) continue;
+              out.push({ text: value, node, turnId: null, recoverable: false, reason: 'conversation_length' });
+              texts.add(value);
+              return;
+            }
+          }
+        }, undefined);
       }
       // The current full-width failure card has no alert role. Its exact Retry control is
       // the stable semantic anchor; retryFailure() accepts only the nearest complete notice
@@ -4325,7 +4361,12 @@ var CLF_DOM = (() => {
         // Preserve the source draft/generation and spend our one click only once its
         // actual editor is mounted and ready.
         const source = composer();
-        if (!source?.isConnected || !composerSubmitReady() || hasComposerAttachments()) {
+        // Emergency resumes open a separate, command-owned copy of the source.
+        // The native hard-limit notice proves the locked source is hydrated even
+        // when it has no writable editor. Never clear its draft for this exception.
+        const lockedSource = entry.emergency === true && !generating() && !stopButton() &&
+          !hasComposerAttachments() && errors().some(error => error.reason === 'conversation_length');
+        if (!lockedSource && (!source?.isConnected || !composerSubmitReady() || hasComposerAttachments())) {
           // The source chat's composer can hold the app's own text that ChatGPT put back as a draft (the handoff
           // request it just sent): emptied like the Project home's, never a person's.
           if (source?.isConnected && sourceResidueClears < 3 && clearResumeResidue()) { sourceResidueClears++; return check(); }
