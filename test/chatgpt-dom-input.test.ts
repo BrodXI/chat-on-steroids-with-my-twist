@@ -2468,6 +2468,38 @@ describe('native conversation length notice', () => {
     main.append(notice); document.body.append(main);
     expect(api.errors()).toContainEqual(expect.objectContaining({ text: message, reason: 'conversation_length', recoverable: false }));
   });
+  it('detects a split notice in the current shell after a hidden old main', () => {
+    const stale = document.createElement('main');
+    stale.hidden = true;
+    stale.textContent = message;
+    const shell = document.createElement('div');
+    shell.setAttribute('data-app-shell-main-surface', '');
+    shell.innerHTML = "<div>You've reached the <span>maximum</span><span> length for this conversation, but you can keep talking by starting a new chat.</span></div>";
+    document.body.append(stale, shell);
+    expect(api.errors()).toContainEqual(expect.objectContaining({
+      text: message, reason: 'conversation_length', node: shell.firstElementChild
+    }));
+  });
+  it('detects the native portal notice even with a separate action', () => {
+    const portal = document.createElement('div');
+    portal.setAttribute('role', 'status');
+    const notice = document.createElement('p');
+    notice.textContent = message;
+    portal.append(notice, document.createElement('button'));
+    portal.lastElementChild!.textContent = 'New chat';
+    document.body.append(portal);
+    expect(api.errors()).toContainEqual(expect.objectContaining({
+      text: message, reason: 'conversation_length', node: notice
+    }));
+  });
+  it('does not mistake newer shell messages or a composer draft for a provider notice', () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-app-shell-main-surface', '');
+    shell.innerHTML = '<div data-content-search-unit-key="test:assistant"></div><div data-markdown-text-style="assistant-message"></div><div contenteditable="true"></div>';
+    for (const child of shell.children) child.textContent = message;
+    document.body.append(shell);
+    expect(api.errors()).not.toContainEqual(expect.objectContaining({ reason: 'conversation_length' }));
+  });
   it('does not classify quoted transcript text or a hidden stale page', () => {
     const main = document.createElement('main');
     const authored = document.createElement('div');

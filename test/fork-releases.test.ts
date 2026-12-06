@@ -34,6 +34,33 @@ describe('fork updater release selection', () => {
     expect(FORK_RELEASES_PAGE).toContain('BrodXI');
   });
 
+  it('finds a newly published emergency build even when GitHub lists older previews and the running release first', async () => {
+    const { fetcher, calls } = github([
+      release('cos-project-rename', OLDER, { published_at: '2026-12-05T02:07:11Z' }),
+      release('cos-running', CURRENT, { published_at: '2026-12-05T03:27:13Z' }),
+      release('cos-emergency', LATER, { published_at: '2026-12-05T18:53:36Z' })
+    ]);
+    expect((await newestForkUpgrade(CURRENT, fetcher))?.tag).toBe('cos-emergency');
+    expect(calls).toEqual([
+      `https://api.github.com/repos/${FORK_REPO}/releases?per_page=30`,
+      `https://api.github.com/repos/${FORK_REPO}/compare/${CURRENT}...${LATER}`
+    ]);
+  });
+
+  it('continues past the installed release even when publication times are absent', async () => {
+    const { fetcher, calls } = github([release('cos-running', CURRENT), release('cos-next', LATER)]);
+    expect((await newestForkUpgrade(CURRENT, fetcher))?.commit).toBe(LATER);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('still rejects a newly published release that does not descend from the installed commit', async () => {
+    const { fetcher } = github([
+      release('cos-running', CURRENT, { published_at: '2026-12-05T03:27:13Z' }),
+      release('cos-diverged', LATER, { published_at: '2026-12-05T18:53:36Z' })
+    ], 'diverged');
+    expect(await newestForkUpgrade(CURRENT, fetcher)).toBeNull();
+  });
+
   it.each(['behind', 'diverged', 'identical'])('never installs a %s release', async status => {
     const { fetcher } = github([release('cos-older', OLDER)], status);
     expect(await newestForkUpgrade(CURRENT, fetcher)).toBeNull();

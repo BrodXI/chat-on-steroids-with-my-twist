@@ -15,10 +15,14 @@ export const safeReleaseTag = (tag: unknown): tag is string =>
 export const safeCommit = (sha: unknown): sha is string => typeof sha === 'string' && /^[0-9a-f]{40}$/i.test(sha);
 
 type ApiRelease = { tag_name?: unknown; target_commitish?: unknown; name?: unknown;
-  draft?: unknown; prerelease?: unknown; assets?: Array<{ name?: unknown; digest?: unknown }> };
+  draft?: unknown; prerelease?: unknown; published_at?: unknown; assets?: Array<{ name?: unknown; digest?: unknown }> };
 
 const REQUEST_TIMEOUT = 15_000;
 const headers = { accept: 'application/vnd.github+json', 'user-agent': 'chat-on-steroids-fork-updater' };
+const publicationTime = (row: ApiRelease): number => {
+  const time = typeof row.published_at === 'string' ? Date.parse(row.published_at) : NaN;
+  return Number.isFinite(time) ? time : 0;
+};
 
 /**
  * Never infer a safe upgrade from a publication date or a version label.
@@ -34,11 +38,15 @@ export async function newestForkUpgrade(installedCommit: string, fetcher: typeof
   if (!list.ok) throw new Error(`Fork releases answered ${list.status}`);
   const raw: unknown = await list.json();
   if (!Array.isArray(raw)) throw new Error('Fork releases returned an invalid list');
-  for (const row of raw.slice(0, 30) as ApiRelease[]) {
+  // GitHub can return prereleases out of publication order, including the
+  // installed release before a newer descendant. Dates prioritize candidates;
+  // the commit comparison below still grants all upgrade authority.
+  const candidates = (raw.slice(0, 30) as ApiRelease[]).sort((a, b) => publicationTime(b) - publicationTime(a));
+  for (const row of candidates) {
     if (row.draft === true || !safeReleaseTag(row.tag_name) || !safeCommit(row.target_commitish) ||
       typeof row.name === 'string' && /^SUPERSEDED\b/i.test(row.name)) continue;
     const commit = row.target_commitish.toLowerCase();
-    if (commit === installedCommit.toLowerCase()) return null;
+    if (commit === installedCommit.toLowerCase()) continue;
     const digests = new Map<string, string>();
     if (!Array.isArray(row.assets)) continue;
     for (const asset of row.assets) {
