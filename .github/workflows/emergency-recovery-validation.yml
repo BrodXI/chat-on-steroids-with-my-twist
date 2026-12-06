@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   checks:
-    if: github.event_name == 'workflow_dispatch' || (github.head_ref == 'cos/emergency-conversation-resume-20261204' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name == 'workflow_dispatch' || ((github.head_ref == 'cos/emergency-conversation-resume-20261204' || github.head_ref == 'cos/fix-fork-updater-release-order-20261205') && github.event.pull_request.head.repo.full_name == github.repository)
     name: Privacy, types and application build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -33,7 +33,7 @@ jobs:
       - run: npm run build
 
   focused:
-    if: github.event_name == 'workflow_dispatch' || (github.head_ref == 'cos/emergency-conversation-resume-20261204' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name == 'workflow_dispatch' || ((github.head_ref == 'cos/emergency-conversation-resume-20261204' || github.head_ref == 'cos/fix-fork-updater-release-order-20261205') && github.event.pull_request.head.repo.full_name == github.repository)
     name: Recovery regressions (${{ matrix.group }})
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -47,6 +47,8 @@ jobs:
             files: test/mcp.test.ts
           - group: continuation
             files: test/continuation.test.ts test/handoff-answer-recovery.test.ts test/recorded-handoff-recovery.test.ts test/prompt-watches.test.ts
+          - group: updater
+            files: test/fork-releases.test.ts test/update.test.ts
           - group: browser
             files: test/chatgpt-dom-input.test.ts test/extension.test.ts test/firefox-extension-package.test.ts test/project-compact-send.test.ts
     steps:

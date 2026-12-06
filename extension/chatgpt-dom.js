@@ -1843,7 +1843,7 @@ var CLF_DOM = (() => {
   }
   // A hard ceiling is a provider UI notice, not an assistant quoting that notice.
   function conversationLengthNode(node) {
-    return node && !node.closest(`${OWN_SURFACES},.markdown,[data-message-author-role],[hidden],[inert],[aria-hidden="true"],nav,aside`) &&
+    return node && !node.closest(`${OWN_SURFACES},.markdown,[data-markdown-text-style],[data-message-author-role],[data-message-id],[data-content-search-unit-key],[data-user-message-bubble],[contenteditable],textarea,input,pre,code,[hidden],[inert],[aria-hidden="true"],nav,aside`) &&
       displayed(node) && composerCssVisible(node);
   }
   function errors() {
@@ -1892,28 +1892,42 @@ var CLF_DOM = (() => {
         out.push({ text: value, node, turnId: null, recoverable: true });
         texts.add(value);
       }
-      // Some permanent-limit cards have no ARIA alert. Inspect the native main
-      // surface only when the exact notice's distinctive text is present. Walk text
-      // nodes instead of repeatedly reading every large transcript ancestor.
-      const main = document.querySelector('main');
-      if (main && !out.some(error => error.reason === 'conversation_length') &&
-          /maximum length for this conversation/i.test(main.textContent || '')) {
-        safe(() => {
-          const walker = document.createTreeWalker(main, 4); // SHOW_TEXT
-          for (let leaf = walker.nextNode(); leaf; leaf = walker.nextNode()) {
-            if (!/maximum length|reached the maximum/i.test(leaf.nodeValue || '')) continue;
-            let node = leaf.parentElement;
-            for (let depth = 0; node && node !== main && depth < 5; depth++, node = node.parentElement) {
-              if (!conversationLengthNode(node)) break;
-              const value = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
-              if (value.length > 500) break;
-              if (!conversationLengthFailure(value) || texts.has(value)) continue;
-              out.push({ text: value, node, turnId: null, recoverable: false, reason: 'conversation_length' });
-              texts.add(value);
-              return;
-            }
+      // Native notices can live in the newer app shell, a second visible main,
+      // or a portal rather than the first HTML main. Match the whole notice
+      // in the smallest eligible node, including split inline text. Authored
+      // messages and drafts never grant this conversation-wide recovery.
+      if (!out.some(error => error.reason === 'conversation_length')) {
+        const roots = [...document.querySelectorAll('main,[data-app-shell-main-surface],[data-app-shell-focus-area="main"],[data-app-shell-page-surface],[role="alert"],[role="status"],[role="dialog"],[role="alertdialog"]')]
+          .filter(node => composerCssVisible(node) && !node.closest('[hidden],[inert],[aria-hidden="true"]'));
+        const rootSet = new Set(roots);
+        const outerRoots = roots.filter(node => {
+          for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+            if (rootSet.has(parent)) return false;
           }
-        }, undefined);
+          return true;
+        });
+        for (const root of outerRoots) {
+          if (!/maximum/i.test(root.textContent || '')) continue;
+          const found = safe(() => {
+            const walker = document.createTreeWalker(root, 4); // SHOW_TEXT
+            for (let leaf = walker.nextNode(); leaf; leaf = walker.nextNode()) {
+              if (!/maximum/i.test(leaf.nodeValue || '')) continue;
+              let node = leaf.parentElement;
+              for (let depth = 0; node && depth < 8; depth++, node = node.parentElement) {
+                if (!conversationLengthNode(node)) break;
+                const value = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+                if (value.length > 500) break;
+                if (conversationLengthFailure(value)) return { node, value };
+                if (node === root) break;
+              }
+            }
+            return null;
+          }, null);
+          if (!found) continue;
+          out.push({ text: found.value, node: found.node, turnId: null, recoverable: false, reason: 'conversation_length' });
+          texts.add(found.value);
+          break;
+        }
       }
       // The current full-width failure card has no alert role. Its exact Retry control is
       // the stable semantic anchor; retryFailure() accepts only the nearest complete notice
