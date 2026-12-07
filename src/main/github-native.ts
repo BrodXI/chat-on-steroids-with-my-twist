@@ -6,13 +6,14 @@ import { z } from 'zod';
 import { getSecret, setSecret } from './secrets.js';
 import { parseGitHubRepository } from './github-project.js';
 import type { GitHubAccountView, GitHubRepoChoice, GitHubNativeBinding } from '../shared/github-native.js';
+import { REGISTERED_GITHUB_APP_CLIENT_ID } from './github-app-registration.js';
 
 const SLOT = 'githubNativeCredential' as const;
 const token = z.string().min(20).max(512).regex(/^(?:ghu_|github_pat_)[A-Za-z0-9_]+$/);
 const client = z.string().trim().min(10).max(100).regex(/^[A-Za-z0-9.]+$/);
 // Public identifier only. Never embed a GitHub App client secret or private key.
 declare const __COS_GITHUB_APP_CLIENT_ID__: string;
-export function resolveNativeGitHubClientId(override = '', configured = typeof __COS_GITHUB_APP_CLIENT_ID__ === 'string' ? __COS_GITHUB_APP_CLIENT_ID__ : ''): string {
+export function resolveNativeGitHubClientId(override = '', configured = (typeof __COS_GITHUB_APP_CLIENT_ID__ === 'string' ? __COS_GITHUB_APP_CLIENT_ID__ : '') || REGISTERED_GITHUB_APP_CLIENT_ID): string {
   const value = override.trim() || configured.trim();
   if (!value) throw new Error('This build has no registered GitHub App client ID. Configure the public app ID under Advanced, or use the connected ChatGPT GitHub tool.');
   return client.parse(value);
@@ -41,7 +42,16 @@ function serial<T>(operation: () => Promise<T>): Promise<T> {
 async function jsonResponse(response: Response): Promise<unknown> {
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw new Error('GitHub request failed (HTTP ' + response.status + '). Check account access, permissions and rate limits.');
+    const prefix = 'GitHub request failed (HTTP ' + response.status + '). ';
+    if (response.status === 401) throw new Error(prefix + 'The saved GitHub credential is invalid or expired. Sign in again.');
+    if (response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')))
+      throw new Error(prefix + 'GitHub is rate limiting requests. Retry after the limit resets.');
+    if (response.status === 403 || response.status === 404) {
+      const accepted = response.headers.get('x-accepted-github-permissions') ?? '';
+      const required = /^[a-zA-Z0-9_=:;, ]{1,200}$/.test(accepted) ? ' GitHub reports accepted permissions: ' + accepted + '.' : '';
+      throw new Error(prefix + 'Verify the GitHub App installation or fine-grained token includes this repository and the permissions required by this operation.' + required + ' For source work, the connected ChatGPT GitHub tool is independent.');
+    }
+    throw new Error(prefix + 'Check account access, permissions and rate limits.');
   }
   if (!response.body) return null;
   const reader = response.body.getReader();
