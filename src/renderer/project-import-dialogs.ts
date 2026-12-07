@@ -67,6 +67,11 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     void saveGithub(false);
   });
   nativeLinkSubmit.addEventListener('click', () => void saveGithub(true));
+  // Account controls live inside the project form. Enter in an account input
+  // must not implicitly submit the URL-only project.
+  nativePanel.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.target as HTMLElement | null)?.tagName === 'INPUT') event.preventDefault();
+  });
 
   const sync = element<HTMLDialogElement>('chatgptSyncDialog');
   const search = element<HTMLInputElement>('chatgptSyncSearch');

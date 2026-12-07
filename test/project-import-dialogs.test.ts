@@ -144,3 +144,15 @@ it('does not silently save a URL-only project when explicit native connection fa
   expect($('githubProjectError').textContent).toBe('HTTP 403');
   expect(added).not.toHaveBeenCalled();
 });
+
+it('does not implicitly submit a cloud project when Enter is pressed in native account fields', async () => {
+  const { api, manager } = await dialogs();
+  manager.openGithub();
+  $<HTMLInputElement>('githubProjectUrl').value = 'https://github.com/Owner/Repo';
+  for (const id of ['githubNativeClientId', 'githubNativeToken', 'githubNativeSearch']) {
+    const event = new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    $(id).dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  }
+  expect(api.addGitHubProject).not.toHaveBeenCalled();
+});

@@ -133,6 +133,7 @@ it('creates a GitHub tool-only project without cloning, approving roots, or touc
   expect(opening).toContain('connected GitHub tool/plugin in ChatGPT as the default');
   expect(opening).toContain('A separate CoS native GitHub binding is optional');
   expect(opening).toContain('prompt_watch');
+  expect(opening).toContain('never switch connectors to circumvent a policy denial');
   expect(opening).toContain('Never clone, download, or use the local filesystem');
   expect(opening).not.toContain('Selected project directory:');
   const followup = await prepareSkillFollowup('Continue', 'Continue', undefined, { sessionId: session.id }, true);

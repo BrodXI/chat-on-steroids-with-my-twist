@@ -107,7 +107,7 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
         const result = await api.githubDeviceStart!(client.value.trim());
         if (!active || version !== epoch) return;
         if (!result.ok) {
-          if (!client.value.trim()) get<HTMLDetailsElement>('githubNativeAdvanced').open = true;
+          if (!client.value.trim() && result.error.includes('no registered GitHub App client ID')) get<HTMLDetailsElement>('githubNativeAdvanced').open = true;
           throw new Error(result.error);
         }
         code.textContent = result.data.userCode;

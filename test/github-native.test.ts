@@ -145,5 +145,13 @@ it('includes private repositories on subsequent GitHub App installation pages', 
   const repositories = await g.nativeGitHubRepositories();
   expect(repositories).toHaveLength(101);
   expect(repositories.find(row => row.id === 42)).toMatchObject({ private: true, url });
-  expect(network.mock.calls[5]?.[0]).toBe('https://api.github.com/user/installations/1/repositories?per_page=100&page=2');
+  expect(network).toHaveBeenCalledWith('https://api.github.com/user/installations/1/repositories?per_page=100&page=2', expect.anything());
+});
+
+it('distinguishes device authorization failures from repository access and handles HTTP 429', async () => {
+  const g = await import('../src/main/github-native.js');
+  network.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(g.beginNativeGitHubSignIn('Iv1.1234567890abcdef')).rejects.toThrow(/device authorization failed/);
+  network.mockResolvedValueOnce(new Response(null, { status: 429 }));
+  await expect(g.beginNativeGitHubSignIn('Iv1.1234567890abcdef')).rejects.toThrow(/rate limiting/);
 });

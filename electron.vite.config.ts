@@ -12,12 +12,16 @@ const buildCommit = (() => {
   } catch { return ''; }
 })();
 
+const githubAppClientId = process.env.COS_GITHUB_APP_CLIENT_ID?.trim() || '';
+if (githubAppClientId && !/^[A-Za-z0-9.]{10,100}$/.test(githubAppClientId))
+  throw new Error('COS_GITHUB_APP_CLIENT_ID must be a valid public GitHub App client ID');
+
 export default defineConfig({
   main: {
     define: {
       __COS_BUILD_COMMIT__: JSON.stringify(buildCommit),
       // A GitHub App client ID is public. Set at build time; never put a client secret here.
-      __COS_GITHUB_APP_CLIENT_ID__: JSON.stringify(process.env.COS_GITHUB_APP_CLIENT_ID?.trim() || '')
+      __COS_GITHUB_APP_CLIENT_ID__: JSON.stringify(githubAppClientId)
     },
     // Keep node_modules external so the MCP SDK ships as real files in the asar
     // rather than being inlined by the bundler.

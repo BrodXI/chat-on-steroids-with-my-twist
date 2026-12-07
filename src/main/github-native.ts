@@ -39,13 +39,14 @@ function serial<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function jsonResponse(response: Response): Promise<unknown> {
+async function jsonResponse(response: Response, purpose: 'api' | 'oauth'): Promise<unknown> {
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     const prefix = 'GitHub request failed (HTTP ' + response.status + '). ';
-    if (response.status === 401) throw new Error(prefix + 'The saved GitHub credential is invalid or expired. Sign in again.');
-    if (response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')))
+    if (response.status === 429 || (response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))))
       throw new Error(prefix + 'GitHub is rate limiting requests. Retry after the limit resets.');
+    if (purpose === 'oauth') throw new Error(prefix + 'GitHub device authorization failed. Verify the GitHub App client ID and that device flow is enabled, then sign in again.');
+    if (response.status === 401) throw new Error(prefix + 'The saved GitHub credential is invalid or expired. Sign in again.');
     if (response.status === 403 || response.status === 404) {
       const accepted = response.headers.get('x-accepted-github-permissions') ?? '';
       const required = /^[a-zA-Z0-9_=:;, ]{1,200}$/.test(accepted) ? ' GitHub reports accepted permissions: ' + accepted + '.' : '';
@@ -71,14 +72,14 @@ async function jsonResponse(response: Response): Promise<unknown> {
   catch { throw new Error('GitHub returned an invalid response'); }
 }
 
-async function requestJson(url: string, init: RequestInit): Promise<unknown> {
+async function requestJson(url: string, init: RequestInit, purpose: 'api' | 'oauth' = 'api'): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(20_000) });
   } catch {
     throw new Error('GitHub request unavailable or timed out. For writes, inspect GitHub before retrying.');
   }
-  return jsonResponse(response);
+  return jsonResponse(response, purpose);
 }
 
 async function api<T extends z.ZodType>(credential: string, path: string, schema: T,
@@ -100,7 +101,7 @@ async function oauth(endpoint: 'device/code' | 'oauth/access_token', fields: Rec
   return requestJson('https://github.com/login/' + endpoint, {
     method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(fields)
-  });
+  }, 'oauth');
 }
 
 const oauthToken = z.object({ access_token: token, expires_in: z.number().int().positive().optional(),
@@ -224,7 +225,7 @@ export async function nativeGitHubRepositories(): Promise<GitHubRepoChoice[]> {
     for (const installation of installations.installations.slice(0, 10)) {
       for (let page = 1; page <= 3 && rows.length < 300; page++) {
         const found = await api(saved.token, '/user/installations/' + installation.id + '/repositories?per_page=100&page=' + page, z.object({ repositories: z.array(repoSchema) }));
-        rows.push(...found.repositories);
+        rows.push(...found.repositories.slice(0, 300 - rows.length));
         if (found.repositories.length < 100) break;
       }
       if (rows.length >= 300) break;
