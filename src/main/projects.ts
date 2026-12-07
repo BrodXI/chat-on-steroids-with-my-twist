@@ -119,6 +119,8 @@ export function addGitHubProject(repositoryUrl: string, binding?: GitHubNativeBi
     const projects = await listProjects();
     const existing = projects.find(row => row.githubOnly && row.github?.toLowerCase() === repository.url.toLowerCase());
     if (existing) {
+      if (cliBinding && [existing.githubCli?.repositoryId, existing.githubNative?.repositoryId].some(id => id !== undefined && id !== cliBinding.repositoryId))
+        throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
       if (!existing.ungrouped && !binding && !cliBinding) return existing;
       const { ungrouped: _, ...active } = existing;
       const restored = { ...active, ...(binding ? { githubNative: binding } : {}), ...(cliBinding ? { githubCli: cliBinding } : {}) };

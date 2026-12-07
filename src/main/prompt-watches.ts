@@ -32,7 +32,7 @@ const intervalSchema = z.object({ ...common,
   kind: z.literal('interval'), everyMinutes: z.number().int().min(MIN_MINUTES).max(MAX_MINUTES),
   nextDueAt: time
 }).strict();
-const nativeWatchScope = z.object({ projectId: identifier, accountId: z.number().int().positive(), repositoryId: z.number().int().positive() }).strict();
+const nativeWatchScope = z.object({ projectId: identifier, accountId: z.number().int().positive(), repositoryId: z.number().int().positive(), provider: z.literal('cli').optional() }).strict();
 export type NativeGitHubWatchScope = z.infer<typeof nativeWatchScope>;
 const githubSchema = z.object({ ...common,
   native: nativeWatchScope.optional(),
@@ -108,32 +108,39 @@ export function githubRunTarget(raw: string): { url: string; repo: string; runId
 }
 
 /** Resolve the current project without broadening the saved chat's authority. */
-export async function nativeGitHubWatchScope(sessionId: string, raw: string): Promise<NativeGitHubWatchScope | undefined> {
+export async function nativeGitHubWatchScope(sessionId: string, raw: string, legacyNative = false): Promise<NativeGitHubWatchScope | undefined> {
   const { getSession } = await import('./session/store.js');
   const { getProject } = await import('./projects.js');
   const session = await getSession(sessionId);
   const project = session?.projectId ? await getProject(session.projectId) : null;
-  if (!project?.githubOnly || !project.githubNative) return undefined;
+  if (!project?.githubOnly) return undefined;
   const target = githubRunTarget(raw);
   if (project.ungrouped || !target || project.github?.toLowerCase() !== ('https://github.com/' + target.repo).toLowerCase())
     throw new Error('Native GitHub watches must belong to the connected repository.');
-  return { projectId: project.id, accountId: project.githubNative.accountId, repositoryId: project.githubNative.repositoryId };
+  if (project.githubCli && !legacyNative)
+    return { projectId: project.id, ...project.githubCli, provider: 'cli' };
+  if (project.githubNative)
+    return { projectId: project.id, accountId: project.githubNative.accountId, repositoryId: project.githubNative.repositoryId };
+  return undefined;
 }
 
 /** Native watches use the saved account/repository and never fall back to another credential. Legacy watches retain gh support. */
 export async function inspectGithubRun(raw: string, sessionId?: string, native?: NativeGitHubWatchScope): Promise<{ status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }> {
   const target = githubRunTarget(raw);
   if (!target) throw new Error('Invalid GitHub Actions run URL');
-  const current = sessionId ? await nativeGitHubWatchScope(sessionId, raw) : undefined;
-  if (native && (!current || current.projectId !== native.projectId || current.accountId !== native.accountId || current.repositoryId !== native.repositoryId))
+  const current = sessionId ? await nativeGitHubWatchScope(sessionId, raw, !!native && !native.provider) : undefined;
+  if (native && (!current || current.projectId !== native.projectId || current.accountId !== native.accountId || current.repositoryId !== native.repositoryId || current.provider !== native.provider))
     throw new Error('Native GitHub watch authority changed.');
   let data: { status?: unknown; conclusion?: unknown };
-  if (current) {
+  if (current?.provider === 'cli') {
+    const { githubCli } = await import('./github-cli.js');
+    data = await githubCli.inspectRun('https://github.com/' + target.repo, current, target.runId);
+  } else if (current) {
     const { nativeGitHubRepository } = await import('./github-native.js');
     const repository = await nativeGitHubRepository('https://github.com/' + target.repo, { ...current, write: false, actions: false });
     data = await repository.get('/actions/runs/' + target.runId, z.object({ status: z.string(), conclusion: z.string().nullable() }));
   } else {
-    const { stdout } = await execFileAsync('gh', ['run', 'view', target.runId, '--repo', target.repo,
+    const { stdout } = await execFileAsync('gh', ['run', 'view', target.runId, '--repo', 'github.com/' + target.repo,
       '--json', 'status,conclusion'], { timeout: 15_000, maxBuffer: 16_384, windowsHide: true });
     data = JSON.parse(stdout) as { status?: unknown; conclusion?: unknown };
   }

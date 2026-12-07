@@ -26,7 +26,7 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
     status.textContent = busy && !attemptId ? t('Loading…') : current ? t('Connected') + ' · @' + current.login :
       state?.state === 'missing' ? t('GitHub CLI is not installed.') : state?.state === 'unavailable' ? t('GitHub CLI could not verify your account. Refresh or sign in again.') : t('Sign in needed');
     connected.hidden = !current;
-    install.hidden = state?.state !== 'missing';
+    get('githubCliInstallGuide').hidden = state?.state !== 'missing';
     signIn.hidden = !state || state.state === 'missing' || !!attemptId;
     login.hidden = !attemptId;
     refresh.disabled = busy || linking || !!attemptId;

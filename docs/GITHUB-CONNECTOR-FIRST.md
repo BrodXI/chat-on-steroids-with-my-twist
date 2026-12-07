@@ -32,3 +32,13 @@ Unconfigured development builds can still use a self-registered GitHub App: open
 ## Validation
 
 Verify GitHub-only projects still open and generate connector-first instructions without a native account. Test private repository access through the ChatGPT connector independently. For the installed app, authorize a private repository with the dedicated app, verify its identity and Actions permissions, dispatch a harmless workflow, and confirm the completion watch fires exactly once. Do not claim private native access or successful sign-in based only on mock tests.
+
+## Account-first project creation
+
+CoS uses the installed official GitHub CLI and its credential store; it does not extract OAuth tokens. The account status is checked live. If CLI is missing, the picker provides installation commands and the official installation website. Existing CLI login is reused. Sign in uses the official device authorization in a browser; cancel or close the dialog to stop the pending attempt. Account switching and sign-out affect other apps sharing the local CLI login.
+
+New projects store the verified numeric account and repository IDs. Existing native and URL-only projects retain their data and conversations. Reconnecting an existing project requires verifying the same repository identity. Repository listing is paged and includes private repositories available to the active account; an exact URL can also be verified directly. GitHub CLI completion watches for CLI-bound projects check the pinned account and repository before reading run status. Previously saved native watches preserve their original authority. The account-wide CLI credential is independent of the native ChatGPT GitHub connector; CoS does not grant ChatGPT new permissions.
+
+## Roadmap
+
+Account login and repository selection are the first integrated milestone. A full dashboard, deeper task context tracking and workflow controls are subsequent phases. Live fresh-account browser authorization still needs manual acceptance testing; mock tests do not prove a successful OAuth login on every platform.

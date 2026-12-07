@@ -835,3 +835,18 @@ it('upgrades a URL-only or legacy restricted GitHub project in place without los
   expect(await getProject(original.id)).toEqual(updated);
   await expect(projectWorkspace(original.id)).rejects.toThrow(/no local folder/);
 });
+
+it('persists CLI account and repository IDs without dropping existing chats or native links', async () => {
+  const url = 'https://github.com/example/repository';
+  const native = { accountId: 7, repositoryId: 42, write: true, actions: true };
+  const original = await addGitHubProject(url, native);
+  const chat = await createSession({ title: 'Existing chat' });
+  await assignSessionProject(chat.id, original.id);
+  const cli = { accountId: 8, repositoryId: 42 };
+  const updated = await addGitHubProject(url, undefined, cli);
+  expect(updated).toEqual({ ...original, githubCli: cli });
+  await expect(addGitHubProject(url, undefined, { ...cli, repositoryId: 43 })).rejects.toThrow(/identity changed/);
+  resetDurableForTests(); initDurableStore(directory);
+  expect(await getProject(original.id)).toEqual(updated);
+  expect((await getSession(chat.id))?.projectId).toBe(original.id);
+});
