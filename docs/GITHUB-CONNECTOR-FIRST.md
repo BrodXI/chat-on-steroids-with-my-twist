@@ -1,6 +1,6 @@
 # GitHub connector-first development
 
-GitHub-only projects store a repository URL and use ChatGPT's connected GitHub tool by default. No clone, local workspace, or CoS native account is required. In the repository dialog, the ordinary Create cloud project button stores the URL; the optional Native GitHub panel's Connect button explicitly verifies and binds the same repository for native automation. Existing native links and chats are preserved.
+GitHub-only projects store a repository URL and use ChatGPT's connected GitHub tool by default. No clone, local workspace, or CoS native account is required. In the repository dialog, new projects require verified GitHub CLI authentication; select a repository or enter its exact URL. CoS stores its numeric account and repository identity, not a credential. The optional legacy Native GitHub panel is available only for previously linked projects. Existing native links and chats are preserved.
 
 Native automation retains the existing scoped workflow dispatch, retry, cancellation, and completion watches. The ChatGPT connector is independently authorized and may support additional GitHub operations. A GitHub Actions watch for a URL-only project still uses the authenticated GitHub CLI, and a previously bound watch retains its saved account and repository identity.
 

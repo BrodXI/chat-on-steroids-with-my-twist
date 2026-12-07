@@ -1737,7 +1737,29 @@
       <div class="plugin-dialog-head"><h2 id="githubProjectTitle">Add a GitHub repository</h2><button class="btn" id="githubProjectClose" type="button">Close</button></div>
       <form id="githubProjectForm" class="plugin-dialog-body">
         <p>Use the connected GitHub tool to access this repository. CoS will not clone it or create a local folder.</p>
-        <label class="plugin-field" for="githubProjectUrl"><span>GitHub repository URL</span><input id="githubProjectUrl" required autocomplete="off" spellcheck="false" translate="no" placeholder="https://github.com/owner/repo or git@github.com:owner/repo.git" /></label>
+        <section id="githubCliPanel">
+          <h3>GitHub CLI</h3>
+          <p id="githubCliStatus" role="status"></p>
+          <button class="btn" id="githubCliInstall" type="button" hidden>Install</button>
+          <button class="btn" id="githubCliSignIn" type="button" hidden>Sign in with GitHub</button>
+          <button class="btn" id="githubCliRefresh" type="button">Refresh</button>
+          <select id="githubCliAccounts" aria-label="GitHub account" hidden></select>
+          <button class="btn" id="githubCliSwitch" type="button" hidden>Switch account</button>
+          <button class="btn" id="githubCliLogout" type="button" hidden>Disconnect</button>
+          <div id="githubCliLogin" hidden>
+            <p>Enter the one-time code on GitHub to finish signing in.</p>
+            <p id="githubCliCode" translate="no" aria-live="polite"></p>
+            <button class="btn" id="githubCliBrowser" type="button">Open in browser</button>
+            <button class="btn" id="githubCliCancelLogin" type="button">Cancel sign-in</button>
+          </div>
+          <div id="githubCliConnected" hidden>
+            <label class="plugin-field"><span>Search repositories</span><input id="githubCliSearch" type="search" autocomplete="off" /></label>
+            <div id="githubCliRepos" class="chatgpt-sync-list" role="group" aria-label="GitHub repositories"></div>
+            <button class="btn" id="githubCliMore" type="button" hidden>Load more</button>
+          </div>
+          <p id="githubCliError" class="plugin-error" role="alert" hidden></p>
+        </section>
+        <label id="githubCliUrlRow" class="plugin-field" for="githubProjectUrl" hidden><span>GitHub repository URL</span><input id="githubProjectUrl" required autocomplete="off" spellcheck="false" translate="no" placeholder="https://github.com/owner/repo or git@github.com:owner/repo.git" /></label>
         <details id="githubNativePanel" hidden>
           <summary>Native GitHub</summary>
           <p id="githubNativeStatus" role="status"></p>
@@ -1764,9 +1786,9 @@
           </div>
           <p id="githubNativeError" class="plugin-error" role="alert" hidden></p>
         </details>
-        <p>Without a native account, you can still use the connected GitHub tool.</p>
+        <p>GitHub CLI sign-in is required for new projects. ChatGPT's GitHub connector is connected separately.</p>
         <p id="githubProjectError" class="plugin-error" role="alert" hidden></p>
-          <div class="pet-delete-actions"><button class="btn" id="githubProjectCancel" type="button">Cancel</button><button class="btn btn-solid" id="githubProjectSubmit" type="submit">Create cloud project</button></div>
+          <div class="pet-delete-actions"><button class="btn" id="githubProjectCancel" type="button">Cancel</button><button class="btn btn-solid" id="githubProjectSubmit" type="submit" disabled>Create cloud project</button></div>
       </form>
     </dialog>
     <dialog class="plugin-dialog chatgpt-sync-dialog" id="chatgptSyncDialog" aria-labelledby="chatgptSyncTitle">

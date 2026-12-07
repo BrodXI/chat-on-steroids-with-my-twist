@@ -87,19 +87,21 @@ export class GitHubCliService {
       return { state: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unavailable', accounts };
     }
     let auth: Result | undefined;
+    let knownAccounts = false;
     try {
       auth = await this.runner(['auth', 'status', '--hostname', host, '--json', 'hosts', '--jq', '.hosts["github.com"] // [] | map({login,active,state})']);
-      if (auth.code === 0) accounts = accountsSchema.parse(JSON.parse(auth.stdout)).map(({ login, active }) => ({ login, active }));
+      if (auth.code === 0) { accounts = accountsSchema.parse(JSON.parse(auth.stdout)).map(({ login, active }) => ({ login, active })); knownAccounts = true; }
     } catch { /* Older gh builds lack JSON status; live /user verification still works. */ }
     try {
       const account = await this.current();
       if (!accounts.some(row => row.login.toLowerCase() === account.login.toLowerCase())) accounts.push({ login: account.login, active: true });
       return { state: 'ready', account, accounts: accounts.map(row => ({ ...row, active: row.login.toLowerCase() === account.login.toLowerCase() })) };
     } catch {
-      return { state: auth?.code === 0 && accounts.length === 0 ? 'signed-out' : 'unavailable', accounts };
+      return { state: knownAccounts && accounts.length === 0 ? 'signed-out' : 'unavailable', accounts };
     }
   }
   private async assertAccount(expected: number): Promise<GitHubCliAccount> {
+    if (this.attempt?.state === 'pending') throw new Error('Finish or cancel the current GitHub sign-in first.');
     const account = await this.current();
     if (account.accountId !== expected) throw new Error('GitHub account changed. Refresh and select the repository again.');
     return account;
@@ -143,7 +145,10 @@ export class GitHubCliService {
       return this.status();
     });
   }
-  startLogin(): GitHubCliLogin {
+  startLogin(): Promise<GitHubCliLogin> {
+    return this.serial(async () => this.beginLogin());
+  }
+  private beginLogin(): GitHubCliLogin {
     if (this.attempt?.state === 'pending') return { state: 'pending', attemptId: this.attempt.id, userCode: this.attempt.code };
     const attempt: Attempt = { id: randomUUID(), code: null, state: 'pending', tail: '' };
     this.attempt = attempt;

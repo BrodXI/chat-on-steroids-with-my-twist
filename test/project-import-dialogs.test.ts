@@ -12,7 +12,9 @@ afterEach(() => dom.window.close());
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const ok = <T>(data: T) => Promise.resolve({ ok: true as const, data });
-const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+const settle = async () => { for (let i = 0; i < 24; i++) await Promise.resolve(); };
+const ready = { state: 'ready', account: { accountId: 7, login: 'owner' }, accounts: [{ login: 'owner', active: true }] } as const;
+const cliApi = () => ({ githubCliStatus: vi.fn(() => ok(ready)), githubCliRepositories: vi.fn(() => ok({ repositories: [], hasMore: false })) });
 const choices = [
   { id: 'g-p-' + 'a'.repeat(32), name: 'Research', linkedTo: null },
   { id: 'g-p-' + 'b'.repeat(32), name: 'Design', linkedTo: null },
@@ -22,6 +24,7 @@ const choices = [
 async function dialogs() {
   const { initProjectImportDialogs } = await import('../src/renderer/project-import-dialogs.js');
   const api = {
+    ...cliApi(),
     chatgptProjectChoices: vi.fn(() => ok(choices)),
     syncChatgptProjects: vi.fn(() => ok({ created: [], updated: [], skipped: 3 })),
     addGitHubProject: vi.fn(() => ok({ id: 'cloud', name: 'Repo', path: 'https://github.com/Owner/Repo', githubOnly: true, createdAt: 1 }))
@@ -60,10 +63,11 @@ it('creates a cloud GitHub project from its URL without choosing a folder', asyn
   manager.openGithub();
   expect(api.addGitHubProject).not.toHaveBeenCalled();
   expect($('githubProjectSubmit').textContent).toMatch(/cloud project/i);
+  await settle();
   $<HTMLInputElement>('githubProjectUrl').value = 'git@github.com:Owner/Repo.git';
   $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
   await settle();
-  expect(api.addGitHubProject).toHaveBeenCalledWith('git@github.com:Owner/Repo.git');
+  expect(api.addGitHubProject).toHaveBeenCalledWith('git@github.com:Owner/Repo.git', 7);
   expect(githubAdded).toHaveBeenCalledOnce();
 });
 
@@ -72,6 +76,7 @@ it('lists native repositories and links with one explicit repository-wide grant'
   const url = 'https://github.com/Owner/Repo';
   const project = { id: 'cloud', name: 'Repo', path: url, github: url, githubOnly: true, createdAt: 1 };
   const api = {
+    ...cliApi(),
     githubStatus: vi.fn(() => ok({ accountId: 7, login: 'owner', kind: 'pat' })),
     githubRepositories: vi.fn(() => ok([{ id: 42, name: 'Owner/Repo', url, private: true, defaultBranch: 'main' }])),
     githubLinkProject: vi.fn(() => ok(project)),
@@ -81,7 +86,7 @@ it('lists native repositories and links with one explicit repository-wide grant'
   };
   const githubAdded = vi.fn();
   const manager = initProjectImportDialogs(api as any, { githubAdded, chatgptSynced: vi.fn() });
-  manager.openGithub();
+  manager.openGithub({ ...project, githubOnly: true, githubNative: { accountId: 7, repositoryId: 42, write: true, actions: true } });
   await settle();
   expect($('githubNativeStatus').textContent).toContain('@owner');
   document.querySelector<HTMLButtonElement>('#githubNativeRepos button')!.click();
@@ -101,6 +106,7 @@ it('defaults to the ChatGPT connector even when a native account is connected', 
   const url = 'https://github.com/Owner/Private';
   const project = { id: 'cloud', name: 'Private', path: url, github: url, githubOnly: true, createdAt: 1 };
   const api = {
+    ...cliApi(),
     githubStatus: vi.fn(() => ok({ accountId: 7, login: 'owner', kind: 'app' })),
     githubRepositories: vi.fn(() => ok([])),
     githubLinkProject: vi.fn(() => Promise.resolve({ ok: false, error: 'HTTP 403' })),
@@ -116,7 +122,7 @@ it('defaults to the ChatGPT connector even when a native account is connected', 
   $<HTMLInputElement>('githubProjectUrl').value = url;
   $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
   await settle();
-  expect(api.addGitHubProject).toHaveBeenCalledWith(url);
+  expect(api.addGitHubProject).toHaveBeenCalledWith(url, 7);
   expect(api.githubLinkProject).not.toHaveBeenCalled();
   expect(added).toHaveBeenCalledOnce();
 });
@@ -125,6 +131,7 @@ it('does not silently save a URL-only project when explicit native connection fa
   const { initProjectImportDialogs } = await import('../src/renderer/project-import-dialogs.js');
   const url = 'https://github.com/Owner/Private';
   const api = {
+    ...cliApi(),
     githubStatus: vi.fn(() => ok({ accountId: 7, login: 'owner', kind: 'app' })),
     githubRepositories: vi.fn(() => ok([])),
     githubLinkProject: vi.fn(() => Promise.resolve({ ok: false, error: 'HTTP 403' })),
@@ -134,7 +141,7 @@ it('does not silently save a URL-only project when explicit native connection fa
   };
   const added = vi.fn();
   const manager = initProjectImportDialogs(api as any, { githubAdded: added, chatgptSynced: vi.fn() });
-  manager.openGithub();
+  manager.openGithub({ id: 'cloud', name: 'Private', path: url, github: url, githubOnly: true, createdAt: 1, githubNative: { accountId: 7, repositoryId: 42, write: true, actions: true } });
   await settle();
   $<HTMLInputElement>('githubProjectUrl').value = url;
   $('githubNativeLinkSubmit').click();
@@ -149,10 +156,38 @@ it('does not implicitly submit a cloud project when Enter is pressed in native a
   const { api, manager } = await dialogs();
   manager.openGithub();
   $<HTMLInputElement>('githubProjectUrl').value = 'https://github.com/Owner/Repo';
-  for (const id of ['githubNativeClientId', 'githubNativeToken', 'githubNativeSearch']) {
+  for (const id of ['githubNativeClientId', 'githubNativeToken', 'githubNativeSearch', 'githubCliSearch']) {
     const event = new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
     $(id).dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
   }
   expect(api.addGitHubProject).not.toHaveBeenCalled();
+});
+
+it('requires CLI authentication before creating a new project, even through direct form submit', async () => {
+  const { api, manager, githubAdded } = await dialogs();
+  api.githubCliStatus.mockResolvedValueOnce({ ok: true, data: { state: 'signed-out', accounts: [] } } as any);
+  manager.openGithub(); await settle();
+  expect($<HTMLButtonElement>('githubProjectSubmit').disabled).toBe(true);
+  expect($('githubNativePanel').hidden).toBe(true);
+  expect($('githubCliSignIn').hidden).toBe(false);
+  $<HTMLInputElement>('githubProjectUrl').value = 'https://github.com/Owner/Repo';
+  $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  expect(api.addGitHubProject).not.toHaveBeenCalled();
+  expect(githubAdded).not.toHaveBeenCalled();
+});
+
+it('shows private CLI repositories and selects the exact repository before creation', async () => {
+  const { api, manager } = await dialogs();
+  const url = 'https://github.com/Owner/Private';
+  api.githubCliRepositories.mockResolvedValueOnce({ ok: true, data: { repositories: [{ id: 42, name: 'Owner/Private', url, private: true, defaultBranch: 'main' }], hasMore: true } } as any);
+  manager.openGithub(); await settle();
+  expect($('githubCliStatus').textContent).toContain('@owner');
+  expect($('githubCliRepos').textContent).toContain('Owner/Private');
+  expect($('githubCliMore').hidden).toBe(false);
+  document.querySelector<HTMLButtonElement>('#githubCliRepos button')!.click();
+  $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  expect(api.addGitHubProject).toHaveBeenCalledWith(url, 7);
 });
