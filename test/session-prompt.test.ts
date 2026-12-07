@@ -175,6 +175,8 @@ it('uses the allocated worker checkout as the only working directory while retai
   const ordinary = await prepareSessionPrompt('Original project remains valid', { sessionId: prime.id });
   expect(ordinary).toContain('Selected project directory: /work/source');
   expect(ordinary).not.toContain('Worker working directory');
+  expect(ordinary).not.toContain('GitHub-only CoS project:');
+  expect(ordinary).not.toContain('winget install --id GitHub.cli --exact');
 });
 
 it('bounds a large file and refuses invalid file types and revoked access without injecting their contents', async () => {

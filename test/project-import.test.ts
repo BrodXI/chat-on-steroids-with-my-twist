@@ -134,11 +134,26 @@ it('creates a GitHub tool-only project without cloning, approving roots, or touc
   expect(opening).toContain('A separate CoS native GitHub binding is optional');
   expect(opening).toContain('prompt_watch');
   expect(opening).toContain('never switch connectors to circumvent a policy denial');
+  for (const prompt of [opening, directlySelected]) {
+    expect(prompt).toContain('gh --version');
+    expect(prompt).toContain('gh auth status --hostname github.com');
+    expect(prompt).toContain('gh repo view Owner/Repo --json nameWithOwner,isPrivate,defaultBranchRef');
+    expect(prompt).toContain('--repo github.com/Owner/Repo');
+    expect(prompt).toContain('repos/Owner/Repo/...');
+    expect(prompt).toContain('winget install --id GitHub.cli --exact');
+    expect(prompt).toContain('brew install gh');
+    expect(prompt).toContain('https://cli.github.com/');
+    expect(prompt).toContain('gh auth login --hostname github.com --web --git-protocol https');
+    expect(prompt).toContain('Never ask the user to paste credentials or device codes into chat');
+    expect(prompt).toContain('rather than claiming gh is missing or bypassing it');
+  }
   expect(opening).toContain('Never clone, download, or use the local filesystem');
   expect(opening).not.toContain('Selected project directory:');
   const followup = await prepareSkillFollowup('Continue', 'Continue', undefined, { sessionId: session.id }, true);
   expect(followup).toContain('GitHub-only CoS project');
   expect(followup).toContain('This project is on this repo: https://github.com/Owner/Repo');
+  expect(followup).toContain('--repo github.com/Owner/Repo');
+  expect(await prepareSkillFollowup('Continue', 'Continue', undefined, { sessionId: session.id })).toBe('Continue');
   expect(await fs.readdir(approved)).toEqual(before);
 });
 
