@@ -4106,5 +4106,17 @@
   "Allow AI to dispatch, retry and cancel GitHub Actions": "AI가 GitHub Actions를 실행, 재시도 및 취소하도록 허용",
   "Connecting a repository grants CoS access to all supported GitHub operations for that repository, including commits on cos/ branches, draft pull requests and workflow actions. GitHub account permissions and CoS Read-only mode still apply. Re-link an existing restricted or URL-only project here to enable native access.": "저장소를 연결하면 CoS는 해당 저장소에서 지원되는 모든 GitHub 작업에 액세스할 수 있습니다. 여기에는 cos/ 브랜치 커밋, 초안 풀 리퀘스트, 워크플로 작업이 포함됩니다. GitHub 계정 권한과 CoS 읽기 전용 모드는 계속 적용됩니다. 기존의 제한된 프로젝트 또는 URL만 연결된 프로젝트를 여기에서 다시 연결하면 네이티브 액세스가 활성화됩니다.",
   "Without a native account, you can still use the connected GitHub tool.": "네이티브 계정 없이도 연결된 GitHub 도구를 사용할 수 있습니다.",
-  "GitHub repositories": "GitHub 저장소"
+  "GitHub repositories": "GitHub 저장소",
+  "GitHub CLI is not installed.": "GitHub CLI가 설치되지 않았습니다.",
+  "GitHub CLI could not verify your account. Refresh or sign in again.": "GitHub CLI에서 계정을 확인하지 못했습니다. 새로 고치거나 다시 로그인하세요.",
+  "Sign out of GitHub CLI on this computer? Other apps using this login will also be affected.": "이 컴퓨터의 GitHub CLI에서 로그아웃할까요? 이 로그인을 사용하는 다른 앱에도 영향을 줍니다.",
+  "GitHub sign-in did not complete. Try again.": "GitHub 로그인이 완료되지 않았습니다. 다시 시도하세요.",
+  "GitHub repository identity changed. Refresh and select the repository again.": "GitHub 저장소 ID가 변경되었습니다. 새로 고치고 저장소를 다시 선택하세요.",
+  "GitHub account": "GitHub 계정",
+  "Switch account": "계정 전환",
+  "Load more": "더 보기",
+  "Enter the one-time code on GitHub to finish signing in.": "GitHub에 일회용 코드를 입력하여 로그인을 완료하세요.",
+  "Install GitHub CLI, then refresh. Restart CoS if it cannot find the installation.": "GitHub CLI를 설치한 후 새로 고치세요. 설치를 찾지 못하면 CoS를 다시 시작하세요.",
+  "GitHub CLI sign-in is required for new projects. ChatGPT's GitHub connector is connected separately.": "새 프로젝트에는 GitHub CLI 로그인이 필요합니다. ChatGPT의 GitHub 커넥터는 별도로 연결됩니다.",
+  "Switching accounts or disconnecting changes GitHub CLI for other apps on this computer.": "계정 전환 또는 연결 해제는 이 컴퓨터의 다른 앱에서 사용하는 GitHub CLI에도 영향을 줍니다."
 }
