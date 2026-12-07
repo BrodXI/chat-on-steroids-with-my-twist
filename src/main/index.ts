@@ -1,3 +1,4 @@
+import { githubCli } from './github-cli.js';
 import { appBrand, refreshNativeBrand } from './app-brand.js';
 import { closeRemoteSessions } from './remote/ssh.js';
 import { sendDesktopInput, stopInputStartup } from './session/start-input.js';
@@ -958,6 +959,7 @@ void app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  githubCli.cancelLogin();
   if (!ownsAppRuntime(hasSingleInstanceLock)) return;
   quitting = true;
   // From this point `will-quit` owns a bounded teardown. A Dock click/relaunch arriving while

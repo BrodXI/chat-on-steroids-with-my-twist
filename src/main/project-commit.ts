@@ -1,7 +1,7 @@
+import { ghExecutable } from './github-cli-executable.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, promises as fs, statSync } from 'node:fs';
-import os from 'node:os';
+import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { logInfo, logWarn } from './logger.js';
 import { decode, readProjectGitSnapshot, repositoryContext, runGit, withTemporaryIndex, type RepositoryContext, type GitRunOptions } from './project-git.js';
@@ -40,27 +40,6 @@ export function githubRepository(url: string): { owner: string; repo: string } |
 
 // ---------------------------------------------------------------- gh
 
-const executableName = process.platform === 'win32' ? 'gh.exe' : 'gh';
-
-/**
- * Where gh is. An app started from the Dock or the Start menu does not get the PATH a terminal
- * has, so the places gh's own installers use are searched too. Only absolute directories count
- * (on Windows a bare name would be looked up in the project folder first).
- */
-function ghExecutable(): string | null {
-  const home = os.homedir();
-  const separator = process.platform === 'win32' ? ';' : ':';
-  const listed = (process.env['PATH'] ?? process.env['Path'] ?? '').split(separator).map(entry => entry.trim().replace(/^"|"$/g, ''));
-  const usual = process.platform === 'win32'
-    ? [path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'GitHub CLI'), path.join(process.env['LOCALAPPDATA'] ?? path.join(home, 'AppData', 'Local'), 'Programs', 'GitHub CLI')]
-    : ['/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin', '/snap/bin', path.join(home, '.local', 'bin'), path.join(home, 'bin')];
-  for (const directory of [...listed, ...usual]) {
-    if (!directory || !path.isAbsolute(directory)) continue;
-    const candidate = path.join(directory, executableName);
-    try { if (statSync(candidate).isFile()) return candidate; } catch { /* Not here. */ }
-  }
-  return null;
-}
 
 const runGh: GhRunner = (args, cwd) => new Promise((resolve, reject) => {
   const executable = ghExecutable();

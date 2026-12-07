@@ -19,6 +19,8 @@ import { appearanceSchema } from './appearance-schema.js';
 import { mergeAppearance } from '../shared/appearance.js';
 import { prepareSessionPrompt, prepareSkillFollowup } from './session/prompt.js';
 import { importSkillFile, importSkillPackage, listManagedSkills, listSkills, managedSkillDirectory, removeSkill, setManagedSkillEnabled } from './skills.js';
+import { githubCli } from './github-cli.js';
+import { parseGitHubRepository } from './github-project.js';
 import { beginNativeGitHubSignIn, pollNativeGitHubSignIn, cancelNativeGitHubSignIn, connectNativeGitHubToken, disconnectNativeGitHub, nativeGitHubStatus, nativeGitHubRepositories, nativeGitHubBinding } from './github-native.js';
 import { checkGitHubSkillUpdates, importGitHubSkill, linkGitHubSkill, updateGitHubSkill } from './skill-github.js';
 import { SKILL_ID_PATTERN } from '../shared/skills.js';
@@ -1510,15 +1512,32 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('github:repositories', async () => nativeGitHubRepositories());
   handle('github:link-project', async payload => {
     const { url, accountId } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
+    // Legacy native connections may be re-linked; new projects require CLI login.
+    const canonical = parseGitHubRepository(url).url;
+    if (!(await listProjects()).some(row => row.githubOnly && row.github?.toLowerCase() === canonical.toLowerCase()))
+      throw new Error('Sign in with GitHub');
     const binding = await nativeGitHubBinding(url, accountId);
     const project = await addGitHubProject(url, binding);
     push('session:changed');
     return project;
   });
   // GitHub-only projects are catalog metadata. Never clone, pick a folder or approve roots.
+  handle('github-cli:status', async () => githubCli.status());
+  handle('github-cli:install-help', async () => shell.openExternal('https://cli.github.com/'));
+  handle('github-cli:login-start', async () => githubCli.startLogin());
+  handle('github-cli:login-poll', async payload => githubCli.pollLogin(z.object({ attemptId: z.string().uuid() }).strict().parse(payload).attemptId));
+  handle('github-cli:login-cancel', async payload => githubCli.cancelLogin(z.object({ attemptId: z.string().uuid() }).strict().parse(payload).attemptId));
+  handle('github-cli:login-browser', async () => shell.openExternal('https://github.com/login/device'));
+  handle('github-cli:switch', async payload => githubCli.switchAccount(z.object({ login: z.string().min(1).max(100) }).strict().parse(payload).login));
+  handle('github-cli:logout', async payload => githubCli.logout(z.object({ login: z.string().min(1).max(100) }).strict().parse(payload).login));
+  handle('github-cli:repositories', async payload => {
+    const { accountId, page } = z.object({ accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), page: z.number().int().min(1).max(100) }).strict().parse(payload);
+    return githubCli.repositories(accountId, page);
+  });
   handle('projects:github-add', async payload => {
-    const { url } = z.object({ url: z.string().min(1).max(300) }).strict().parse(payload);
-    const project = await addGitHubProject(url);
+    const { url, accountId } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
+    const { repository, binding } = await githubCli.verifyRepository(url, accountId);
+    const project = await addGitHubProject(repository.url, undefined, binding);
     push('session:changed');
     return project;
   });

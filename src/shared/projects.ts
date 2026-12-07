@@ -12,6 +12,8 @@ export interface LocalProject {
   githubOnly?: true;
   /** Explicit user-granted native account/repository permissions. Never holds a token. */
   githubNative?: import('./github-native.js').GitHubNativeBinding;
+  /** Verified GitHub CLI account/repository identity; never stores a credential. */
+  githubCli?: import('./github-cli.js').GitHubCliBinding;
   /** Imported from the ChatGPT sidebar; subsequent explicit syncs can update its display name. */
   syncedFromChatgpt?: true;
   /** A folder on a server (#1469); `path` is then its `host[:port]:/path` identity. */
