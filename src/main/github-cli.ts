@@ -34,14 +34,14 @@ const run: Runner = args => new Promise((resolve, reject) => {
   if (!executable) { reject(Object.assign(new Error('GitHub CLI is not installed.'), { code: 'ENOENT' })); return; }
   execFile(executable, args, { cwd: os.homedir(), env: githubCliEnvironment(), windowsHide: true,
     encoding: 'utf8', timeout: 25_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-    if (error && typeof error.code !== 'number') { reject(error); return; }
+    if (error && typeof error.code !== 'number') { reject(Object.assign(new Error('GitHub CLI request failed. Check your account and repository access, then refresh.'), { code: error.code })); return; }
     resolve({ code: error ? Number(error.code) : 0, stdout, stderr });
   });
 });
 const launch: Launcher = (onText, onExit) => {
   const executable = ghExecutable();
   if (!executable) throw new Error('GitHub CLI is not installed.');
-  const child = spawn(executable, ['auth', 'login', '--hostname', host, '--web', '--git-protocol', 'https', '--skip-ssh-key'],
+  const child = spawn(executable, ['auth', 'login', '--hostname', host, '--web', '--skip-ssh-key', '--clipboard=false'],
     { cwd: os.homedir(), env: githubCliEnvironment(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
   child.stdout.on('data', onText); child.stderr.on('data', onText);

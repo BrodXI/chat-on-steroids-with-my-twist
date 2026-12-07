@@ -19,7 +19,7 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
   let active = false, busy = false, linking = false, epoch = 0, attemptId: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let fixedUrl: string | undefined;
-  let loginPollErrors = 0, loginDeadline = 0;
+  let loginPollErrors = 0, loginDeadline = 0, openedDevice = false;
   const account = () => state?.state === 'ready' ? state.account : null;
   const showError = (message: string | null) => { error.hidden = !message; error.textContent = message ? t(message) : ''; };
   const paint = () => {
@@ -96,7 +96,7 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
   const clearLogin = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined; code.textContent = '';
-    attemptId = null;
+    attemptId = null; openedDevice = false;
   };
   const handleLogin = async (value: GitHubCliLogin, version: number) => {
     if (!valid(version)) {
@@ -106,6 +106,11 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
     if (value.state === 'pending') {
       if (!attemptId) { loginPollErrors = 0; loginDeadline = Date.now() + 15 * 60_000; }
       attemptId = value.attemptId; code.textContent = value.userCode ?? ''; paint();
+      if (value.userCode && !openedDevice) {
+        openedDevice = true;
+        // gh's non-interactive web flow prints the URL rather than opening it.
+        void api.githubCliLoginBrowser?.().then(reply => { if (valid(version) && !reply.ok) showError(reply.error); }).catch(() => undefined);
+      }
       timer = setTimeout(async () => {
         if (!valid(version) || !attemptId) return;
         try {
@@ -145,7 +150,7 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
     if (!reply.ok) throw new Error(reply.error);
     await handleLogin(reply.data, version);
   }));
-  browser.addEventListener('click', () => { if (attemptId) void api.githubCliLoginBrowser?.().catch(() => undefined); });
+  browser.addEventListener('click', () => { if (attemptId) void api.githubCliLoginBrowser?.().then(reply => { if (!reply.ok) showError(reply.error); }).catch(() => undefined); });
   cancel.addEventListener('click', () => {
     if (!attemptId) return;
     const id = attemptId; const version = ++epoch; clearLogin(); busy = true; paint();
