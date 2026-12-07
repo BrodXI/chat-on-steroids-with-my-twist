@@ -42,7 +42,7 @@ const projectSchema = z.object({
   relatedFolders: z.array(z.string().min(1).max(32768)).max(MAX_RELATED_FOLDERS).optional().catch(undefined)
 }).superRefine((row, context) => {
   if (!row.githubOnly) {
-    if (row.githubNative) context.addIssue({ code: 'custom', message: 'Native GitHub binding requires a GitHub-only project' });
+    if (row.githubNative || row.githubCli) context.addIssue({ code: 'custom', message: 'Native GitHub binding requires a GitHub-only project' });
     return;
   }
   try {

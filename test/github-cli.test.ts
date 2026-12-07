@@ -87,3 +87,22 @@ it('switches only a saved account and uses exact host and username for logout', 
   expect(await service.logout('owner')).toEqual({ state: 'signed-out', accounts: [] });
   expect(runner).toHaveBeenCalledWith(['auth', 'logout', '--hostname', 'github.com', '--user', 'owner']);
 });
+
+it('accepts enterprise-managed usernames and returns the same result on concurrent successful polls', async () => {
+  const runner = vi.fn(async (_args: string[]) => success(null));
+  let exit: (success: boolean) => void = () => undefined;
+  const service = new GitHubCliService(runner, (_output, finish) => { exit = finish; return { cancel: vi.fn() }; });
+  const start = await service.startLogin();
+  if (start.state !== 'pending') throw new Error('expected pending');
+  exit(true);
+  const managed = { id: 7, login: 'owner_company' };
+  runner.mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success([{ login: managed.login, active: true, state: 'success' }])).mockResolvedValueOnce(success(managed));
+  const [first, second] = await Promise.all([service.pollLogin(start.attemptId), service.pollLogin(start.attemptId)]);
+  expect(first).toMatchObject({ state: 'finished', status: { state: 'ready', account: { login: managed.login } } });
+  expect(second).toEqual(first);
+  expect(runner).toHaveBeenCalledTimes(3);
+});
+it('reports a missing login executable immediately without exposing the process error', async () => {
+  const service = new GitHubCliService(undefined, () => { throw new Error('private error output'); });
+  expect(await service.startLogin()).toEqual({ state: 'failed' });
+});

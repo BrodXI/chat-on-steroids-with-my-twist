@@ -1514,7 +1514,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { url, accountId } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
     // Legacy native connections may be re-linked; new projects require CLI login.
     const canonical = parseGitHubRepository(url).url;
-    if (!(await listProjects()).some(row => row.githubOnly && row.github?.toLowerCase() === canonical.toLowerCase()))
+    if (!(await listProjects()).some(row => row.githubOnly && row.githubNative && row.github?.toLowerCase() === canonical.toLowerCase()))
       throw new Error('Sign in with GitHub');
     const binding = await nativeGitHubBinding(url, accountId);
     const project = await addGitHubProject(url, binding);
@@ -1522,19 +1522,27 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return project;
   });
   // GitHub-only projects are catalog metadata. Never clone, pick a folder or approve roots.
-  handle('github-cli:status', async () => githubCli.status());
-  handle('github-cli:install-help', async () => shell.openExternal('https://cli.github.com/'));
-  handle('github-cli:login-start', async () => githubCli.startLogin());
-  handle('github-cli:login-poll', async payload => githubCli.pollLogin(z.object({ attemptId: z.string().uuid() }).strict().parse(payload).attemptId));
-  handle('github-cli:login-cancel', async payload => githubCli.cancelLogin(z.object({ attemptId: z.string().uuid() }).strict().parse(payload).attemptId));
-  handle('github-cli:login-browser', async () => shell.openExternal('https://github.com/login/device'));
-  handle('github-cli:switch', async payload => githubCli.switchAccount(z.object({ login: z.string().min(1).max(100) }).strict().parse(payload).login));
-  handle('github-cli:logout', async payload => githubCli.logout(z.object({ login: z.string().min(1).max(100) }).strict().parse(payload).login));
-  handle('github-cli:repositories', async payload => {
+  // CLI login and account changes affect the user's shared CLI configuration.
+  // Only the trusted main application renderer may use these endpoints.
+  const githubUi = <T>(channel: string, action: (payload: unknown) => Promise<T>) => handle(channel, async (payload, event) => {
+    const window = getWindow();
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
+      throw new Error('GitHub account management requires the main CoS window.');
+    return action(payload);
+  });
+  githubUi('github-cli:status', async () => githubCli.status());
+  githubUi('github-cli:install-help', async () => shell.openExternal('https://cli.github.com/'));
+  githubUi('github-cli:login-start', async () => githubCli.startLogin());
+  githubUi('github-cli:login-poll', async payload => githubCli.pollLogin(z.object({ attemptId: z.string().uuid() }).strict().parse(payload).attemptId));
+  githubUi('github-cli:login-cancel', async payload => githubCli.cancelLogin(z.object({ attemptId: z.string().uuid() }).strict().parse(payload).attemptId));
+  githubUi('github-cli:login-browser', async () => shell.openExternal('https://github.com/login/device'));
+  githubUi('github-cli:switch', async payload => githubCli.switchAccount(z.object({ login: z.string().min(1).max(100) }).strict().parse(payload).login));
+  githubUi('github-cli:logout', async payload => githubCli.logout(z.object({ login: z.string().min(1).max(100) }).strict().parse(payload).login));
+  githubUi('github-cli:repositories', async payload => {
     const { accountId, page } = z.object({ accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), page: z.number().int().min(1).max(100) }).strict().parse(payload);
     return githubCli.repositories(accountId, page);
   });
-  handle('projects:github-add', async payload => {
+  githubUi('projects:github-add', async payload => {
     const { url, accountId } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
     const { repository, binding } = await githubCli.verifyRepository(url, accountId);
     const project = await addGitHubProject(repository.url, undefined, binding);

@@ -19,31 +19,35 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
   let active = false, busy = false, linking = false, epoch = 0, attemptId: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let fixedUrl: string | undefined;
+  let loginPollErrors = 0, loginDeadline = 0;
   const account = () => state?.state === 'ready' ? state.account : null;
   const showError = (message: string | null) => { error.hidden = !message; error.textContent = message ? t(message) : ''; };
   const paint = () => {
     const current = account();
     status.textContent = busy && !attemptId ? t('Loading…') : current ? t('Connected') + ' · @' + current.login :
       state?.state === 'missing' ? t('GitHub CLI is not installed.') : state?.state === 'unavailable' ? t('GitHub CLI could not verify your account. Refresh or sign in again.') : t('Sign in needed');
-    connected.hidden = !current;
+    connected.hidden = !current || !!fixedUrl;
     get('githubCliInstallGuide').hidden = state?.state !== 'missing';
-    signIn.hidden = !state || state.state === 'missing' || !!attemptId;
+    signIn.hidden = !state || state.state === 'missing' || !!attemptId || !api.githubCliLoginStart || !api.githubCliLoginPoll;
     login.hidden = !attemptId;
     refresh.disabled = busy || linking || !!attemptId;
     signIn.disabled = busy || linking;
     install.disabled = busy || linking;
-    disconnect.hidden = !current;
+    disconnect.hidden = !current || !api.githubCliLogout;
     disconnect.disabled = busy || linking || !!attemptId;
+    const priorSelection = accounts.value;
     accounts.replaceChildren();
     for (const row of state?.accounts ?? []) {
       const option = document.createElement('option');
       option.value = row.login; option.textContent = '@' + row.login; option.selected = row.active; accounts.append(option);
     }
-    accounts.hidden = (state?.accounts.length ?? 0) < 2;
+    if (priorSelection && [...accounts.options].some(option => option.value === priorSelection) && !busy) accounts.value = priorSelection;
+    accounts.hidden = (state?.accounts.length ?? 0) < 2 || !api.githubCliSwitch;
     switchButton.hidden = accounts.hidden;
     accounts.disabled = busy || linking || !!attemptId;
     switchButton.disabled = accounts.disabled;
     search.disabled = busy || linking || !!attemptId;
+    const scrollTop = list.scrollTop;
     list.replaceChildren();
     const needle = search.value.trim().toLowerCase();
     for (const repo of repos.filter(row => row.name.toLowerCase().includes(needle))) {
@@ -54,6 +58,7 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
       button.addEventListener('click', () => { if (!button.disabled) { url.value = repo.url; url.focus(); } });
       list.append(button);
     }
+    list.scrollTop = scrollTop;
     more.hidden = !hasMore || !current || !!fixedUrl;
     more.disabled = busy || linking || !!attemptId;
     changed();
@@ -71,7 +76,7 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
   const accept = async (value: GitHubCliStatus, version: number) => {
     if (!valid(version)) return;
     if (account()?.accountId !== (value.state === 'ready' ? value.account.accountId : undefined) && !fixedUrl) url.value = '';
-    state = value; repos = []; page = 0; hasMore = false;
+    state = value; repos = []; page = 0; hasMore = value.state === 'ready' && !fixedUrl;
     await load(version, 1);
   };
   const perform = async (operation: (version: number) => Promise<void>) => {
@@ -82,7 +87,7 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
     finally { if (valid(version)) { busy = false; paint(); } }
   };
   const check = () => void perform(async version => {
-    if (!api.githubCliStatus) throw new Error('GitHub CLI could not verify your account. Refresh or sign in again.');
+    if (!api.githubCliStatus) { state = { state: 'unavailable', accounts: [] }; throw new Error('GitHub CLI could not verify your account. Refresh or sign in again.'); }
     const reply = await api.githubCliStatus();
     if (!valid(version)) return;
     if (!reply.ok) throw new Error(reply.error);
@@ -99,16 +104,27 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
       return;
     }
     if (value.state === 'pending') {
+      if (!attemptId) { loginPollErrors = 0; loginDeadline = Date.now() + 15 * 60_000; }
       attemptId = value.attemptId; code.textContent = value.userCode ?? ''; paint();
       timer = setTimeout(async () => {
         if (!valid(version) || !attemptId) return;
         try {
+          if (Date.now() >= loginDeadline) throw new Error('GitHub sign-in did not complete. Try again.');
           const reply = await api.githubCliLoginPoll!(attemptId);
           if (!valid(version)) return;
           if (!reply.ok) throw new Error(reply.error);
+          loginPollErrors = 0;
           await handleLogin(reply.data, version);
         } catch (err) {
-          if (valid(version)) { const id = attemptId; clearLogin(); if (id) void api.githubCliLoginCancel?.(id).catch(() => undefined); showError(err instanceof Error ? err.message : String(err)); paint(); }
+          if (valid(version)) {
+            if (attemptId && ++loginPollErrors < 3 && Date.now() < loginDeadline) {
+              await handleLogin({ state: 'pending', attemptId, userCode: code.textContent || null }, version);
+              return;
+            }
+            const id = attemptId; clearLogin();
+            if (id) void api.githubCliLoginCancel?.(id).catch(() => undefined);
+            showError(err instanceof Error ? err.message : String(err)); paint();
+          }
         }
       }, 1000);
       return;
@@ -132,9 +148,10 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
   browser.addEventListener('click', () => { if (attemptId) void api.githubCliLoginBrowser?.().catch(() => undefined); });
   cancel.addEventListener('click', () => {
     if (!attemptId) return;
-    const id = attemptId; ++epoch; clearLogin(); busy = false;
-    void api.githubCliLoginCancel?.(id).catch(() => undefined);
-    paint(); check();
+    const id = attemptId; const version = ++epoch; clearLogin(); busy = true; paint();
+    void Promise.resolve(api.githubCliLoginCancel?.(id)).catch(() => undefined).finally(() => {
+      if (valid(version)) { busy = false; paint(); check(); }
+    });
   });
   switchButton.addEventListener('click', () => {
     const selected = accounts.value;

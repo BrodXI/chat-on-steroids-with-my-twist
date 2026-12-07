@@ -14,7 +14,7 @@ import type { GitHubRepoChoice } from '../shared/github-native.js';
 
 const host = 'github.com';
 const positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const loginName = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?$/);
+const loginName = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,98}[A-Za-z0-9])?$/);
 const userSchema = z.object({ id: positive, login: loginName });
 const repoSchema = z.object({ id: positive, full_name: z.string().max(140), private: z.boolean(), default_branch: z.string().max(300), html_url: z.string().max(300) });
 const accountsSchema = z.array(z.object({ login: loginName, active: z.boolean(), state: z.string().optional() })).max(100);
@@ -61,7 +61,7 @@ function json<T extends z.ZodType>(result: Result, schema: T): z.output<T> {
   catch { throw new Error('GitHub CLI returned an unexpected response. Update GitHub CLI and refresh.'); }
 }
 const repoFields = '{id,full_name,private,default_branch,html_url}';
-type Attempt = { id: string; code: string | null; state: 'pending' | 'success' | 'failed'; tail: string; process?: LoginProcess; timeout?: ReturnType<typeof setTimeout> };
+type Attempt = { id: string; code: string | null; state: 'pending' | 'success' | 'failed'; tail: string; process?: LoginProcess; timeout?: ReturnType<typeof setTimeout>; result?: GitHubCliStatus };
 
 export class GitHubCliService {
   private attempt: Attempt | null = null;
@@ -97,6 +97,13 @@ export class GitHubCliService {
       if (!accounts.some(row => row.login.toLowerCase() === account.login.toLowerCase())) accounts.push({ login: account.login, active: true });
       return { state: 'ready', account, accounts: accounts.map(row => ({ ...row, active: row.login.toLowerCase() === account.login.toLowerCase() })) };
     } catch {
+      if (!knownAccounts) {
+        try {
+          const plain = await this.runner(['auth', 'status', '--hostname', host]);
+          if (plain.code !== 0 && /not logged (?:in|into)|no accounts|not authenticated/i.test(plain.stderr + plain.stdout))
+            return { state: 'signed-out', accounts };
+        } catch { /* Do not infer signed-out from a network or executable failure. */ }
+      }
       return { state: knownAccounts && accounts.length === 0 ? 'signed-out' : 'unavailable', accounts };
     }
   }
@@ -112,7 +119,9 @@ export class GitHubCliService {
       const rows = json(await this.request('user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page=' + page,
         'map(' + repoFields + ')'), z.array(repoSchema).max(100));
       await this.assertAccount(accountId);
-      return { repositories: rows.map(choice), hasMore: rows.length === 100 && page < 100 };
+      // One malformed or renamed row should not hide every otherwise accessible repo.
+      const repositories = rows.flatMap(row => { try { return [choice(row)]; } catch { return []; } });
+      return { repositories, hasMore: rows.length === 100 && page < 100 };
     });
   }
   verifyRepository(input: string, accountId: number): Promise<{ repository: GitHubRepoChoice; binding: GitHubCliBinding }> {
@@ -185,16 +194,19 @@ export class GitHubCliService {
         attempt.timeout.unref();
       }
     } catch { finish(false); }
+    if (attempt.state === 'failed') return { state: 'failed' };
     return { state: 'pending', attemptId: attempt.id, userCode: attempt.code };
   }
-  async pollLogin(id: string): Promise<GitHubCliLogin> {
-    const attempt = this.attempt;
-    if (!attempt || attempt.id !== id || attempt.state === 'failed') return { state: 'failed' };
-    if (attempt.state === 'pending') return { state: 'pending', attemptId: id, userCode: attempt.code };
-    const status = await this.status();
-    if (this.attempt !== attempt) return { state: 'failed' };
-    this.attempt = null;
-    return { state: 'finished', status };
+  pollLogin(id: string): Promise<GitHubCliLogin> {
+    return this.serial(async () => {
+      const attempt = this.attempt;
+      if (!attempt || attempt.id !== id || attempt.state === 'failed') return { state: 'failed' };
+      if (attempt.state === 'pending') return { state: 'pending', attemptId: id, userCode: attempt.code };
+      const status = attempt.result ?? await this.status();
+      if (this.attempt !== attempt) return { state: 'failed' };
+      attempt.result = status;
+      return { state: 'finished', status };
+    });
   }
   cancelLogin(id?: string): void {
     const attempt = this.attempt;

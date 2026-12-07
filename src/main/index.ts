@@ -959,9 +959,9 @@ void app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
-  githubCli.cancelLogin();
   if (!ownsAppRuntime(hasSingleInstanceLock)) return;
   quitting = true;
+  githubCli.cancelLogin();
   // From this point `will-quit` owns a bounded teardown. A Dock click/relaunch arriving while
   // that sequence drains must not recreate or reveal a window after the tray has disappeared.
   windowActivation.disable();

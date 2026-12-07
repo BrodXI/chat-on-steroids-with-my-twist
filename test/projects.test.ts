@@ -850,3 +850,20 @@ it('persists CLI account and repository IDs without dropping existing chats or n
   expect(await getProject(original.id)).toEqual(updated);
   expect((await getSession(chat.id))?.projectId).toBe(original.id);
 });
+
+it('pins new completion watches to CLI identity and preserves older native watches', async () => {
+  const url = 'https://github.com/example/repository';
+  const native = { accountId: 7, repositoryId: 42, write: true, actions: true };
+  const cli = { accountId: 8, repositoryId: 42 };
+  const project = await addGitHubProject(url, native, cli);
+  const chat = await createSession({ title: 'Watch' });
+  await assignSessionProject(chat.id, project.id);
+  const { nativeGitHubWatchScope, createPromptWatch, listPromptWatches } = await import('../src/main/prompt-watches.js');
+  const runUrl = url + '/actions/runs/1234';
+  const scope = await nativeGitHubWatchScope(chat.id, runUrl);
+  expect(scope).toEqual({ projectId: project.id, ...cli, provider: 'cli' });
+  expect(await nativeGitHubWatchScope(chat.id, runUrl, true)).toEqual({ projectId: project.id, accountId: 7, repositoryId: 42 });
+  await expect(nativeGitHubWatchScope(chat.id, 'https://github.com/other/repo/actions/runs/1234')).rejects.toThrow(/connected repository/);
+  const saved = await createPromptWatch(chat.id, { kind: 'github_run', url: runUrl, prompt: 'Continue', pollMinutes: 1, native: scope });
+  expect((await listPromptWatches(chat.id)).find(row => row.id === saved.id)).toMatchObject({ native: scope });
+});

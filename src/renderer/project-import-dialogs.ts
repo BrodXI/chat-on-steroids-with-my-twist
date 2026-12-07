@@ -48,7 +48,7 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     githubBusy = busy;
     native.setLinking(busy);
     cli.setLinking(busy);
-    githubSubmit.textContent = busy ? t('Creating project…') : t('Create cloud project');
+    githubSubmit.textContent = busy ? t('Creating project…') : existingGithub ? t('Connect') : t('Create cloud project');
     for (const button of githubCancel) button.disabled = busy;
     githubUrl.disabled = busy || !cli.account || cli.busy;
   };
