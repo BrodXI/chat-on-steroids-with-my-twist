@@ -4288,5 +4288,15 @@
   "Enter the one-time code on GitHub to finish signing in.": "Insira o código de uso único no GitHub para concluir o login.",
   "Install GitHub CLI, then refresh. Restart CoS if it cannot find the installation.": "Instale o GitHub CLI e atualize. Reinicie o CoS se ele não encontrar a instalação.",
   "GitHub CLI sign-in is required for new projects. ChatGPT's GitHub connector is connected separately.": "Novos projetos exigem login no GitHub CLI. O conector do GitHub do ChatGPT é conectado separadamente.",
-  "Switching accounts or disconnecting changes GitHub CLI for other apps on this computer.": "Trocar de conta ou desconectar afeta o GitHub CLI em outros aplicativos deste computador."
+  "Switching accounts or disconnecting changes GitHub CLI for other apps on this computer.": "Trocar de conta ou desconectar afeta o GitHub CLI em outros aplicativos deste computador.",
+  "GitHub account management requires the main CoS window.": "O gerenciamento da conta do GitHub exige a janela principal do CoS.",
+  "Sign out of GitHub CLI": "Sair do GitHub CLI",
+  "GitHub dashboard": "Painel do GitHub",
+  "Branches": "Branches",
+  "Commits": "Commits",
+  "Pull requests": "Pull requests",
+  "Issues": "Issues",
+  "Workflows": "Fluxos de trabalho",
+  "Workflow runs": "Execuções de fluxos de trabalho",
+  "Releases": "Lançamentos"
 }
