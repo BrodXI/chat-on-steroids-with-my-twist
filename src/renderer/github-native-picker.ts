@@ -1,6 +1,5 @@
 import type { AppApi } from '../preload/index.js';
 import type { GitHubAccountView, GitHubRepoChoice } from '../shared/github-native.js';
-import type { LocalProject } from '../shared/projects.js';
 import { t } from './i18n.js';
 
 type NativeApi = Pick<AppApi, 'githubStatus' | 'githubDeviceStart' | 'githubDevicePoll' | 'githubDeviceCancel' |
@@ -17,14 +16,11 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
   const code = get<HTMLElement>('githubNativeCode');
   const search = get<HTMLInputElement>('githubNativeSearch');
   const list = get<HTMLElement>('githubNativeRepos');
-  const write = get<HTMLInputElement>('githubNativeWrite');
-  const actions = get<HTMLInputElement>('githubNativeActions');
   const error = get<HTMLElement>('githubNativeError');
   let account: GitHubAccountView | null = null;
   let repos: GitHubRepoChoice[] = [];
   let epoch = 0, timer: ReturnType<typeof setTimeout> | undefined;
   let busy = false, active = false, linking = false;
-  let selected: LocalProject | undefined;
   const supported = Boolean(panel && api.githubStatus && api.githubLinkProject);
   const showError = (message: string | null) => {
     error.hidden = !message;
@@ -50,9 +46,6 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
       button.disabled = busy || linking;
       button.addEventListener('click', () => {
         if (busy || linking) return;
-        if (url.value.toLowerCase() !== repo.url.toLowerCase()) {
-          write.checked = false; actions.checked = false;
-        }
         url.value = repo.url;
         url.focus();
       });
@@ -69,8 +62,6 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
   };
   const setAccount = (value: GitHubAccountView | null) => {
     account = value; repos = [];
-    write.checked = !!(value && selected?.githubNative?.accountId === value.accountId && selected.githubNative.write);
-    actions.checked = !!(value && selected?.githubNative?.accountId === value.accountId && selected.githubNative.actions);
     paint();
   };
   const stop = () => {
@@ -111,7 +102,6 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
   if (supported) {
     panel.hidden = false;
     search.addEventListener('input', paint);
-    url.addEventListener('input', () => { write.checked = false; actions.checked = false; });
     get<HTMLButtonElement>('githubNativeSignIn').addEventListener('click', () => {
       void perform(async version => {
         const result = await api.githubDeviceStart!(client.value.trim());
@@ -144,9 +134,9 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
   return {
     get busy() { return busy; },
     get account() { return account; },
-    open(project?: LocalProject) {
+    open() {
       if (!supported) return;
-      stop(); active = true; selected = project; linking = false;
+      stop(); active = true; linking = false;
       code.hidden = true; code.textContent = ''; token.value = ''; search.value = '';
       setAccount(null); setBusy(false);
       void perform(async version => {
@@ -165,7 +155,7 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
     },
     setLinking(value: boolean) { if (supported) { linking = value; setBusy(busy); } },
     link(value: string) {
-      return account && api.githubLinkProject ? api.githubLinkProject(value, account.accountId, write.checked, actions.checked) : null;
+      return account && api.githubLinkProject ? api.githubLinkProject(value, account.accountId) : null;
     }
   };
 }

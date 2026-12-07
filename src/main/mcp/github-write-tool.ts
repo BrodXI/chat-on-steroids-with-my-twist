@@ -18,7 +18,7 @@ const schema = z.discriminatedUnion('action', [
 
 export function registerNativeGitHubWrite(reg: SurfaceRegistrar): void {
   reg.register('github_write', toolDeclaration('github_write', () => ({
-    description: 'Native GitHub mutations for the current verified CoS repository, only with explicitly granted local repository permissions and user task authorization. branch creates an isolated cos/ branch; commit atomically adds/edits up to 20 UTF-8 files with expectedHead (never force); pull creates a draft PR to default branch; dispatch, retry_failed and cancel_run require separate workflow permission. No merges, deletion, workflow edits, or release publication. Never blindly retry ambiguous writes.',
+    description: 'Native GitHub mutations for the current verified, explicitly connected CoS repository, with user task authorization. branch creates an isolated cos/ branch; commit atomically adds/edits up to 20 UTF-8 files with expectedHead (never force); pull creates a draft PR to default branch; dispatch, retry_failed and cancel_run manage workflows. Re-link legacy restricted projects if required. No merges, deletion, workflow edits, or release publication. Never blindly retry ambiguous writes.',
     inputSchema: schema, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   })), input => guard('github_write', async () => {
     const permission = input.action === 'dispatch' || input.action === 'retry_failed' || input.action === 'cancel_run' ? 'actions' : 'write';

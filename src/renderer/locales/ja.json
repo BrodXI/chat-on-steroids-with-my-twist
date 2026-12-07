@@ -4104,7 +4104,7 @@
   "Search repositories": "リポジトリを検索",
   "Allow AI to commit on cos/ branches and open draft pull requests": "AI に cos/ ブランチへのコミットとドラフトプルリクエストの作成を許可",
   "Allow AI to dispatch, retry and cancel GitHub Actions": "AI に GitHub Actions の開始、再試行、キャンセルを許可",
-  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "未選択の権限は読み取り専用です。既存のリポジトリをここで再接続して権限を変更できます。",
+  "Connecting a repository grants CoS access to all supported GitHub operations for that repository, including commits on cos/ branches, draft pull requests and workflow actions. GitHub account permissions and CoS Read-only mode still apply. Re-link an existing restricted or URL-only project here to enable native access.": "リポジトリを接続すると、CoS はそのリポジトリでサポートされるすべての GitHub 操作（cos/ ブランチへのコミット、ドラフトプルリクエスト、ワークフロー操作など）にアクセスできます。GitHub アカウントの権限と CoS の読み取り専用モードは引き続き適用されます。既存の制限付きプロジェクトや URL のみのプロジェクトをここで再リンクすると、ネイティブアクセスが有効になります。",
   "Without a native account, you can still use the connected GitHub tool.": "ネイティブアカウントがなくても接続済みの GitHub ツールを使用できます。",
   "GitHub repositories": "GitHub リポジトリ"
 }

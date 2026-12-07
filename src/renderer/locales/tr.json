@@ -4189,7 +4189,7 @@
   "Search repositories": "Depolarda ara",
   "Allow AI to commit on cos/ branches and open draft pull requests": "Yapay zekânın cos/ dallarına commit yapmasına ve taslak pull request açmasına izin ver",
   "Allow AI to dispatch, retry and cancel GitHub Actions": "Yapay zekânın GitHub Actions başlatmasına, yeniden denemesine ve iptal etmesine izin ver",
-  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "İşaretlenmemiş izinler salt okunurdur. İzinleri değiştirmek için mevcut depoları burada yeniden bağlayabilirsiniz.",
+  "Connecting a repository grants CoS access to all supported GitHub operations for that repository, including commits on cos/ branches, draft pull requests and workflow actions. GitHub account permissions and CoS Read-only mode still apply. Re-link an existing restricted or URL-only project here to enable native access.": "Bir depo bağlandığında CoS, cos/ dallarına commit gönderme, taslak pull request oluşturma ve iş akışı eylemleri dahil olmak üzere o depo için desteklenen tüm GitHub işlemlerine erişir. GitHub hesap izinleri ve CoS salt okunur modu geçerliliğini korur. Yerel GitHub erişimini etkinleştirmek için mevcut kısıtlı veya yalnızca URL ile bağlı projeyi burada yeniden bağla.",
   "Without a native account, you can still use the connected GitHub tool.": "Yerleşik bir hesap olmadan da bağlı GitHub aracını kullanabilirsiniz.",
   "GitHub repositories": "GitHub depoları"
 }

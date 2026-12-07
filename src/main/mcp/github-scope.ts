@@ -27,13 +27,15 @@ export async function githubScope(sessionToolsLive: boolean, readOnly: boolean, 
       await conversationAttachment(caller.conversationId, caller.sessionId) !== 'current') return null;
   const session = await getSession(caller.sessionId);
   const project = session?.projectId ? await getProject(session.projectId) : null;
-  if (!project?.githubOnly || !project.github || !project.githubNative || project.ungrouped)
-    throw new Error('Open a chat in a GitHub repository explicitly connected in the CoS repository picker.');
+  if (!project?.githubOnly || !project.github || project.ungrouped)
+    throw new Error('Open a chat in a GitHub-only CoS project.');
+  if (!project.githubNative)
+    throw new Error('This project has a repository URL but no native GitHub connection. Connect the same repository in the CoS repository picker to keep the existing project and chats.');
   if (permission !== 'read' && (readOnly || getConfig().readOnly))
     throw new Error('CoS Read-only mode blocks GitHub mutations.');
+  // Preserve restricted grants from older installations until the user explicitly re-links.
   if (permission !== 'read' && !project.githubNative[permission])
-    throw new Error(permission === 'write' ? 'Enable branch writes for this repository in the CoS repository picker.'
-      : 'Enable workflow actions for this repository in the CoS repository picker.');
+    throw new Error('This repository has a legacy restricted grant. Re-link it in the CoS repository picker to enable all supported GitHub operations.');
   return { projectId: project.id, url: project.github, binding: project.githubNative };
 }
 

@@ -4104,7 +4104,7 @@
   "Search repositories": "搜索仓库",
   "Allow AI to commit on cos/ branches and open draft pull requests": "允许 AI 在 cos/ 分支提交更改并创建草稿拉取请求",
   "Allow AI to dispatch, retry and cancel GitHub Actions": "允许 AI 启动、重试和取消 GitHub Actions",
-  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "未勾选的权限为只读。可在此重新关联现有仓库以更改权限。",
+  "Connecting a repository grants CoS access to all supported GitHub operations for that repository, including commits on cos/ branches, draft pull requests and workflow actions. GitHub account permissions and CoS Read-only mode still apply. Re-link an existing restricted or URL-only project here to enable native access.": "连接仓库后，CoS 可使用该仓库支持的所有 GitHub 操作，包括向 cos/ 分支提交、创建拉取请求草稿和操作工作流。GitHub 账户权限和 CoS 只读模式仍然有效。在此重新关联现有受限项目或仅关联 URL 的项目，即可启用原生访问。",
   "Without a native account, you can still use the connected GitHub tool.": "即使没有原生账户，仍可使用已连接的 GitHub 工具。",
   "GitHub repositories": "GitHub 仓库"
 }

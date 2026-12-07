@@ -136,7 +136,7 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     openGithub(project?: LocalProject) {
       githubForm.reset();
       githubUrl.value = project?.github ?? '';
-      native.open(project);
+      native.open();
       errorText('githubProjectError', null);
       githubSetBusy(false);
       showModal(github);
