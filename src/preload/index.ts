@@ -355,7 +355,7 @@ const api = {
   addProject: (options?: { chatgpt?: 'later' }) => call<LocalProject | null>('projects:add', options ?? {}),
   addGitHubProject: (url: string) => call<LocalProject>('projects:github-add', { url }),
   githubStatus: () => call<GitHubAccountView | null>('github:status'),
-  githubDeviceStart: (clientId: string) => call<{ userCode: string; expiresAt: number; pollAfterMs: number }>('github:device-start', { clientId }),
+  githubDeviceStart: (clientId = '') => call<{ userCode: string; expiresAt: number; pollAfterMs: number }>('github:device-start', { clientId }),
   githubDevicePoll: () => call<{ state: 'pending'; pollAfterMs: number } | { state: 'connected'; account: GitHubAccountView }>('github:device-poll'),
   githubDeviceCancel: () => call<void>('github:device-cancel'),
   githubConnectToken: (token: string) => call<GitHubAccountView>('github:connect-token', { token }),

@@ -31,6 +31,8 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
   const githubCancel = [element<HTMLButtonElement>('githubProjectCancel'), element<HTMLButtonElement>('githubProjectClose')];
   let githubBusy = false;
   const native = initNativeGitHubPicker(api, githubUrl);
+  const nativeLinkSubmit = element<HTMLButtonElement>('githubNativeLinkSubmit');
+  const nativePanel = element<HTMLDetailsElement>('githubNativePanel');
 
   const githubSetBusy = (busy: boolean) => {
     githubBusy = busy;
@@ -43,19 +45,32 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
   github.addEventListener('cancel', event => { if (githubBusy) event.preventDefault(); else native.close(); });
   github.addEventListener('close', () => native.close());
   for (const button of githubCancel) button.addEventListener('click', () => { if (!githubBusy) { native.close(); closeModal(github); } });
-  githubForm.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (githubBusy || native.busy) return;
+  // A cloud project is usable through ChatGPT even if native account discovery fails.
+  // Only the explicit native Connect button may create or upgrade a native binding.
+  const saveGithub = async (withNative: boolean) => {
+    if (githubBusy || (withNative && native.busy) || !githubForm.reportValidity()) return;
     errorText('githubProjectError', null);
     githubSetBusy(true);
     try {
       const value = githubUrl.value.trim();
-      const reply = await (native.link(value) ?? api.addGitHubProject(value));
+      const pending = withNative ? native.link(value) : api.addGitHubProject(value);
+      if (!pending) { errorText('githubProjectError', t('Sign in needed')); return; }
+      const reply = await pending;
       if (!reply.ok) { errorText('githubProjectError', reply.error); return; }
       if (reply.data) { native.close(); closeModal(github); callbacks.githubAdded(reply.data); }
     } catch (error) {
       errorText('githubProjectError', error instanceof Error ? error.message : String(error));
     } finally { githubSetBusy(false); }
+  };
+  githubForm.addEventListener('submit', event => {
+    event.preventDefault();
+    void saveGithub(false);
+  });
+  nativeLinkSubmit.addEventListener('click', () => void saveGithub(true));
+  // Account controls live inside the project form. Enter in an account input
+  // must not implicitly submit the URL-only project.
+  nativePanel.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.target as HTMLElement | null)?.tagName === 'INPUT') event.preventDefault();
   });
 
   const sync = element<HTMLDialogElement>('chatgptSyncDialog');
@@ -136,6 +151,7 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     openGithub(project?: LocalProject) {
       githubForm.reset();
       githubUrl.value = project?.github ?? '';
+      nativePanel.open = Boolean(project);
       native.open();
       errorText('githubProjectError', null);
       githubSetBusy(false);

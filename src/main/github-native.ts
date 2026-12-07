@@ -6,10 +6,18 @@ import { z } from 'zod';
 import { getSecret, setSecret } from './secrets.js';
 import { parseGitHubRepository } from './github-project.js';
 import type { GitHubAccountView, GitHubRepoChoice, GitHubNativeBinding } from '../shared/github-native.js';
+import { REGISTERED_GITHUB_APP_CLIENT_ID } from './github-app-registration.js';
 
 const SLOT = 'githubNativeCredential' as const;
 const token = z.string().min(20).max(512).regex(/^(?:ghu_|github_pat_)[A-Za-z0-9_]+$/);
 const client = z.string().trim().min(10).max(100).regex(/^[A-Za-z0-9.]+$/);
+// Public identifier only. Never embed a GitHub App client secret or private key.
+declare const __COS_GITHUB_APP_CLIENT_ID__: string;
+export function resolveNativeGitHubClientId(override = '', configured = (typeof __COS_GITHUB_APP_CLIENT_ID__ === 'string' ? __COS_GITHUB_APP_CLIENT_ID__ : '') || REGISTERED_GITHUB_APP_CLIENT_ID): string {
+  const value = override.trim() || configured.trim();
+  if (!value) throw new Error('This build has no registered GitHub App client ID. Configure the public app ID under Advanced, or use the connected ChatGPT GitHub tool.');
+  return client.parse(value);
+}
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const userSchema = z.object({ id, login: z.string().min(1).max(100) });
 const credentialSchema = z.object({ token, account: userSchema, kind: z.enum(['app', 'pat']),
@@ -31,10 +39,20 @@ function serial<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function jsonResponse(response: Response): Promise<unknown> {
+async function jsonResponse(response: Response, purpose: 'api' | 'oauth'): Promise<unknown> {
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw new Error('GitHub request failed (HTTP ' + response.status + '). Check account access, permissions and rate limits.');
+    const prefix = 'GitHub request failed (HTTP ' + response.status + '). ';
+    if (response.status === 429 || (response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))))
+      throw new Error(prefix + 'GitHub is rate limiting requests. Retry after the limit resets.');
+    if (purpose === 'oauth') throw new Error(prefix + 'GitHub device authorization failed. Verify the GitHub App client ID and that device flow is enabled, then sign in again.');
+    if (response.status === 401) throw new Error(prefix + 'The saved GitHub credential is invalid or expired. Sign in again.');
+    if (response.status === 403 || response.status === 404) {
+      const accepted = response.headers.get('x-accepted-github-permissions') ?? '';
+      const required = /^[a-zA-Z0-9_=:;, ]{1,200}$/.test(accepted) ? ' GitHub reports accepted permissions: ' + accepted + '.' : '';
+      throw new Error(prefix + 'Verify the GitHub App installation or fine-grained token includes this repository and the permissions required by this operation.' + required + ' For source work, the connected ChatGPT GitHub tool is independent.');
+    }
+    throw new Error(prefix + 'Check account access, permissions and rate limits.');
   }
   if (!response.body) return null;
   const reader = response.body.getReader();
@@ -54,14 +72,14 @@ async function jsonResponse(response: Response): Promise<unknown> {
   catch { throw new Error('GitHub returned an invalid response'); }
 }
 
-async function requestJson(url: string, init: RequestInit): Promise<unknown> {
+async function requestJson(url: string, init: RequestInit, purpose: 'api' | 'oauth' = 'api'): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(20_000) });
   } catch {
     throw new Error('GitHub request unavailable or timed out. For writes, inspect GitHub before retrying.');
   }
-  return jsonResponse(response);
+  return jsonResponse(response, purpose);
 }
 
 async function api<T extends z.ZodType>(credential: string, path: string, schema: T,
@@ -83,7 +101,7 @@ async function oauth(endpoint: 'device/code' | 'oauth/access_token', fields: Rec
   return requestJson('https://github.com/login/' + endpoint, {
     method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(fields)
-  });
+  }, 'oauth');
 }
 
 const oauthToken = z.object({ access_token: token, expires_in: z.number().int().positive().optional(),
@@ -128,10 +146,10 @@ export async function nativeGitHubStatus(): Promise<GitHubAccountView | null> {
 }
 
 let pending: { clientId: string; deviceCode: string; userCode: string; expiresAt: number; interval: number; nextPoll: number } | null = null;
-export function beginNativeGitHubSignIn(clientId: string): Promise<{ userCode: string; expiresAt: number; pollAfterMs: number }> {
+export function beginNativeGitHubSignIn(clientId = ''): Promise<{ userCode: string; expiresAt: number; pollAfterMs: number }> {
   return serial(async () => {
     pending = null;
-    const clean = client.parse(clientId);
+    const clean = resolveNativeGitHubClientId(clientId);
     const response = z.object({ device_code: z.string().min(10).max(512), user_code: z.string().min(4).max(32),
       verification_uri: z.literal('https://github.com/login/device'), expires_in: z.number().int().positive(),
       interval: z.number().int().positive() }).safeParse(await oauth('device/code', { client_id: clean }));
@@ -205,8 +223,11 @@ export async function nativeGitHubRepositories(): Promise<GitHubRepoChoice[]> {
   } else {
     const installations = await api(saved.token, '/user/installations?per_page=30', z.object({ installations: z.array(z.object({ id })) }));
     for (const installation of installations.installations.slice(0, 10)) {
-      const found = await api(saved.token, '/user/installations/' + installation.id + '/repositories?per_page=100', z.object({ repositories: z.array(repoSchema) }));
-      rows.push(...found.repositories);
+      for (let page = 1; page <= 3 && rows.length < 300; page++) {
+        const found = await api(saved.token, '/user/installations/' + installation.id + '/repositories?per_page=100&page=' + page, z.object({ repositories: z.array(repoSchema) }));
+        rows.push(...found.repositories.slice(0, 300 - rows.length));
+        if (found.repositories.length < 100) break;
+      }
       if (rows.length >= 300) break;
     }
   }

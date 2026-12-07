@@ -30,7 +30,7 @@ export async function githubScope(sessionToolsLive: boolean, readOnly: boolean, 
   if (!project?.githubOnly || !project.github || project.ungrouped)
     throw new Error('Open a chat in a GitHub-only CoS project.');
   if (!project.githubNative)
-    throw new Error('This project has a repository URL but no native GitHub connection. Connect the same repository in the CoS repository picker to keep the existing project and chats.');
+    throw new Error('This project has no optional native CoS GitHub binding. Use the connected GitHub tool/plugin in ChatGPT for repository access. To enable native automation, connect the same repository in the CoS repository picker; existing chats are preserved.');
   if (permission !== 'read' && (readOnly || getConfig().readOnly))
     throw new Error('CoS Read-only mode blocks GitHub mutations.');
   // Preserve restricted grants from older installations until the user explicitly re-links.

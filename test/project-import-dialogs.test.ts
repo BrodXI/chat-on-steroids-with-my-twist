@@ -89,9 +89,70 @@ it('lists native repositories and links with one explicit repository-wide grant'
   expect(document.querySelector('#githubNativeConnected input[type=checkbox]')).toBeNull();
   expect($('githubNativeConnected').textContent).toContain('all supported GitHub operations');
   expect(api.githubLinkProject).not.toHaveBeenCalled();
-  $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  $('githubNativeLinkSubmit').click();
   await settle();
   expect(api.githubLinkProject).toHaveBeenCalledWith(url, 7);
   expect(api.addGitHubProject).not.toHaveBeenCalled();
   expect(githubAdded).toHaveBeenCalledOnce();
+});
+
+it('defaults to the ChatGPT connector even when a native account is connected', async () => {
+  const { initProjectImportDialogs } = await import('../src/renderer/project-import-dialogs.js');
+  const url = 'https://github.com/Owner/Private';
+  const project = { id: 'cloud', name: 'Private', path: url, github: url, githubOnly: true, createdAt: 1 };
+  const api = {
+    githubStatus: vi.fn(() => ok({ accountId: 7, login: 'owner', kind: 'app' })),
+    githubRepositories: vi.fn(() => ok([])),
+    githubLinkProject: vi.fn(() => Promise.resolve({ ok: false, error: 'HTTP 403' })),
+    githubDeviceCancel: vi.fn(() => ok(undefined)),
+    addGitHubProject: vi.fn(() => ok(project)),
+    chatgptProjectChoices: vi.fn(() => ok([])), syncChatgptProjects: vi.fn(() => ok(null))
+  };
+  const added = vi.fn();
+  const manager = initProjectImportDialogs(api as any, { githubAdded: added, chatgptSynced: vi.fn() });
+  manager.openGithub();
+  await settle();
+  expect($<HTMLDetailsElement>('githubNativePanel').open).toBe(false);
+  $<HTMLInputElement>('githubProjectUrl').value = url;
+  $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  expect(api.addGitHubProject).toHaveBeenCalledWith(url);
+  expect(api.githubLinkProject).not.toHaveBeenCalled();
+  expect(added).toHaveBeenCalledOnce();
+});
+
+it('does not silently save a URL-only project when explicit native connection fails', async () => {
+  const { initProjectImportDialogs } = await import('../src/renderer/project-import-dialogs.js');
+  const url = 'https://github.com/Owner/Private';
+  const api = {
+    githubStatus: vi.fn(() => ok({ accountId: 7, login: 'owner', kind: 'app' })),
+    githubRepositories: vi.fn(() => ok([])),
+    githubLinkProject: vi.fn(() => Promise.resolve({ ok: false, error: 'HTTP 403' })),
+    githubDeviceCancel: vi.fn(() => ok(undefined)),
+    addGitHubProject: vi.fn(),
+    chatgptProjectChoices: vi.fn(() => ok([])), syncChatgptProjects: vi.fn(() => ok(null))
+  };
+  const added = vi.fn();
+  const manager = initProjectImportDialogs(api as any, { githubAdded: added, chatgptSynced: vi.fn() });
+  manager.openGithub();
+  await settle();
+  $<HTMLInputElement>('githubProjectUrl').value = url;
+  $('githubNativeLinkSubmit').click();
+  await settle();
+  expect(api.githubLinkProject).toHaveBeenCalledWith(url, 7);
+  expect(api.addGitHubProject).not.toHaveBeenCalled();
+  expect($('githubProjectError').textContent).toBe('HTTP 403');
+  expect(added).not.toHaveBeenCalled();
+});
+
+it('does not implicitly submit a cloud project when Enter is pressed in native account fields', async () => {
+  const { api, manager } = await dialogs();
+  manager.openGithub();
+  $<HTMLInputElement>('githubProjectUrl').value = 'https://github.com/Owner/Repo';
+  for (const id of ['githubNativeClientId', 'githubNativeToken', 'githubNativeSearch']) {
+    const event = new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    $(id).dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  }
+  expect(api.addGitHubProject).not.toHaveBeenCalled();
 });

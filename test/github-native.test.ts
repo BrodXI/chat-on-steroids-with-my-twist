@@ -105,3 +105,53 @@ it('device sign-in returns only the user code, respects polling interval and sto
   network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
   expect(await g.pollNativeGitHubSignIn()).toEqual({ state: 'connected', account: { accountId: 7, login: 'owner', kind: 'app' } });
 });
+
+it('uses a public build-time app ID when none is typed and rejects unconfigured builds', async () => {
+  const g = await import('../src/main/github-native.js');
+  expect(g.resolveNativeGitHubClientId('', 'Iv1.1234567890abcdef')).toBe('Iv1.1234567890abcdef');
+  expect(g.resolveNativeGitHubClientId(' Iv1.abcdef0123456789 ', 'Iv1.1234567890abcdef')).toBe('Iv1.abcdef0123456789');
+  expect(() => g.resolveNativeGitHubClientId('', '')).toThrow(/no registered GitHub App client ID/);
+  expect(() => g.resolveNativeGitHubClientId('', 'not a client id')).toThrow();
+  expect(network).not.toHaveBeenCalled();
+});
+
+it('distinguishes missing repository permission from rate limits without exposing a credential', async () => {
+  const g = await import('../src/main/github-native.js');
+  network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
+  await g.connectNativeGitHubToken(token);
+  network.mockResolvedValueOnce(new Response(null, { status: 403, headers: { 'x-accepted-github-permissions': 'actions=write' } }));
+  await expect(g.nativeGitHubBinding(url, 7)).rejects.toThrow(/HTTP 403.*includes this repository.*actions=write/);
+  network.mockResolvedValueOnce(new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0' } }));
+  await expect(g.nativeGitHubBinding(url, 7)).rejects.toThrow(/rate limiting/);
+  network.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(g.nativeGitHubBinding(url, 7)).rejects.toThrow(/HTTP 404.*installation/);
+});
+
+it('includes private repositories on subsequent GitHub App installation pages', async () => {
+  const g = await import('../src/main/github-native.js');
+  vi.useFakeTimers();
+  network.mockResolvedValueOnce(json({ device_code: 'device-secret-code', user_code: 'ABCD-EFGH',
+    verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }));
+  await g.beginNativeGitHubSignIn('Iv1.1234567890abcdef');
+  vi.setSystemTime(Date.now() + 5000);
+  network.mockResolvedValueOnce(json({ access_token: 'ghu_' + 'a'.repeat(40) }));
+  network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
+  await g.pollNativeGitHubSignIn();
+  network.mockResolvedValueOnce(json({ installations: [{ id: 1 }] }));
+  const first = Array.from({ length: 100 }, (_, i) => ({ ...repo, id: i + 100, private: false,
+    full_name: 'Owner/Public' + i, html_url: 'https://github.com/Owner/Public' + i }));
+  network.mockResolvedValueOnce(json({ repositories: first }));
+  network.mockResolvedValueOnce(json({ repositories: [repo] }));
+  const repositories = await g.nativeGitHubRepositories();
+  expect(repositories).toHaveLength(101);
+  expect(repositories.find(row => row.id === 42)).toMatchObject({ private: true, url });
+  expect(network).toHaveBeenCalledWith('https://api.github.com/user/installations/1/repositories?per_page=100&page=2', expect.anything());
+});
+
+it('distinguishes device authorization failures from repository access and handles HTTP 429', async () => {
+  const g = await import('../src/main/github-native.js');
+  network.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(g.beginNativeGitHubSignIn('Iv1.1234567890abcdef')).rejects.toThrow(/device authorization failed/);
+  network.mockResolvedValueOnce(new Response(null, { status: 429 }));
+  await expect(g.beginNativeGitHubSignIn('Iv1.1234567890abcdef')).rejects.toThrow(/rate limiting/);
+});

@@ -1,0 +1,21 @@
+# GitHub connector-first development
+
+GitHub-only projects store a repository URL and use ChatGPT's connected GitHub tool by default. No clone, local workspace, or CoS native account is required. In the repository dialog, the ordinary Create cloud project button stores the URL; the optional Native GitHub panel's Connect button explicitly verifies and binds the same repository for native automation. Existing native links and chats are preserved.
+
+Native automation retains the existing scoped workflow dispatch, retry, cancellation, and completion watches. The ChatGPT connector is independently authorized and may support additional GitHub operations. A GitHub Actions watch for a URL-only project still uses the authenticated GitHub CLI, and a previously bound watch retains its saved account and repository identity.
+
+## Register a dedicated GitHub App (one time per distribution)
+
+A GitHub account owner must register the app at https://github.com/settings/apps/new before a branded build can offer sign-in with no manually entered client ID.
+
+1. Give the app a unique name and the project's public homepage; enable device flow, disable webhooks if unused, and enable expiration of user access tokens.
+2. Grant repository Metadata (read, automatically required), Actions (read/write), Contents (read/write for optional native branch commits), and Pull requests (read/write for optional draft PRs). Do not grant administration, secrets, or organization access. GitHub App permissions and repository installation selection cap the user token.
+3. Install the app on the desired public/private repositories. The app's user device authorization does not itself install the app on repositories.
+4. Set the **public** App Client ID in `src/main/github-app-registration.ts` once for the distribution. Existing CI packaging then picks it up without per-user configuration. Alternatively set `COS_GITHUB_APP_CLIENT_ID` in the Electron build environment (`npm run build` or packaging) to override the registered ID for a custom distribution. No client secret, private key, or access token belongs in the source or build environment.
+5. Build the app. Open a repository dialog, expand Native GitHub, click Sign in with GitHub, enter the displayed code in the GitHub browser, authorize the app, select the repository, and click Connect. The existing OS-backed storage and device-flow token refresh are used.
+
+Unconfigured development builds can still use a self-registered GitHub App: open Advanced and enter its public Client ID, or use the existing fine-grained token option if needed. Neither option is required for repository operations through ChatGPT.
+
+## Validation
+
+Verify GitHub-only projects still open and generate connector-first instructions without a native account. Test private repository access through the ChatGPT connector independently. For the installed app, authorize a private repository with the dedicated app, verify its identity and Actions permissions, dispatch a harmless workflow, and confirm the completion watch fires exactly once. Do not claim private native access or successful sign-in based only on mock tests.
