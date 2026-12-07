@@ -9,7 +9,7 @@ import os from 'node:os';
 import { z } from 'zod';
 import { ghExecutable } from './github-cli-executable.js';
 import { parseGitHubRepository } from './github-project.js';
-import type { GitHubCliAccount, GitHubCliBinding, GitHubCliDashboard, GitHubCliLogin, GitHubCliRepoPage, GitHubCliSavedAccount, GitHubCliStatus, GitHubDashboardGroup, GitHubDashboardSection } from '../shared/github-cli.js';
+import type { GitHubCliAccount, GitHubCliBinding, GitHubCliDashboard, GitHubCliLogin, GitHubCliRepoPage, GitHubCliSavedAccount, GitHubCliStatus, GitHubDashboardGroup, GitHubDashboardSection, GitHubRunDiagnostics } from '../shared/github-cli.js';
 import type { GitHubRepoChoice } from '../shared/github-native.js';
 
 const host = 'github.com';
@@ -186,6 +186,31 @@ export class GitHubCliService {
       }
       await this.assertAccount(accountId);
       return { repository, sections, checkedAt: Date.now() };
+    });
+  }
+  /** On-demand diagnostics for one exact run. Log output stays in the local UI, never in a prompt. */
+  runDiagnostics(input: string, accountId: number, repositoryId: number | undefined, runId: string, includeLog: boolean): Promise<GitHubRunDiagnostics> {
+    return this.serial(async () => {
+      if (!/^[1-9]\d{0,19}$/.test(runId)) throw new Error('Invalid GitHub Actions run ID.');
+      const { url } = parseGitHubRepository(input);
+      const endpoint = 'repos/' + url.slice('https://github.com/'.length);
+      await this.assertAccount(accountId);
+      const repository = choice(json(await this.request(endpoint, repoFields), repoSchema));
+      if (repository.url.toLowerCase() !== url.toLowerCase() || (repositoryId !== undefined && repository.id !== repositoryId))
+        throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+      const run = json(await this.request(endpoint + '/actions/runs/' + runId, '{status,conclusion}'), z.object({ status: z.string(), conclusion: z.string().nullable() }));
+      const jobs = json(await this.request(endpoint + '/actions/runs/' + runId + '/jobs?per_page=50&filter=latest',
+        '{total_count,jobs:[.jobs[]|{id,name,status,conclusion,failedSteps:[.steps[]?|select(.conclusion=="failure" or .conclusion=="timed_out")|.name]}]}'),
+        z.object({ total_count: z.number().int().nonnegative(), jobs: z.array(z.object({ id: positive, name: z.string().max(1000), status: z.string(), conclusion: z.string().nullable(), failedSteps: z.array(z.string().max(1000)).max(1000) })).max(50) }));
+      let failedLog: string | null = null;
+      if (includeLog && run.status === 'completed' && run.conclusion !== 'success') {
+        try {
+          const result = await this.runner(['run', 'view', runId, '--repo', 'github.com/' + repository.name, '--log-failed']);
+          if (result.code === 0) failedLog = result.stdout.slice(-64_000);
+        } catch { /* Oversized or unavailable logs stay unavailable; GitHub browser link remains. */ }
+      }
+      await this.assertAccount(accountId);
+      return { ...run, jobs: jobs.jobs, moreJobs: jobs.total_count > jobs.jobs.length, failedLog };
     });
   }
   /** Read only the exact run in the repository selected by this account. */

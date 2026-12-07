@@ -1,4 +1,4 @@
-import type { GitHubCliStatus, GitHubCliLogin, GitHubCliRepoPage, GitHubCliDashboard, GitHubDashboardSection } from '../shared/github-cli.js';
+import type { GitHubCliStatus, GitHubCliLogin, GitHubCliRepoPage, GitHubProjectDashboard, GitHubDashboardSection, GitHubRunDiagnostics } from '../shared/github-cli.js';
 import type { GitHubAccountView, GitHubRepoChoice } from '../shared/github-native.js';
 import type { ChatGroup, ChatGroupsState } from '../shared/chat-groups.js';
 import type { DesktopAskPending } from '../shared/desktop-ask.js';
@@ -364,7 +364,8 @@ const api = {
   githubCliSwitch: (login: string) => call<GitHubCliStatus>('github-cli:switch', { login }),
   githubCliLogout: (login: string) => call<GitHubCliStatus>('github-cli:logout', { login }),
   githubCliRepositories: (accountId: number, page: number) => call<GitHubCliRepoPage>('github-cli:repositories', { accountId, page }),
-  githubCliDashboard: (projectId: string, accountId: number) => call<GitHubCliDashboard>('github-cli:dashboard', { projectId, accountId }),
+  githubCliDashboard: (projectId: string, accountId: number) => call<GitHubProjectDashboard>('github-cli:dashboard', { projectId, accountId }),
+  githubCliRunDetails: (projectId: string, accountId: number, runId: string, includeLog = false) => call<GitHubRunDiagnostics>('github-cli:run-details', { projectId, accountId, runId, includeLog }),
   githubCliDashboardOpen: (projectId: string, section: GitHubDashboardSection | 'repository', ref?: string) => call<void>('github-cli:dashboard-open', { projectId, section, ref }),
   githubStatus: () => call<GitHubAccountView | null>('github:status'),
   githubDeviceStart: (clientId = '') => call<{ userCode: string; expiresAt: number; pollAfterMs: number }>('github:device-start', { clientId }),

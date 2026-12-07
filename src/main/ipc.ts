@@ -1547,7 +1547,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const project = (await listProjects()).find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
     if (!project?.github) throw new Error('GitHub repository');
     if (project.githubCli && project.githubCli.accountId !== accountId) throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
-    return githubCli.dashboard(project.github, accountId, project.githubCli?.repositoryId ?? project.githubNative?.repositoryId);
+    const result = await githubCli.dashboard(project.github, accountId, project.githubCli?.repositoryId ?? project.githubNative?.repositoryId);
+    const { listProjectGitHubWatches } = await import('./prompt-watches.js');
+    return { ...result, watches: await listProjectGitHubWatches(project.id, project.github) };
+  });
+  githubUi('github-cli:run-details', async payload => {
+    const { projectId, accountId, runId, includeLog } = z.object({ projectId: z.string().uuid(), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), runId: z.string().regex(/^[1-9]\d{0,19}$/), includeLog: z.boolean() }).strict().parse(payload);
+    const project = (await listProjects()).find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
+    if (!project?.github) throw new Error('GitHub repository');
+    if (project.githubCli && project.githubCli.accountId !== accountId) throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+    return githubCli.runDiagnostics(project.github, accountId, project.githubCli?.repositoryId ?? project.githubNative?.repositoryId, runId, includeLog);
   });
   githubUi('github-cli:dashboard-open', async payload => {
     const { projectId, section, ref } = z.object({ projectId: z.string().uuid(), section: z.enum(['repository', 'branches', 'commits', 'pulls', 'issues', 'workflows', 'runs', 'releases']), ref: z.string().max(500).optional() }).strict().parse(payload);

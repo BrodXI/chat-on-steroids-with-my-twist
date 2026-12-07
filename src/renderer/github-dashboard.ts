@@ -30,6 +30,30 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
       if (!result.ok && epoch === version) status.textContent = t(result.error);
     } catch { if (epoch === version) status.textContent = t('Could not reach GitHub. Try again.'); }
   };
+  const runDetails = async (runId: string, target: HTMLElement, includeLog: boolean, button: HTMLButtonElement) => {
+    const id = accountId(), selected = project, version = epoch;
+    if (!selected || id === undefined || !api.githubCliRunDetails || button.disabled) return;
+    button.disabled = true; target.textContent = t('Loading…');
+    try {
+      const result = await api.githubCliRunDetails(selected.id, id, runId, includeLog);
+      if (epoch !== version || accountId() !== id || !target.isConnected) return;
+      if (!result.ok) { target.textContent = t(result.error); return; }
+      const data = result.data;
+      target.replaceChildren();
+      const summary = document.createElement('p'); summary.textContent = data.conclusion ?? data.status; target.append(summary);
+      for (const job of data.jobs) {
+        const line = document.createElement('p');
+        line.textContent = job.name + ' · ' + (job.conclusion ?? job.status) + (job.failedSteps.length ? ' · ' + job.failedSteps.join(', ') : '');
+        target.append(line);
+      }
+      if (data.moreJobs) { const note = document.createElement('p'); note.textContent = t('Open in browser'); target.append(note); }
+      if (includeLog) {
+        const pre = document.createElement('pre'); pre.textContent = data.failedLog ?? t('Unavailable');
+        pre.style.maxHeight = '260px'; pre.style.overflow = 'auto'; pre.style.whiteSpace = 'pre-wrap'; target.append(pre);
+      }
+    } catch { if (epoch === version) target.textContent = t('Could not reach GitHub. Try again.'); }
+    finally { if (epoch === version) button.disabled = false; }
+  };
   const load = async () => {
     const id = accountId(), selected = project;
     if (!selected || id === undefined || busy || !api.githubCliDashboard) return;
@@ -39,6 +63,17 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
       if (epoch !== version || project?.id !== selected.id || accountId() !== id) return;
       if (!result.ok) { status.textContent = t(result.error); return; }
       status.textContent = result.data.repository.name + ' · ' + result.data.repository.defaultBranch + ' · ' + new Date(result.data.checkedAt).toLocaleTimeString();
+      if (result.data.watches?.length) {
+        const watched = document.createElement('details'), header = document.createElement('summary');
+        header.textContent = t('Completion watches') + ' (' + result.data.watches.length + ')'; watched.append(header);
+        for (const watch of result.data.watches) {
+          const row = document.createElement('button'); row.type = 'button'; row.className = 'btn chatgpt-sync-choice';
+          row.textContent = '#' + watch.runId + ' · ' + (watch.unavailable ? t('Unavailable') : watch.outcome ?? (watch.active ? t('Waiting') : t('Completed')));
+          row.title = watch.active ? new Date(watch.nextDueAt).toLocaleString() : '';
+          row.addEventListener('click', () => void open('runs', watch.runId)); watched.append(row);
+        }
+        content.append(watched);
+      }
       for (const group of result.data.sections) {
         const details = document.createElement('details');
         const summary = document.createElement('summary');
@@ -56,6 +91,14 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
           button.append(title, detail);
           button.addEventListener('click', () => void open(group.section, row.ref));
           details.append(button);
+          if (group.section === 'runs' && api.githubCliRunDetails) {
+            const inspect = document.createElement('button'); inspect.type = 'button'; inspect.className = 'btn'; inspect.textContent = t('Details');
+            const logs = document.createElement('button'); logs.type = 'button'; logs.className = 'btn'; logs.textContent = t('Failed logs');
+            const output = document.createElement('div');
+            inspect.addEventListener('click', () => void runDetails(row.ref, output, false, inspect));
+            logs.addEventListener('click', () => void runDetails(row.ref, output, true, logs));
+            details.append(inspect, logs, output);
+          }
         }
         content.append(details);
       }

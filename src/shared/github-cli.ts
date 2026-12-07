@@ -19,3 +19,14 @@ export interface GitHubCliDashboard {
   sections: GitHubDashboardGroup[];
   checkedAt: number;
 }
+
+export interface GitHubProjectWatch {
+  runId: string; sessionId: string; active: boolean; nextDueAt: number; outcome: string | null; unavailable: boolean;
+}
+export interface GitHubProjectDashboard extends GitHubCliDashboard { watches: GitHubProjectWatch[] }
+export interface GitHubRunDiagnostics {
+  status: string; conclusion: string | null;
+  jobs: { id: number; name: string; status: string; conclusion: string | null; failedSteps: string[] }[];
+  moreJobs: boolean;
+  failedLog: string | null;
+}

@@ -216,3 +216,27 @@ it('shows a dashboard only for an existing GitHub project and loads it explicitl
   await settle();
   expect(api.githubCliDashboardOpen).toHaveBeenCalledWith('cloud', 'runs', '1234');
 });
+
+it('opens the official browser once when the CLI returns a device code and enables project creation after verification', async () => {
+  vi.useFakeTimers();
+  try {
+    const { initProjectImportDialogs } = await import('../src/renderer/project-import-dialogs.js');
+    const api = {
+      ...cliApi(), githubCliStatus: vi.fn(() => ok({ state: 'signed-out', accounts: [] })),
+      githubCliLoginStart: vi.fn(() => ok({ state: 'pending', attemptId: 'test', userCode: 'ABCD-EFGH' })),
+      githubCliLoginPoll: vi.fn().mockResolvedValueOnce({ ok: true, data: { state: 'pending', attemptId: 'test', userCode: 'ABCD-EFGH' } }).mockResolvedValueOnce({ ok: true, data: { state: 'finished', status: ready } }),
+      githubCliLoginBrowser: vi.fn(() => ok(undefined)), githubCliLoginCancel: vi.fn(() => ok(undefined)),
+      addGitHubProject: vi.fn(), chatgptProjectChoices: vi.fn(() => ok([])), syncChatgptProjects: vi.fn(() => ok(null))
+    };
+    const manager = initProjectImportDialogs(api as any, { githubAdded: vi.fn(), chatgptSynced: vi.fn() });
+    manager.openGithub(); await settle();
+    $('githubCliSignIn').click(); await settle();
+    expect(api.githubCliLoginBrowser).toHaveBeenCalledOnce();
+    expect($('githubCliCode').textContent).toBe('ABCD-EFGH');
+    await vi.advanceTimersByTimeAsync(2000); await settle();
+    expect(api.githubCliLoginBrowser).toHaveBeenCalledOnce();
+    expect($<HTMLButtonElement>('githubProjectSubmit').disabled).toBe(false);
+    expect($('githubCliCode').textContent).toBe('');
+    $('githubProjectCancel').click();
+  } finally { vi.useRealTimers(); }
+});

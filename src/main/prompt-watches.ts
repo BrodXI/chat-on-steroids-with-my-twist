@@ -234,6 +234,21 @@ export function completeExecProcessWatches(processId: number, incarnation: numbe
   });
 }
 
+/** Read-only snapshot for one project's dashboard; never expose another project's prompt text. */
+export async function listProjectGitHubWatches(projectId: string, url: string): Promise<import('../shared/github-cli.js').GitHubProjectWatch[]> {
+  const { getSession } = await import('./session/store.js');
+  const rows = await load();
+  const result: import('../shared/github-cli.js').GitHubProjectWatch[] = [];
+  for (const row of rows) {
+    if (row.kind !== 'github_run' || ('https://github.com/' + row.repo).toLowerCase() !== url.toLowerCase()) continue;
+    if (row.native && row.native.projectId !== projectId) continue;
+    if ((await getSession(row.sessionId))?.projectId !== projectId) continue;
+    result.push({ runId: row.runId, sessionId: row.sessionId, active: row.active, nextDueAt: row.nextDueAt,
+      outcome: row.outcome ?? null, unavailable: row.lastError === 'unavailable' });
+  }
+  return result;
+}
+
 export function listPromptWatches(sessionId: string): Promise<PromptWatch[]> {
   return serial(async () => (await load()).filter(row => row.sessionId === sessionId));
 }

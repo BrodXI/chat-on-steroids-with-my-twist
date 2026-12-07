@@ -128,3 +128,18 @@ it('constructs dashboard links from the project URL, rejecting arbitrary hosts a
   expect(() => githubDashboardUrl(repo.html_url, 'releases', '../other')).toThrow();
   expect(() => githubDashboardUrl(repo.html_url, 'runs', 'https://attacker.example')).toThrow();
 });
+
+it('reads failed jobs and optional bounded failed logs only for the verified repository', async () => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success({ status: 'completed', conclusion: 'failure' }))
+    .mockResolvedValueOnce(success({ total_count: 1, jobs: [{ id: 9, name: 'Tests', status: 'completed', conclusion: 'failure', failedSteps: ['Unit tests'] }] }))
+    .mockResolvedValueOnce({ code: 0, stdout: 'a'.repeat(100_000), stderr: '' }).mockResolvedValueOnce(success(user));
+  const result = await service.runDiagnostics(repo.html_url, 7, 42, '1234', true);
+  expect(result.jobs[0]?.failedSteps).toEqual(['Unit tests']);
+  expect(result.failedLog?.length).toBe(64_000);
+  expect(runner).toHaveBeenCalledWith(['run', 'view', '1234', '--repo', 'github.com/Owner/Private', '--log-failed']);
+  const calls = runner.mock.calls.length;
+  await expect(service.runDiagnostics(repo.html_url, 7, 42, '--repo', true)).rejects.toThrow();
+  expect(runner.mock.calls.length).toBe(calls);
+});
