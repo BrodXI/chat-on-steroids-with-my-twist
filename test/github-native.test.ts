@@ -29,22 +29,42 @@ it('connects only a fine-grained credential and never exposes it in account meta
   expect(await g.nativeGitHubStatus()).toBeNull();
 });
 
-it('pins the account and numeric repository identity; enforces separate read/write and Actions grants', async () => {
+it('pins the account and numeric repository identity; preserves legacy restricted grants', async () => {
   const g = await import('../src/main/github-native.js');
   network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
   await g.connectNativeGitHubToken(token);
-  await expect(g.nativeGitHubBinding(url, 8, false, false)).rejects.toThrow(/account changed/i);
+  await expect(g.nativeGitHubBinding(url, 8)).rejects.toThrow(/account changed/i);
   network.mockResolvedValueOnce(json(repo));
-  const binding = await g.nativeGitHubBinding(url, 7, false, false);
-  expect(binding).toEqual({ accountId: 7, repositoryId: 42, write: false, actions: false });
+  const binding = await g.nativeGitHubBinding(url, 7);
+  expect(binding).toEqual({ accountId: 7, repositoryId: 42, write: true, actions: true });
   network.mockResolvedValueOnce(json({ ...repo, id: 43 }));
   await expect(g.nativeGitHubRepository(url, binding)).rejects.toThrow(/identity changed/i);
   network.mockResolvedValueOnce(json(repo));
-  const read = await g.nativeGitHubRepository(url, binding);
+  const read = await g.nativeGitHubRepository(url, { ...binding, write: false, actions: false });
   await expect(read.mutate('/git/refs', z.unknown(), 'POST', {})).rejects.toThrow(/disabled/i);
   await expect(read.mutate('/actions/runs/1/cancel', z.unknown(), 'POST', {}, 'actions')).rejects.toThrow(/disabled/i);
   await expect(read.commit('cos/test', 'a'.repeat(40), 'test', [])).rejects.toThrow(/disabled/i);
   expect(network).toHaveBeenCalledTimes(4);
+});
+
+it('grants repository writes and workflow actions in one explicit link', async () => {
+  const g = await import('../src/main/github-native.js');
+  network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
+  await g.connectNativeGitHubToken(token);
+  network.mockResolvedValueOnce(json(repo));
+  const binding = await g.nativeGitHubBinding(url, 7);
+  network.mockResolvedValueOnce(json(repo));
+  const connection = await g.nativeGitHubRepository(url, binding);
+  network.mockResolvedValueOnce(json({ ref: 'refs/heads/cos/test' }));
+  await connection.mutate('/git/refs', z.unknown(), 'POST', { ref: 'refs/heads/cos/test' });
+  network.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await connection.mutate('/actions/workflows/123/dispatches', z.unknown(), 'POST', { ref: 'main' }, 'actions');
+  expect(network.mock.calls.slice(-2).map(call => call[0])).toEqual([
+    'https://api.github.com/repos/Owner/Repo/git/refs',
+    'https://api.github.com/repos/Owner/Repo/actions/workflows/123/dispatches'
+  ]);
+  network.mockResolvedValueOnce(json({ ...repo, permissions: { push: false } }));
+  await expect(g.nativeGitHubBinding(url, 7)).rejects.toThrow(/does not have write access/i);
 });
 
 it('uses one atomic expected-head GraphQL commit and refuses after disconnect', async () => {

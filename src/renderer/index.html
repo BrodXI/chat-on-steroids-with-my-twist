@@ -1755,9 +1755,7 @@
             <button class="btn" id="githubNativeDisconnect" type="button">Disconnect</button>
             <label class="plugin-field"><span>Search repositories</span><input id="githubNativeSearch" type="search" autocomplete="off" /></label>
             <div id="githubNativeRepos" class="chatgpt-sync-list" role="group" aria-label="GitHub repositories"></div>
-            <label><input id="githubNativeWrite" type="checkbox" /> Allow AI to commit on cos/ branches and open draft pull requests</label>
-            <label><input id="githubNativeActions" type="checkbox" /> Allow AI to dispatch, retry and cancel GitHub Actions</label>
-            <p>Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.</p>
+            <p>Connecting a repository grants CoS access to all supported GitHub operations for that repository, including commits on cos/ branches, draft pull requests and workflow actions. GitHub account permissions and CoS Read-only mode still apply. Re-link an existing restricted or URL-only project here to enable native access.</p>
           </div>
           <p id="githubNativeError" class="plugin-error" role="alert" hidden></p>
         </section>

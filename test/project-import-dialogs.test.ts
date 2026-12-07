@@ -67,7 +67,7 @@ it('creates a cloud GitHub project from its URL without choosing a folder', asyn
   expect(githubAdded).toHaveBeenCalledOnce();
 });
 
-it('lists native repositories and grants only explicitly checked permissions when importing', async () => {
+it('lists native repositories and links with one explicit repository-wide grant', async () => {
   const { initProjectImportDialogs } = await import('../src/renderer/project-import-dialogs.js');
   const url = 'https://github.com/Owner/Repo';
   const project = { id: 'cloud', name: 'Repo', path: url, github: url, githubOnly: true, createdAt: 1 };
@@ -86,12 +86,12 @@ it('lists native repositories and grants only explicitly checked permissions whe
   expect($('githubNativeStatus').textContent).toContain('@owner');
   document.querySelector<HTMLButtonElement>('#githubNativeRepos button')!.click();
   expect($<HTMLInputElement>('githubProjectUrl').value).toBe(url);
-  expect($<HTMLInputElement>('githubNativeWrite').checked).toBe(false);
-  expect($<HTMLInputElement>('githubNativeActions').checked).toBe(false);
-  $<HTMLInputElement>('githubNativeWrite').checked = true;
+  expect(document.querySelector('#githubNativeConnected input[type=checkbox]')).toBeNull();
+  expect($('githubNativeConnected').textContent).toContain('all supported GitHub operations');
+  expect(api.githubLinkProject).not.toHaveBeenCalled();
   $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
   await settle();
-  expect(api.githubLinkProject).toHaveBeenCalledWith(url, 7, true, false);
+  expect(api.githubLinkProject).toHaveBeenCalledWith(url, 7);
   expect(api.addGitHubProject).not.toHaveBeenCalled();
   expect(githubAdded).toHaveBeenCalledOnce();
 });

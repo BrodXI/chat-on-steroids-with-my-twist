@@ -1509,8 +1509,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('github:disconnect', async () => disconnectNativeGitHub());
   handle('github:repositories', async () => nativeGitHubRepositories());
   handle('github:link-project', async payload => {
-    const { url, accountId, write, actions } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), write: z.boolean(), actions: z.boolean() }).strict().parse(payload);
-    const binding = await nativeGitHubBinding(url, accountId, write, actions);
+    const { url, accountId } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
+    const binding = await nativeGitHubBinding(url, accountId);
     const project = await addGitHubProject(url, binding);
     push('session:changed');
     return project;

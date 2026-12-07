@@ -213,14 +213,15 @@ export async function nativeGitHubRepositories(): Promise<GitHubRepoChoice[]> {
   return [...new Map(rows.map(row => [row.id, repoChoice(row)])).values()].slice(0, 300);
 }
 
-export async function nativeGitHubBinding(url: string, accountId: number, write: boolean, actions: boolean): Promise<GitHubNativeBinding> {
+export async function nativeGitHubBinding(url: string, accountId: number): Promise<GitHubNativeBinding> {
   const saved = await currentCredential();
   if (saved.account.id !== accountId) throw new Error('GitHub account changed. Select the repository again.');
   const repo = await api(saved.token, repositoryPath(url), repoSchema);
   const choice = repoChoice(repo);
   if (choice.url.toLowerCase() !== parseGitHubRepository(url).url.toLowerCase()) throw new Error('GitHub repository identity changed. Select the repository again.');
-  if (write && repo.permissions?.push === false) throw new Error('Your GitHub account does not have write access to this repository.');
-  return { accountId: saved.account.id, repositoryId: repo.id, write, actions };
+  if (repo.permissions?.push === false) throw new Error('Your GitHub account does not have write access to this repository.');
+  // Explicitly linking a repository grants all supported repository operations.
+  return { accountId: saved.account.id, repositoryId: repo.id, write: true, actions: true };
 }
 
 /** Capability object for one verified account and repository. No token is returned. */
