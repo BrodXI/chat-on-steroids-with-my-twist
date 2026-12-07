@@ -106,3 +106,25 @@ it('reports a missing login executable immediately without exposing the process 
   const service = new GitHubCliService(undefined, () => { throw new Error('private error output'); });
   expect(await service.startLogin()).toEqual({ state: 'failed' });
 });
+
+it('returns bounded dashboard data and distinguishes unavailable sections from empty lists', async () => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success([{ label: 'main', detail: 'abcdef123456', ref: 'main' }]))
+    .mockResolvedValueOnce(success([])).mockResolvedValueOnce(denied)
+    .mockResolvedValueOnce(success([])).mockResolvedValueOnce(success([]))
+    .mockResolvedValueOnce(success([{ label: 'CI', detail: 'in_progress · main', ref: '1234' }]))
+    .mockResolvedValueOnce(success([])).mockResolvedValueOnce(success(user));
+  const result = await service.dashboard(repo.html_url, 7, 42);
+  expect(result.sections).toHaveLength(7);
+  expect(result.sections.find(row => row.section === 'pulls')).toMatchObject({ unavailable: true, rows: [] });
+  expect(result.sections.find(row => row.section === 'runs')).toMatchObject({ unavailable: false, rows: [{ ref: '1234' }] });
+  expect(runner.mock.calls.filter(([args]) => args.some(arg => arg.startsWith('repos/'))).every(([args]) => args.some(arg => arg.startsWith('repos/Owner/Private')))).toBe(true);
+});
+it('constructs dashboard links from the project URL, rejecting arbitrary hosts and path traversal', async () => {
+  const { githubDashboardUrl } = await import('../src/main/github-cli.js');
+  expect(githubDashboardUrl(repo.html_url, 'runs', '1234')).toBe(repo.html_url + '/actions/runs/1234');
+  expect(githubDashboardUrl(repo.html_url, 'branches', 'feature/new')).toBe(repo.html_url + '/tree/feature%2Fnew');
+  expect(() => githubDashboardUrl(repo.html_url, 'releases', '../other')).toThrow();
+  expect(() => githubDashboardUrl(repo.html_url, 'runs', 'https://attacker.example')).toThrow();
+});

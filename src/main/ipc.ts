@@ -19,7 +19,7 @@ import { appearanceSchema } from './appearance-schema.js';
 import { mergeAppearance } from '../shared/appearance.js';
 import { prepareSessionPrompt, prepareSkillFollowup } from './session/prompt.js';
 import { importSkillFile, importSkillPackage, listManagedSkills, listSkills, managedSkillDirectory, removeSkill, setManagedSkillEnabled } from './skills.js';
-import { githubCli } from './github-cli.js';
+import { githubCli, githubDashboardUrl } from './github-cli.js';
 import { parseGitHubRepository } from './github-project.js';
 import { beginNativeGitHubSignIn, pollNativeGitHubSignIn, cancelNativeGitHubSignIn, connectNativeGitHubToken, disconnectNativeGitHub, nativeGitHubStatus, nativeGitHubRepositories, nativeGitHubBinding } from './github-native.js';
 import { checkGitHubSkillUpdates, importGitHubSkill, linkGitHubSkill, updateGitHubSkill } from './skill-github.js';
@@ -1541,6 +1541,19 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   githubUi('github-cli:repositories', async payload => {
     const { accountId, page } = z.object({ accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), page: z.number().int().min(1).max(100) }).strict().parse(payload);
     return githubCli.repositories(accountId, page);
+  });
+  githubUi('github-cli:dashboard', async payload => {
+    const { projectId, accountId } = z.object({ projectId: z.string().uuid(), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
+    const project = (await listProjects()).find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
+    if (!project?.github) throw new Error('GitHub repository');
+    if (project.githubCli && project.githubCli.accountId !== accountId) throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+    return githubCli.dashboard(project.github, accountId, project.githubCli?.repositoryId ?? project.githubNative?.repositoryId);
+  });
+  githubUi('github-cli:dashboard-open', async payload => {
+    const { projectId, section, ref } = z.object({ projectId: z.string().uuid(), section: z.enum(['repository', 'branches', 'commits', 'pulls', 'issues', 'workflows', 'runs', 'releases']), ref: z.string().max(500).optional() }).strict().parse(payload);
+    const project = (await listProjects()).find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
+    if (!project?.github) throw new Error('GitHub repository');
+    await shell.openExternal(githubDashboardUrl(project.github, section, ref));
   });
   githubUi('projects:github-add', async payload => {
     const { url, accountId } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);

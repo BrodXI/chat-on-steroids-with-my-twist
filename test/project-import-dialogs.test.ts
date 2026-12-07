@@ -191,3 +191,28 @@ it('shows private CLI repositories and selects the exact repository before creat
   await settle();
   expect(api.addGitHubProject).toHaveBeenCalledWith(url, 7);
 });
+
+it('shows a dashboard only for an existing GitHub project and loads it explicitly', async () => {
+  const { initProjectImportDialogs } = await import('../src/renderer/project-import-dialogs.js');
+  const url = 'https://github.com/Owner/Private';
+  const api = {
+    ...cliApi(),
+    addGitHubProject: vi.fn(), chatgptProjectChoices: vi.fn(() => ok([])), syncChatgptProjects: vi.fn(() => ok(null)),
+    githubCliDashboard: vi.fn(() => ok({ repository: { id: 42, name: 'Owner/Private', url, private: true, defaultBranch: 'main' }, checkedAt: 1, sections: [{ section: 'runs', unavailable: false, rows: [{ label: 'CI', detail: 'success', ref: '1234' }] }] })),
+    githubCliDashboardOpen: vi.fn(() => ok(undefined))
+  };
+  const manager = initProjectImportDialogs(api as any, { githubAdded: vi.fn(), chatgptSynced: vi.fn() });
+  manager.openGithub(); await settle();
+  expect($('githubDashboard').hidden).toBe(true);
+  $('githubProjectCancel').click();
+  manager.openGithub({ id: 'cloud', name: 'Private', path: url, github: url, githubOnly: true, createdAt: 1 });
+  await settle();
+  expect($('githubDashboard').hidden).toBe(false);
+  expect(api.githubCliDashboard).not.toHaveBeenCalled();
+  $('githubDashboardRefresh').click(); await settle();
+  expect(api.githubCliDashboard).toHaveBeenCalledWith('cloud', 7);
+  expect($('githubDashboardContent').textContent).toContain('CI');
+  document.querySelector<HTMLButtonElement>('#githubDashboardContent button')!.click();
+  await settle();
+  expect(api.githubCliDashboardOpen).toHaveBeenCalledWith('cloud', 'runs', '1234');
+});

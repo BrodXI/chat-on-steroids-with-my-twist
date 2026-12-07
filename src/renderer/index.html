@@ -1764,6 +1764,13 @@
           <p id="githubCliError" class="plugin-error" role="alert" hidden></p>
         </section>
         <label id="githubCliUrlRow" class="plugin-field" for="githubProjectUrl" hidden><span>GitHub repository URL</span><input id="githubProjectUrl" required autocomplete="off" spellcheck="false" translate="no" placeholder="https://github.com/owner/repo or git@github.com:owner/repo.git" /></label>
+        <details id="githubDashboard" hidden>
+          <summary>GitHub dashboard</summary>
+          <p id="githubDashboardStatus" role="status"></p>
+          <button class="btn" id="githubDashboardRefresh" type="button">Refresh</button>
+          <button class="btn" id="githubDashboardBrowser" type="button">Open in browser</button>
+          <div id="githubDashboardContent" class="chatgpt-sync-list"></div>
+        </details>
         <details id="githubNativePanel" hidden>
           <summary>Native GitHub</summary>
           <p id="githubNativeStatus" role="status"></p>

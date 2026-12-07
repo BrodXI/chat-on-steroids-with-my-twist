@@ -41,4 +41,4 @@ New projects store the verified numeric account and repository IDs. Existing nat
 
 ## Roadmap
 
-Account login and repository selection are the first integrated milestone. A full dashboard, deeper task context tracking and workflow controls are subsequent phases. Live fresh-account browser authorization still needs manual acceptance testing; mock tests do not prove a successful OAuth login on every platform.
+Account login and repository selection are the first integrated milestone. The existing project's GitHub repository menu now includes a bounded read-only dashboard for branches, commits, pull requests, issues, workflows, workflow runs and releases. It fetches only on Refresh, shows individual unavailable sections, and opens official repository pages; it does not dispatch workflows or download assets silently. The full management dashboard, deeper task context tracking and inline workflow controls remain subsequent phases. Live fresh-account browser authorization still needs manual acceptance testing; mock tests do not prove a successful OAuth login on every platform.

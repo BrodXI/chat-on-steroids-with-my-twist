@@ -9,7 +9,7 @@ import os from 'node:os';
 import { z } from 'zod';
 import { ghExecutable } from './github-cli-executable.js';
 import { parseGitHubRepository } from './github-project.js';
-import type { GitHubCliAccount, GitHubCliBinding, GitHubCliLogin, GitHubCliRepoPage, GitHubCliSavedAccount, GitHubCliStatus } from '../shared/github-cli.js';
+import type { GitHubCliAccount, GitHubCliBinding, GitHubCliDashboard, GitHubCliLogin, GitHubCliRepoPage, GitHubCliSavedAccount, GitHubCliStatus, GitHubDashboardGroup, GitHubDashboardSection } from '../shared/github-cli.js';
 import type { GitHubRepoChoice } from '../shared/github-native.js';
 
 const host = 'github.com';
@@ -61,6 +61,36 @@ function json<T extends z.ZodType>(result: Result, schema: T): z.output<T> {
   catch { throw new Error('GitHub CLI returned an unexpected response. Update GitHub CLI and refresh.'); }
 }
 const repoFields = '{id,full_name,private,default_branch,html_url}';
+const dashboardRow = z.object({ label: z.string().max(1000), detail: z.string().max(4000), ref: z.string().max(500) });
+type DashboardQuery = { section: GitHubDashboardSection; suffix: string; jq: string };
+function dashboardQueries(branch: string): DashboardQuery[] {
+  return [
+    { section: 'branches', suffix: '/branches?per_page=12', jq: 'map({label:.name,detail:(.commit.sha[0:12]),ref:.name})' },
+    { section: 'commits', suffix: '/commits?per_page=8&sha=' + encodeURIComponent(branch), jq: 'map({label:(.commit.message|split("\\n")[0][0:500]),detail:(.sha[0:12]+" · "+(.commit.author.date // "")),ref:.sha})' },
+    { section: 'pulls', suffix: '/pulls?state=open&sort=updated&per_page=10', jq: 'map({label:("#"+(.number|tostring)+" "+.title),detail:((.head.ref // "")+" → "+(.base.ref // "")+(if .draft then " · draft" else "" end)),ref:(.number|tostring)})' },
+    { section: 'issues', suffix: '/issues?state=open&sort=updated&per_page=50', jq: 'map(select(.pull_request == null)|{label:("#"+(.number|tostring)+" "+.title),detail:(.updated_at // ""),ref:(.number|tostring)})[:12]' },
+    { section: 'workflows', suffix: '/actions/workflows?per_page=12', jq: '.workflows|map({label:.name,detail:.state,ref:(.id|tostring)})' },
+    { section: 'runs', suffix: '/actions/runs?per_page=12', jq: '.workflow_runs|map({label:(.name // .display_title // "Run"),detail:((.conclusion // .status)+" · "+(.head_branch // "")+" · "+(.head_sha[0:12])),ref:(.id|tostring)})' },
+    { section: 'releases', suffix: '/releases?per_page=5', jq: 'map({label:(.tag_name+" · "+(.name // "")),detail:((if .draft then "draft · " elif .prerelease then "prerelease · " else "" end)+([.assets[:8][]|.name]|join(", "))[0:3000]),ref:.tag_name})' }
+  ];
+}
+/** Build links only to the catalog repository, never to untrusted API-returned URLs. */
+export function githubDashboardUrl(input: string, section: GitHubDashboardSection | 'repository', ref?: string): string {
+  const { url } = parseGitHubRepository(input);
+  const overview = { repository: '', branches: '/branches', commits: '/commits', pulls: '/pulls', issues: '/issues', workflows: '/actions', runs: '/actions', releases: '/releases' }[section];
+  if (ref === undefined) return url + overview;
+  if (section === 'commits' && /^[0-9a-f]{40}$/.test(ref)) return url + '/commit/' + ref;
+  if ((section === 'pulls' || section === 'issues' || section === 'runs' || section === 'workflows') && /^[1-9]\d{0,19}$/.test(ref)) {
+    // Numeric workflow IDs are not a stable browser route; open the Actions page.
+    if (section === 'workflows') return url + '/actions';
+    return url + ({ pulls: '/pull/', issues: '/issues/', runs: '/actions/runs/' }[section]) + ref;
+  }
+  if ((section === 'branches' || section === 'releases') && ref.length > 0 && ref.length <= 500 &&
+      !/[\u0000-\u0020\u007f\\]/.test(ref) && ref.split('/').every(part => part !== '' && part !== '.' && part !== '..')) {
+    return url + (section === 'branches' ? '/tree/' : '/releases/tag/') + encodeURIComponent(ref);
+  }
+  throw new Error('Invalid GitHub dashboard link.');
+}
 type Attempt = { id: string; code: string | null; state: 'pending' | 'success' | 'failed'; tail: string; process?: LoginProcess; timeout?: ReturnType<typeof setTimeout>; result?: GitHubCliStatus };
 
 export class GitHubCliService {
@@ -132,6 +162,30 @@ export class GitHubCliService {
       if (repository.url.toLowerCase() !== url.toLowerCase()) throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
       await this.assertAccount(accountId);
       return { repository, binding: { accountId, repositoryId: repository.id } };
+    });
+  }
+  /** Bounded read-only dashboard. A refused section is unavailable, never a fabricated empty list. */
+  dashboard(input: string, accountId: number, expectedRepositoryId?: number): Promise<GitHubCliDashboard> {
+    return this.serial(async () => {
+      const { url } = parseGitHubRepository(input);
+      const endpoint = 'repos/' + url.slice('https://github.com/'.length);
+      await this.assertAccount(accountId);
+      const repository = choice(json(await this.request(endpoint, repoFields), repoSchema));
+      if (repository.url.toLowerCase() !== url.toLowerCase() || (expectedRepositoryId !== undefined && repository.id !== expectedRepositoryId))
+        throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+      const queries = dashboardQueries(repository.defaultBranch);
+      const sections: GitHubDashboardGroup[] = [];
+      // No background polling or unbounded fan-out; fetch only while the user requests a dashboard.
+      for (let i = 0; i < queries.length; i += 3) {
+        sections.push(...await Promise.all(queries.slice(i, i + 3).map(async query => {
+          try {
+            const rows = json(await this.request(endpoint + query.suffix, query.jq), z.array(dashboardRow).max(12));
+            return { section: query.section, rows, unavailable: false };
+          } catch { return { section: query.section, rows: [], unavailable: true }; }
+        })));
+      }
+      await this.assertAccount(accountId);
+      return { repository, sections, checkedAt: Date.now() };
     });
   }
   /** Read only the exact run in the repository selected by this account. */

@@ -10,3 +10,12 @@ export type GitHubCliLogin =
   | { state: 'failed' };
 export interface GitHubCliBinding { accountId: number; repositoryId: number }
 export interface GitHubCliRepoPage { repositories: import('./github-native.js').GitHubRepoChoice[]; hasMore: boolean }
+
+export type GitHubDashboardSection = 'branches' | 'commits' | 'pulls' | 'issues' | 'workflows' | 'runs' | 'releases';
+export interface GitHubDashboardRow { label: string; detail: string; ref: string }
+export interface GitHubDashboardGroup { section: GitHubDashboardSection; rows: GitHubDashboardRow[]; unavailable: boolean }
+export interface GitHubCliDashboard {
+  repository: import('./github-native.js').GitHubRepoChoice;
+  sections: GitHubDashboardGroup[];
+  checkedAt: number;
+}

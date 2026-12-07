@@ -3,6 +3,7 @@ import type { ChatgptProjectChoice, ChatgptProjectSyncResult, LocalProject } fro
 import { t } from './i18n.js';
 import { initNativeGitHubPicker } from './github-native-picker.js';
 import { initGitHubCliPicker } from './github-cli-picker.js';
+import { initGitHubDashboard } from './github-dashboard.js';
 
 type ImportApi = Pick<AppApi, 'addGitHubProject' | 'chatgptProjectChoices' | 'syncChatgptProjects'> & Partial<AppApi>;
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -42,7 +43,9 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     githubUrl.disabled = !ready;
     urlRow.hidden = !cli.account && !existingGithub;
     githubUrl.readOnly = !!existingGithub;
+    dashboard.update();
   });
+  const dashboard = initGitHubDashboard(api, () => cli.account?.accountId);
 
   const githubSetBusy = (busy: boolean) => {
     githubBusy = busy;
@@ -52,7 +55,7 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     for (const button of githubCancel) button.disabled = busy;
     githubUrl.disabled = busy || !cli.account || cli.busy;
   };
-  const closePickers = () => { cli.close(); native.close(); };
+  const closePickers = () => { dashboard.show(); cli.close(); native.close(); };
   github.addEventListener('cancel', event => { if (githubBusy) event.preventDefault(); else closePickers(); });
   github.addEventListener('close', closePickers);
   for (const button of githubCancel) button.addEventListener('click', () => { if (!githubBusy) { closePickers(); closeModal(github); } });
@@ -160,6 +163,7 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
   return {
     openGithub(project?: LocalProject) {
       existingGithub = project;
+      dashboard.show(project);
       githubForm.reset();
       githubUrl.value = project?.github ?? '';
       nativePanel.hidden = !project?.githubNative;
