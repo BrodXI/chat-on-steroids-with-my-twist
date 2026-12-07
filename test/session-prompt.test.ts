@@ -199,3 +199,14 @@ it('bounds a large file and refuses invalid file types and revoked access withou
   await saveConfig(defaultConfig());
   await expect(prepareSessionPrompt('Revoked', { projectId: project.id })).rejects.toThrow();
 });
+
+it('validates GitHub prompt identity before constructing remote CLI instructions', () => {
+  const scope = { directory: '', text: '', truncated: false, github: 'https://github.com/Owner/Repo.git/' };
+  const framed = fitSessionPrompt('Work', 'Core instructions', scope, { maxChars: 8000, maxBytes: 8000 });
+  expect(framed).toContain('GitHub-only CoS project: https://github.com/Owner/Repo');
+  expect(framed).toContain('--repo github.com/Owner/Repo');
+  expect(framed).not.toContain('--repo github.com/Owner/Repo.git');
+  expect(userPromptText(framed)).toBe('Work');
+  expect(Buffer.byteLength(framed)).toBeLessThanOrEqual(8000);
+  expect(() => fitSessionPrompt('Work', 'Core', { ...scope, github: 'https://example.com/Owner/Repo' })).toThrow();
+});

@@ -134,10 +134,17 @@ it('creates a GitHub tool-only project without cloning, approving roots, or touc
   expect(opening).toContain('A separate CoS native GitHub binding is optional');
   expect(opening).toContain('prompt_watch');
   expect(opening).toContain('never switch connectors to circumvent a policy denial');
-  for (const prompt of [opening, directlySelected]) {
+  const worker = await createSession({ title: 'Cloud worker', origin: { kind: 'worker', fromSessionId: session.id, agentId: 'worker-1', task: 'Work' } });
+  const workerOpening = await prepareSessionPrompt('Work', { sessionId: worker.id, subAgent: true });
+  for (const prompt of [opening, directlySelected, workerOpening]) {
     expect(prompt).toContain('gh --version');
     expect(prompt).toContain('gh auth status --hostname github.com');
-    expect(prompt).toContain('gh repo view Owner/Repo --json nameWithOwner,isPrivate,defaultBranchRef');
+    expect(prompt).toContain('gh repo view github.com/Owner/Repo --json nameWithOwner,isPrivate,defaultBranchRef');
+    expect(prompt).toContain('gh workflow list --repo github.com/Owner/Repo');
+    expect(prompt).toContain('gh run list --repo github.com/Owner/Repo');
+    expect(prompt).toContain('Core github_read/github_write');
+    expect(prompt).toContain('Never run gh auth token');
+    expect(prompt).toContain('stop, report both names and obtain authorization before any mutation');
     expect(prompt).toContain('--repo github.com/Owner/Repo');
     expect(prompt).toContain('repos/Owner/Repo/...');
     expect(prompt).toContain('winget install --id GitHub.cli --exact');
@@ -147,7 +154,8 @@ it('creates a GitHub tool-only project without cloning, approving roots, or touc
     expect(prompt).toContain('Never ask the user to paste credentials or device codes into chat');
     expect(prompt).toContain('rather than claiming gh is missing or bypassing it');
   }
-  expect(opening).toContain('Never clone, download, or use the local filesystem');
+  expect(opening).toContain('No local clone or checkout');
+  expect(opening).toContain('Download build/release artifacts only when explicitly requested');
   expect(opening).not.toContain('Selected project directory:');
   const followup = await prepareSkillFollowup('Continue', 'Continue', undefined, { sessionId: session.id }, true);
   expect(followup).toContain('GitHub-only CoS project');

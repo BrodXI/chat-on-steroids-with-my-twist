@@ -13,13 +13,13 @@ For a beginner, open a terminal on the computer running CoS:
 1. Windows: `winget install --id GitHub.cli --exact` in PowerShell or Windows Terminal. macOS: `brew install gh` if Homebrew is installed. For other systems or missing package managers, follow the installer instructions at https://cli.github.com/.
 2. Reopen the terminal and run `gh --version`. If CoS still cannot find it, restart CoS to refresh its PATH.
 3. Run `gh auth status --hostname github.com`. If not signed in, run `gh auth login --hostname github.com --web --git-protocol https` and follow GitHub's browser authorization prompts. Do not share the device code or token in chat.
-4. Confirm login and verify the exact repository with `gh repo view OWNER/REPO --json nameWithOwner,isPrivate,defaultBranchRef`. Select the correct account or request repository/SSO access if needed.
+4. Confirm login and verify the exact repository with `gh repo view github.com/OWNER/REPO --json nameWithOwner,isPrivate,defaultBranchRef`. Select the correct account or request repository/SSO access if needed.
 
 Use `--repo github.com/OWNER/REPO` for remote commands supporting that flag, and explicit `repos/OWNER/REPO/...` paths with `gh api --hostname github.com`. Register a completion watch for the exact Actions run URL. These are agent instructions, not a new CLI sandbox or permission system; existing CoS command restrictions and GitHub authorization still apply. A separate GitHub App registration is not needed for this recommended workflow.
 
-## Optional: Register a dedicated GitHub App (one time per distribution)
+## Register a dedicated GitHub App (one time per distribution)
 
-A GitHub account owner must register the app at https://github.com/settings/apps/new before a branded build can offer sign-in with no manually entered client ID.
+This alternative is optional and not required for the recommended CLI workflow. A GitHub account owner must register the app at https://github.com/settings/apps/new before a branded build can offer sign-in with no manually entered client ID.
 
 1. Give the app a unique name and the project's public homepage; enable device flow, disable webhooks if unused, and enable expiration of user access tokens.
 2. Grant repository Metadata (read, automatically required), Actions (read/write), Contents (read/write for optional native branch commits), and Pull requests (read/write for optional draft PRs). Do not grant administration, secrets, or organization access. GitHub App permissions and repository installation selection cap the user token.
