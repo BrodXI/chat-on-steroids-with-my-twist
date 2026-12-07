@@ -10,6 +10,13 @@ import type { GitHubAccountView, GitHubRepoChoice, GitHubNativeBinding } from '.
 const SLOT = 'githubNativeCredential' as const;
 const token = z.string().min(20).max(512).regex(/^(?:ghu_|github_pat_)[A-Za-z0-9_]+$/);
 const client = z.string().trim().min(10).max(100).regex(/^[A-Za-z0-9.]+$/);
+// Public identifier only. Never embed a GitHub App client secret or private key.
+declare const __COS_GITHUB_APP_CLIENT_ID__: string;
+export function resolveNativeGitHubClientId(override = '', configured = typeof __COS_GITHUB_APP_CLIENT_ID__ === 'string' ? __COS_GITHUB_APP_CLIENT_ID__ : ''): string {
+  const value = override.trim() || configured.trim();
+  if (!value) throw new Error('This build has no registered GitHub App client ID. Configure the public app ID under Advanced, or use the connected ChatGPT GitHub tool.');
+  return client.parse(value);
+}
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const userSchema = z.object({ id, login: z.string().min(1).max(100) });
 const credentialSchema = z.object({ token, account: userSchema, kind: z.enum(['app', 'pat']),
@@ -128,10 +135,10 @@ export async function nativeGitHubStatus(): Promise<GitHubAccountView | null> {
 }
 
 let pending: { clientId: string; deviceCode: string; userCode: string; expiresAt: number; interval: number; nextPoll: number } | null = null;
-export function beginNativeGitHubSignIn(clientId: string): Promise<{ userCode: string; expiresAt: number; pollAfterMs: number }> {
+export function beginNativeGitHubSignIn(clientId = ''): Promise<{ userCode: string; expiresAt: number; pollAfterMs: number }> {
   return serial(async () => {
     pending = null;
-    const clean = client.parse(clientId);
+    const clean = resolveNativeGitHubClientId(clientId);
     const response = z.object({ device_code: z.string().min(10).max(512), user_code: z.string().min(4).max(32),
       verification_uri: z.literal('https://github.com/login/device'), expires_in: z.number().int().positive(),
       interval: z.number().int().positive() }).safeParse(await oauth('device/code', { client_id: clean }));
@@ -205,8 +212,11 @@ export async function nativeGitHubRepositories(): Promise<GitHubRepoChoice[]> {
   } else {
     const installations = await api(saved.token, '/user/installations?per_page=30', z.object({ installations: z.array(z.object({ id })) }));
     for (const installation of installations.installations.slice(0, 10)) {
-      const found = await api(saved.token, '/user/installations/' + installation.id + '/repositories?per_page=100', z.object({ repositories: z.array(repoSchema) }));
-      rows.push(...found.repositories);
+      for (let page = 1; page <= 3 && rows.length < 300; page++) {
+        const found = await api(saved.token, '/user/installations/' + installation.id + '/repositories?per_page=100&page=' + page, z.object({ repositories: z.array(repoSchema) }));
+        rows.push(...found.repositories);
+        if (found.repositories.length < 100) break;
+      }
       if (rows.length >= 300) break;
     }
   }

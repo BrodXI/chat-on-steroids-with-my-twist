@@ -14,7 +14,11 @@ const buildCommit = (() => {
 
 export default defineConfig({
   main: {
-    define: { __COS_BUILD_COMMIT__: JSON.stringify(buildCommit) },
+    define: {
+      __COS_BUILD_COMMIT__: JSON.stringify(buildCommit),
+      // A GitHub App client ID is public. Set at build time; never put a client secret here.
+      __COS_GITHUB_APP_CLIENT_ID__: JSON.stringify(process.env.COS_GITHUB_APP_CLIENT_ID?.trim() || '')
+    },
     // Keep node_modules external so the MCP SDK ships as real files in the asar
     // rather than being inlined by the bundler.
     plugins: [externalizeDepsPlugin()],

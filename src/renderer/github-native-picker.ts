@@ -106,7 +106,10 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
       void perform(async version => {
         const result = await api.githubDeviceStart!(client.value.trim());
         if (!active || version !== epoch) return;
-        if (!result.ok) throw new Error(result.error);
+        if (!result.ok) {
+          if (!client.value.trim()) get<HTMLDetailsElement>('githubNativeAdvanced').open = true;
+          throw new Error(result.error);
+        }
         code.textContent = result.data.userCode;
         code.hidden = false;
         poll(version, result.data.pollAfterMs);
@@ -137,7 +140,8 @@ export function initNativeGitHubPicker(api: Partial<NativeApi>, url: HTMLInputEl
     open() {
       if (!supported) return;
       stop(); active = true; linking = false;
-      code.hidden = true; code.textContent = ''; token.value = ''; search.value = '';
+      code.hidden = true; code.textContent = ''; token.value = ''; search.value = ''; client.value = '';
+      get<HTMLDetailsElement>('githubNativeAdvanced').open = false;
       setAccount(null); setBusy(false);
       void perform(async version => {
         const result = await api.githubStatus!();

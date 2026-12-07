@@ -105,3 +105,12 @@ it('device sign-in returns only the user code, respects polling interval and sto
   network.mockResolvedValueOnce(json({ id: 7, login: 'owner' }));
   expect(await g.pollNativeGitHubSignIn()).toEqual({ state: 'connected', account: { accountId: 7, login: 'owner', kind: 'app' } });
 });
+
+it('uses a public build-time app ID when none is typed and rejects unconfigured builds', async () => {
+  const g = await import('../src/main/github-native.js');
+  expect(g.resolveNativeGitHubClientId('', 'Iv1.1234567890abcdef')).toBe('Iv1.1234567890abcdef');
+  expect(g.resolveNativeGitHubClientId(' Iv1.abcdef0123456789 ', 'Iv1.1234567890abcdef')).toBe('Iv1.abcdef0123456789');
+  expect(() => g.resolveNativeGitHubClientId('', '')).toThrow(/no registered GitHub App client ID/);
+  expect(() => g.resolveNativeGitHubClientId('', 'not a client id')).toThrow();
+  expect(network).not.toHaveBeenCalled();
+});

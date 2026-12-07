@@ -1495,7 +1495,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   // Native GitHub account credentials never cross out of the main process.
   handle('github:status', async () => nativeGitHubStatus());
   handle('github:device-start', async payload => {
-    const { clientId } = z.object({ clientId: z.string().min(10).max(100) }).strict().parse(payload);
+    const { clientId } = z.object({ clientId: z.string().max(100).default('') }).strict().parse(payload);
     const attempt = await beginNativeGitHubSignIn(clientId);
     await shell.openExternal('https://github.com/login/device');
     return attempt;
