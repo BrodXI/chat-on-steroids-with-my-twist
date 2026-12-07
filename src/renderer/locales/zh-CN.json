@@ -4128,5 +4128,8 @@
   "Issues": "议题",
   "Workflows": "工作流",
   "Workflow runs": "工作流运行",
-  "Releases": "发行版"
+  "Releases": "发行版",
+  "Completion watches": "完成监视",
+  "Failed logs": "失败日志",
+  "Details": "详情"
 }

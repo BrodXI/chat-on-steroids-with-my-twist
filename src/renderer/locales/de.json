@@ -4213,5 +4213,8 @@
   "Issues": "Issues",
   "Workflows": "Workflows",
   "Workflow runs": "Workflow-Ausführungen",
-  "Releases": "Releases"
+  "Releases": "Releases",
+  "Completion watches": "Abschlussüberwachung",
+  "Failed logs": "Fehlerprotokolle",
+  "Details": "Details"
 }

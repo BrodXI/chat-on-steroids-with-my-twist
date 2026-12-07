@@ -4128,5 +4128,8 @@
   "Issues": "Issue",
   "Workflows": "ワークフロー",
   "Workflow runs": "ワークフロー実行",
-  "Releases": "リリース"
+  "Releases": "リリース",
+  "Completion watches": "完了監視",
+  "Failed logs": "失敗ログ",
+  "Details": "詳細"
 }

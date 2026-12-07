@@ -4383,5 +4383,8 @@
   "Issues": "Задачи",
   "Workflows": "Рабочие процессы",
   "Workflow runs": "Запуски рабочих процессов",
-  "Releases": "Релизы"
+  "Releases": "Релизы",
+  "Completion watches": "Отслеживание завершения",
+  "Failed logs": "Журналы ошибок",
+  "Details": "Подробности"
 }

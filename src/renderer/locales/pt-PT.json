@@ -4298,5 +4298,8 @@
   "Issues": "Issues",
   "Workflows": "Fluxos de trabalho",
   "Workflow runs": "Execuções de fluxos de trabalho",
-  "Releases": "Versões"
+  "Releases": "Versões",
+  "Completion watches": "Monitorizações de conclusão",
+  "Failed logs": "Registos de falhas",
+  "Details": "Detalhes"
 }

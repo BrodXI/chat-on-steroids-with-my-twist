@@ -4128,5 +4128,8 @@
   "Issues": "議題",
   "Workflows": "工作流程",
   "Workflow runs": "工作流程執行",
-  "Releases": "發行版本"
+  "Releases": "發行版本",
+  "Completion watches": "完成監視",
+  "Failed logs": "失敗記錄",
+  "Details": "詳細資料"
 }

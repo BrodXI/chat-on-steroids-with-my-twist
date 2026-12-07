@@ -4128,5 +4128,8 @@
   "Issues": "Vấn đề",
   "Workflows": "Quy trình làm việc",
   "Workflow runs": "Lượt chạy quy trình",
-  "Releases": "Bản phát hành"
+  "Releases": "Bản phát hành",
+  "Completion watches": "Theo dõi hoàn thành",
+  "Failed logs": "Nhật ký lỗi",
+  "Details": "Chi tiết"
 }

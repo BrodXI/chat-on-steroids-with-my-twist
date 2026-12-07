@@ -4213,5 +4213,8 @@
   "Issues": "Sorunlar",
   "Workflows": "İş akışları",
   "Workflow runs": "İş akışı çalıştırmaları",
-  "Releases": "Sürümler"
+  "Releases": "Sürümler",
+  "Completion watches": "Tamamlanma izlemeleri",
+  "Failed logs": "Hata günlükleri",
+  "Details": "Ayrıntılar"
 }
