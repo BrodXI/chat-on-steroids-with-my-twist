@@ -4104,7 +4104,7 @@
   "Search repositories": "Tìm kho lưu trữ",
   "Allow AI to commit on cos/ branches and open draft pull requests": "Cho phép AI commit vào nhánh cos/ và mở pull request nháp",
   "Allow AI to dispatch, retry and cancel GitHub Actions": "Cho phép AI chạy, thử lại và hủy GitHub Actions",
-  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "Quyền không được chọn là chỉ đọc. Có thể liên kết lại kho lưu trữ hiện có tại đây để thay đổi quyền.",
+  "Connecting a repository grants CoS access to all supported GitHub operations for that repository, including commits on cos/ branches, draft pull requests and workflow actions. GitHub account permissions and CoS Read-only mode still apply. Re-link an existing restricted or URL-only project here to enable native access.": "Khi kết nối một kho lưu trữ, CoS có quyền truy cập tất cả thao tác GitHub được hỗ trợ cho kho đó, bao gồm commit trên các nhánh cos/, pull request nháp và thao tác quy trình làm việc. Quyền của tài khoản GitHub và chế độ chỉ đọc của CoS vẫn được áp dụng. Hãy liên kết lại tại đây dự án bị giới hạn hoặc chỉ có URL để bật quyền truy cập GitHub gốc.",
   "Without a native account, you can still use the connected GitHub tool.": "Nếu không có tài khoản tích hợp, bạn vẫn có thể dùng công cụ GitHub đã kết nối.",
   "GitHub repositories": "Kho lưu trữ GitHub"
 }

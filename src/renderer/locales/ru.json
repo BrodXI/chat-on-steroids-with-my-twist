@@ -4359,7 +4359,7 @@
   "Search repositories": "Поиск репозиториев",
   "Allow AI to commit on cos/ branches and open draft pull requests": "Разрешить ИИ создавать коммиты в ветках cos/ и открывать черновики pull request",
   "Allow AI to dispatch, retry and cancel GitHub Actions": "Разрешить ИИ запускать, повторять и отменять GitHub Actions",
-  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "Неотмеченные разрешения доступны только для чтения. Здесь можно повторно связать существующие репозитории и изменить разрешения.",
+  "Connecting a repository grants CoS access to all supported GitHub operations for that repository, including commits on cos/ branches, draft pull requests and workflow actions. GitHub account permissions and CoS Read-only mode still apply. Re-link an existing restricted or URL-only project here to enable native access.": "При подключении репозитория CoS получает доступ ко всем поддерживаемым операциям GitHub в этом репозитории, включая коммиты в ветки cos/, черновики pull request и действия с рабочими процессами. Разрешения аккаунта GitHub и режим только чтения CoS по-прежнему действуют. Повторно привяжи здесь существующий проект с ограничениями или только с URL, чтобы включить нативный доступ.",
   "Without a native account, you can still use the connected GitHub tool.": "Без встроенной учётной записи можно по-прежнему использовать подключённый инструмент GitHub.",
   "GitHub repositories": "Репозитории GitHub"
 }

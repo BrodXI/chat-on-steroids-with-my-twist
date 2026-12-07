@@ -4104,7 +4104,7 @@
   "Search repositories": "저장소 검색",
   "Allow AI to commit on cos/ branches and open draft pull requests": "AI가 cos/ 브랜치에 커밋하고 초안 풀 리퀘스트를 열도록 허용",
   "Allow AI to dispatch, retry and cancel GitHub Actions": "AI가 GitHub Actions를 실행, 재시도 및 취소하도록 허용",
-  "Unchecked permissions are read-only. Existing repositories can be re-linked here to change permissions.": "선택하지 않은 권한은 읽기 전용입니다. 기존 저장소를 여기에서 다시 연결해 권한을 변경할 수 있습니다.",
+  "Connecting a repository grants CoS access to all supported GitHub operations for that repository, including commits on cos/ branches, draft pull requests and workflow actions. GitHub account permissions and CoS Read-only mode still apply. Re-link an existing restricted or URL-only project here to enable native access.": "저장소를 연결하면 CoS는 해당 저장소에서 지원되는 모든 GitHub 작업에 액세스할 수 있습니다. 여기에는 cos/ 브랜치 커밋, 초안 풀 리퀘스트, 워크플로 작업이 포함됩니다. GitHub 계정 권한과 CoS 읽기 전용 모드는 계속 적용됩니다. 기존의 제한된 프로젝트 또는 URL만 연결된 프로젝트를 여기에서 다시 연결하면 네이티브 액세스가 활성화됩니다.",
   "Without a native account, you can still use the connected GitHub tool.": "네이티브 계정 없이도 연결된 GitHub 도구를 사용할 수 있습니다.",
   "GitHub repositories": "GitHub 저장소"
 }
