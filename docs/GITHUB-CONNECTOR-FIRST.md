@@ -4,9 +4,22 @@ GitHub-only projects store a repository URL and use ChatGPT's connected GitHub t
 
 Native automation retains the existing scoped workflow dispatch, retry, cancellation, and completion watches. The ChatGPT connector is independently authorized and may support additional GitHub operations. A GitHub Actions watch for a URL-only project still uses the authenticated GitHub CLI, and a previously bound watch retains its saved account and repository identity.
 
+## GitHub CLI (recommended for automation)
+
+New GitHub-project chats, including workers and a project-change note, receive the exact project URL and instructions to use ChatGPT's GitHub connector first, then check for an installed and authenticated GitHub CLI when command access is allowed. This does not install software, start a process during prompt preparation, or require a local checkout. The agent is instructed to scope every remote command to the exact project and respect read-only and command restrictions.
+
+For a beginner, open a terminal on the computer running CoS:
+
+1. Windows: `winget install --id GitHub.cli --exact` in PowerShell or Windows Terminal. macOS: `brew install gh` if Homebrew is installed. For other systems or missing package managers, follow the installer instructions at https://cli.github.com/.
+2. Reopen the terminal and run `gh --version`. If CoS still cannot find it, restart CoS to refresh its PATH.
+3. Run `gh auth status --hostname github.com`. If not signed in, run `gh auth login --hostname github.com --web --git-protocol https` and follow GitHub's browser authorization prompts. Do not share the device code or token in chat.
+4. Confirm login and verify the exact repository with `gh repo view github.com/OWNER/REPO --json nameWithOwner,isPrivate,defaultBranchRef`. Select the correct account or request repository/SSO access if needed.
+
+Use `--repo github.com/OWNER/REPO` for remote commands supporting that flag, and explicit `repos/OWNER/REPO/...` paths with `gh api --hostname github.com`. Register a completion watch for the exact Actions run URL. These are agent instructions, not a new CLI sandbox or permission system; existing CoS command restrictions and GitHub authorization still apply. A separate GitHub App registration is not needed for this recommended workflow.
+
 ## Register a dedicated GitHub App (one time per distribution)
 
-A GitHub account owner must register the app at https://github.com/settings/apps/new before a branded build can offer sign-in with no manually entered client ID.
+This alternative is optional and not required for the recommended CLI workflow. A GitHub account owner must register the app at https://github.com/settings/apps/new before a branded build can offer sign-in with no manually entered client ID.
 
 1. Give the app a unique name and the project's public homepage; enable device flow, disable webhooks if unused, and enable expiration of user access tokens.
 2. Grant repository Metadata (read, automatically required), Actions (read/write), Contents (read/write for optional native branch commits), and Pull requests (read/write for optional draft PRs). Do not grant administration, secrets, or organization access. GitHub App permissions and repository installation selection cap the user token.
