@@ -19,7 +19,7 @@ import { appearanceSchema } from './appearance-schema.js';
 import { mergeAppearance } from '../shared/appearance.js';
 import { prepareSessionPrompt, prepareSkillFollowup } from './session/prompt.js';
 import { importSkillFile, importSkillPackage, listManagedSkills, listSkills, managedSkillDirectory, removeSkill, setManagedSkillEnabled } from './skills.js';
-import { githubCli, githubDashboardUrl } from './github-cli.js';
+import { githubCli, githubDashboardUrl, githubWorkflowActionSchema } from './github-cli.js';
 import { parseGitHubRepository } from './github-project.js';
 import { beginNativeGitHubSignIn, pollNativeGitHubSignIn, cancelNativeGitHubSignIn, connectNativeGitHubToken, disconnectNativeGitHub, nativeGitHubStatus, nativeGitHubRepositories, nativeGitHubBinding } from './github-native.js';
 import { checkGitHubSkillUpdates, importGitHubSkill, linkGitHubSkill, updateGitHubSkill } from './skill-github.js';
@@ -117,7 +117,7 @@ import type { WorkerWorktreeCleanupOffer } from '../shared/session.js';
 import { unifiedExecManager } from './codex/manager.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import { RESERVED_ROOT_NAMES, uniqueRootName, validateNewRoot, SandboxError, resolvePath } from './sandbox.js';
-import { addGitHubProject, addProject, addRemoteProject, createChatgptProjectFor, linkChatgptProject, unlinkChatgptProject, expireArmedProjectCreates, getSessionProject, listProjects, localProjectPath, moveChatWithGroup, onProjectLinkChange, projectWorkspace, relatedFolderViews, removeProject, renameGitHubProject, retryProjectCreate, setProjectColor, setProjectSecretsShieldOff, setRelatedFolders, syncChatgptProjects } from './projects.js';
+import { addGitHubProject, addProject, addRemoteProject, createChatgptProjectFor, linkChatgptProject, unlinkChatgptProject, expireArmedProjectCreates, getSessionProject, listProjects, localProjectPath, moveChatWithGroup, onProjectLinkChange, projectWorkspace, relatedFolderViews, removeProject, renameGitHubProject, retryProjectCreate, setProjectColor, setProjectSecretsShieldOff, setRelatedFolders, syncChatgptProjects, setGitHubDevelopmentContext } from './projects.js';
 import { createProjectEntry, listProjectDirectory, previewProjectFile, projectFileTarget, renameProjectEntry, revalidateProjectFileTarget, saveProjectTextFile, serverFileSnapshot } from './project-files.js';
 import { ProjectFileWatchSet } from './project-file-watcher.js';
 import { ProjectGitWatchSet, readProjectGitDiff, readProjectGitSnapshot } from './project-git.js';
@@ -1549,7 +1549,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     if (project.githubCli && project.githubCli.accountId !== accountId) throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
     const result = await githubCli.dashboard(project.github, accountId, project.githubCli?.repositoryId ?? project.githubNative?.repositoryId);
     const { listProjectGitHubWatches } = await import('./prompt-watches.js');
-    return { ...result, watches: await listProjectGitHubWatches(project.id, project.github) };
+    return { ...result, watches: await listProjectGitHubWatches(project.id, project.github, { accountId, repositoryId: result.repository.id }) };
   });
   githubUi('github-cli:run-details', async payload => {
     const { projectId, accountId, runId, includeLog } = z.object({ projectId: z.string().uuid(), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), runId: z.string().regex(/^[1-9]\d{0,19}$/), includeLog: z.boolean() }).strict().parse(payload);
@@ -1558,6 +1558,59 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     if (project.githubCli && project.githubCli.accountId !== accountId) throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
     return githubCli.runDiagnostics(project.github, accountId, project.githubCli?.repositoryId ?? project.githubNative?.repositoryId, runId, includeLog);
   });
+  const cliProjectAccount = { projectId: z.string().uuid(), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) };
+  const verifiedCliProject = async (projectId: string, accountId: number) => {
+    const project = (await listProjects()).find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
+    if (!project?.github || !project.githubCli || project.githubCli.accountId !== accountId)
+      throw new Error('GitHub account changed. Reconnect this project to continue.');
+    return { project, url: project.github, binding: project.githubCli };
+  };
+  const confirmingWorkflowProjects = new Set<string>();
+  githubUi('github-cli:workflow-action', async payload => {
+    const { projectId, accountId, action } = z.object({ ...cliProjectAccount, action: githubWorkflowActionSchema }).strict().parse(payload);
+    const initial = await verifiedCliProject(projectId, accountId);
+    const window = getWindow();
+    if (!window || window.isDestroyed() || confirmingWorkflowProjects.has(projectId))
+      throw new Error('GitHub workflow action is no longer available. Refresh and try again.');
+    confirmingWorkflowProjects.add(projectId);
+    try {
+      // A native confirmation cannot be fabricated by a renderer IPC caller. Do not trust remote
+      // workflow names or titles in the confirmation; show the canonical repository and exact target.
+      const description = action.kind === 'dispatch'
+        ? mainText('Run workflow') + ' #' + action.workflowId + ' · ' + action.branch
+        : mainText(action.kind === 'retry_failed' ? 'Retry failed jobs' : 'Cancel run') + ' #' + action.runId + ' · #' + action.runAttempt;
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'warning', message: mainText('Confirm GitHub workflow action'),
+        detail: initial.url + '\n' + description + '\n' + 'GitHub account #' + accountId,
+        buttons: [mainText('Cancel'), mainText('Confirm')], defaultId: 0, cancelId: 0, noLink: true
+      });
+      if (response !== 1) return { state: 'cancelled' as const };
+      const current = await verifiedCliProject(projectId, accountId);
+      if (window.isDestroyed() || getWindow() !== window || current.url !== initial.url || current.binding.repositoryId !== initial.binding.repositoryId)
+        throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+      return await githubCli.workflowAction(current.url, current.binding, action);
+    } finally { confirmingWorkflowProjects.delete(projectId); }
+  });
+  githubUi('github-cli:run-artifacts', async payload => {
+    const { projectId, accountId, runId } = z.object({ ...cliProjectAccount, runId: z.string().regex(/^[1-9]\d{0,15}$/) }).strict().parse(payload);
+    const { url, binding } = await verifiedCliProject(projectId, accountId);
+    return githubCli.runArtifacts(url, binding, runId);
+  });
+  githubUi('github-cli:context', async payload => {
+    const { projectId, accountId, kind, ref } = z.object({ ...cliProjectAccount, kind: z.enum(['branch', 'commit', 'pull', 'issue']), ref: z.string().min(1).max(300) }).strict().parse(payload);
+    const { url, binding } = await verifiedCliProject(projectId, accountId);
+    const context = await githubCli.verifyDevelopmentContext(url, binding, kind, ref);
+    const project = await setGitHubDevelopmentContext(projectId, context);
+    push('session:changed');
+    return project;
+  });
+  githubUi('github-cli:context-clear', async payload => {
+    const { projectId, accountId } = z.object(cliProjectAccount).strict().parse(payload);
+    const { binding } = await verifiedCliProject(projectId, accountId);
+    const project = await setGitHubDevelopmentContext(projectId, undefined, binding);
+    push('session:changed');
+    return project;
+  });
   githubUi('github-cli:dashboard-open', async payload => {
     const { projectId, section, ref } = z.object({ projectId: z.string().uuid(), section: z.enum(['repository', 'branches', 'commits', 'pulls', 'issues', 'workflows', 'runs', 'releases']), ref: z.string().max(500).optional() }).strict().parse(payload);
     const project = (await listProjects()).find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
@@ -1565,8 +1618,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     await shell.openExternal(githubDashboardUrl(project.github, section, ref));
   });
   githubUi('projects:github-add', async payload => {
-    const { url, accountId } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
+    const { url, accountId, expectedRepositoryId } = z.object({
+      url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      expectedRepositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()
+    }).strict().parse(payload);
     const { repository, binding } = await githubCli.verifyRepository(url, accountId);
+    if (expectedRepositoryId !== undefined && expectedRepositoryId !== binding.repositoryId)
+      throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
     const project = await addGitHubProject(repository.url, undefined, binding);
     push('session:changed');
     return project;

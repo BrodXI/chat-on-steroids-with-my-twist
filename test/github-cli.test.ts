@@ -54,6 +54,8 @@ it('watches exact account and repo IDs and refuses replacement repositories', as
   runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success({ status: 'completed', conclusion: 'success' })).mockResolvedValueOnce(success(user));
   expect(await service.inspectRun(repo.html_url, binding, '1234')).toEqual({ status: 'completed', conclusion: 'success' });
   expect(runner.mock.calls[2]?.[0]).toContain('repos/Owner/Private/actions/runs/1234');
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success({ status: 'completed', conclusion: 'success', runAttempt: 2 })).mockResolvedValueOnce(success(user));
+  expect(await service.inspectRun(repo.html_url, binding, '1234')).toEqual({ status: 'completed', conclusion: 'success', runAttempt: 2 });
   runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success({ ...repo, id: 43 }));
   await expect(service.inspectRun(repo.html_url, binding, '1234')).rejects.toThrow(/identity changed/);
 });
@@ -149,4 +151,96 @@ it('rejects invalid repository pages even when called outside IPC', async () => 
   runner.mockResolvedValueOnce(success(user));
   await expect(service.repositories(7, 0)).rejects.toThrow(/Invalid GitHub repository page/);
   expect(runner).toHaveBeenCalledTimes(1);
+});
+
+const binding = { accountId: 7, repositoryId: 42 };
+const run = { id: 1234, repositoryId: 42, status: 'completed', conclusion: 'failure', runAttempt: 2 };
+const sha = 'a'.repeat(40);
+
+it('dispatches only an active workflow on the verified branch and checks account before and after POST', async () => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success({ id: 99, state: 'active' })).mockResolvedValueOnce(success({ name: 'feature/topic', sha }))
+    .mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(null)).mockResolvedValueOnce(success(user));
+  expect(await service.workflowAction(repo.html_url, binding, { kind: 'dispatch', workflowId: '99', branch: 'feature/topic' })).toEqual({ state: 'accepted' });
+  expect(runner.mock.calls[3]?.[0]).toContain('repos/Owner/Private/branches/feature%2Ftopic');
+  expect(runner.mock.calls[5]?.[0]).toEqual(['api', '--hostname', 'github.com', '--method', 'POST', 'repos/Owner/Private/actions/workflows/99/dispatches', '--raw-field', 'ref=feature/topic']);
+});
+
+it.each([
+  { ...run, runAttempt: 3 }, { ...run, conclusion: 'success' },
+  { ...run, id: 1235 }, { ...run, repositoryId: 43 }, { ...run, status: 'in_progress' }
+])('rejects retry if the exact run or eligible attempt changed (%j)', async changed => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(changed));
+  await expect(service.workflowAction(repo.html_url, binding, { kind: 'retry_failed', runId: '1234', runAttempt: 2 })).rejects.toThrow(/no longer available/);
+  expect(runner.mock.calls.some(([args]) => args.includes('POST'))).toBe(false);
+});
+
+it('retries only the failed jobs of the exact completed run and never retries an ambiguous POST', async () => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(run))
+    .mockResolvedValueOnce(success(user)).mockResolvedValueOnce(denied);
+  await expect(service.workflowAction(repo.html_url, binding, { kind: 'retry_failed', runId: '1234', runAttempt: 2 })).rejects.toThrow(/could not be confirmed/);
+  expect(runner.mock.calls.filter(([args]) => args.includes('POST'))).toEqual([[['api','--hostname','github.com','--method','POST','repos/Owner/Private/actions/runs/1234/rerun-failed-jobs']]]);
+});
+
+it('cancels only a currently cancellable run; account changes before POST block the mutation', async () => {
+  const { runner, service } = make();
+  const active = { ...run, status: 'in_progress', conclusion: null };
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(active))
+    .mockResolvedValueOnce(success({ id: 8, login: 'other' }));
+  await expect(service.workflowAction(repo.html_url, binding, { kind: 'cancel_run', runId: '1234', runAttempt: 2 })).rejects.toThrow(/account changed/);
+  expect(runner.mock.calls.some(([args]) => args.includes('POST'))).toBe(false);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(active))
+    .mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(null)).mockResolvedValueOnce(success(user));
+  expect(await service.workflowAction(repo.html_url, binding, { kind: 'cancel_run', runId: '1234', runAttempt: 2 })).toEqual({ state: 'accepted' });
+  expect(runner).toHaveBeenCalledWith(['api','--hostname','github.com','--method','POST','repos/Owner/Private/actions/runs/1234/cancel']);
+});
+
+it('rejects malformed actions and replacement repositories before mutation', async () => {
+  const { runner, service } = make();
+  await expect(service.workflowAction(repo.html_url, binding, { kind: 'dispatch', workflowId: '99', branch: '../main' })).rejects.toThrow();
+  expect(runner).not.toHaveBeenCalled();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success({ ...repo, id: 43 }));
+  await expect(service.workflowAction(repo.html_url, binding, { kind: 'cancel_run', runId: '1234', runAttempt: 2 })).rejects.toThrow(/identity changed/);
+  expect(runner).toHaveBeenCalledTimes(2);
+});
+
+it('reads bounded artifact metadata without downloading archives and rejects wrong-account results', async () => {
+  const { runner, service } = make();
+  const artifacts = [{ id: 3, name: 'package.zip', sizeBytes: 1024, expired: false, expiresAt: null }];
+  const data = { total_count: 21, artifacts };
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(run))
+    .mockResolvedValueOnce(success(data)).mockResolvedValueOnce(success(user));
+  expect(await service.runArtifacts(repo.html_url, binding, '1234')).toEqual({ artifacts, more: true });
+  expect(runner.mock.calls[3]?.[0]).toContain('repos/Owner/Private/actions/runs/1234/artifacts?per_page=20');
+  expect(runner.mock.calls.every(([args]) => args.includes('GET'))).toBe(true);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(run))
+    .mockResolvedValueOnce(success(data)).mockResolvedValueOnce(success({ id: 8, login: 'other' }));
+  await expect(service.runArtifacts(repo.html_url, binding, '1234')).rejects.toThrow(/account changed/);
+});
+
+it('verifies branch and immutable commit context, and does not treat a fork PR branch as local', async () => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success({ name: 'feature/topic', sha })).mockResolvedValueOnce(success(user));
+  expect(await service.verifyDevelopmentContext(repo.html_url, binding, 'branch', 'feature/topic')).toMatchObject({ ...binding, kind: 'branch', ref: 'feature/topic', branch: 'feature/topic', headSha: sha });
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success({ sha })).mockResolvedValueOnce(success(user));
+  expect(await service.verifyDevelopmentContext(repo.html_url, binding, 'commit', sha)).toMatchObject({ kind: 'commit', headSha: sha });
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success({ number: 12, sha, branch: 'main', headRepositoryId: 51, baseRepositoryId: 42 })).mockResolvedValueOnce(success(user));
+  const pr = await service.verifyDevelopmentContext(repo.html_url, binding, 'pull', '12');
+  expect(pr).toMatchObject({ kind: 'pull', ref: '12', headSha: sha });
+  expect(pr.branch).toBeUndefined();
+});
+
+it('rejects invalid context references, PRs disguised as issues and stale account proof', async () => {
+  const { runner, service } = make();
+  await expect(service.verifyDevelopmentContext(repo.html_url, binding, 'branch', '../bad')).rejects.toThrow(/Invalid GitHub development context/);
+  expect(runner).not.toHaveBeenCalled();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success({ number: 12, isPull: true }));
+  await expect(service.verifyDevelopmentContext(repo.html_url, binding, 'issue', '12')).rejects.toThrow(/context changed/);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success({ number: 12, isPull: false })).mockResolvedValueOnce(success({ id: 8, login: 'other' }));
+  await expect(service.verifyDevelopmentContext(repo.html_url, binding, 'issue', '12')).rejects.toThrow(/account changed/);
 });

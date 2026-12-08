@@ -12,7 +12,22 @@ export interface GitHubCliBinding { accountId: number; repositoryId: number }
 export interface GitHubCliRepoPage { repositories: import('./github-native.js').GitHubRepoChoice[]; hasMore: boolean }
 
 export type GitHubDashboardSection = 'branches' | 'commits' | 'pulls' | 'issues' | 'workflows' | 'runs' | 'releases';
-export interface GitHubDashboardRow { label: string; detail: string; ref: string }
+export interface GitHubDashboardRow {
+  label: string; detail: string; ref: string;
+  state?: string; status?: string; conclusion?: string | null; runAttempt?: number;
+}
+export type GitHubWorkflowAction =
+  | { kind: 'dispatch'; workflowId: string; branch: string }
+  | { kind: 'retry_failed' | 'cancel_run'; runId: string; runAttempt: number };
+export type GitHubWorkflowActionResult = { state: 'accepted' | 'cancelled' };
+export interface GitHubRunArtifact {
+  id: number; name: string; sizeBytes: number; expired: boolean; expiresAt: string | null;
+}
+export interface GitHubRunArtifacts { artifacts: GitHubRunArtifact[]; more: boolean }
+export type GitHubDevelopmentContext = {
+  accountId: number; repositoryId: number; kind: 'branch' | 'commit' | 'pull' | 'issue';
+  ref: string; headSha?: string; branch?: string; verifiedAt: number;
+};
 export interface GitHubDashboardGroup { section: GitHubDashboardSection; rows: GitHubDashboardRow[]; unavailable: boolean }
 export interface GitHubCliDashboard {
   repository: import('./github-native.js').GitHubRepoChoice;
