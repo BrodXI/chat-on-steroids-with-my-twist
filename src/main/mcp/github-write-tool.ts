@@ -26,7 +26,12 @@ export function registerNativeGitHubWrite(reg: SurfaceRegistrar): void {
     const selected = await githubScope(reg.sessionToolsLive, reg.ctx.readOnly, permission);
     if (!selected) return failIdentity('A proven current CoS chat is required for native GitHub access.');
     if (selected.provider === 'cli') {
-      const revalidate = async () => { await recheckGitHubScope(reg.sessionToolsLive, reg.ctx.readOnly, permission, selected); };
+      const revision = githubCli.authorityRevision;
+      const revalidate = async () => {
+        await recheckGitHubScope(reg.sessionToolsLive, reg.ctx.readOnly, permission, selected);
+        if (githubCli.authorityRevision !== revision)
+          throw new Error('GitHub account changed. Inspect repository state before retrying.');
+      };
       if (input.action === 'dispatch') {
         if (Object.keys(input.inputs).length) return fail('CLI workflow dispatch does not support custom inputs. Use the connected ChatGPT GitHub tool or GitHub browser.');
         await githubCli.workflowAction(selected.url, selected.binding,

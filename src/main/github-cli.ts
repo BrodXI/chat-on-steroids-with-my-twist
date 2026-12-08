@@ -150,6 +150,7 @@ export class GitHubCliService {
   private attempt: Attempt | null = null;
   private chain: Promise<unknown> = Promise.resolve();
   private revision = 0;
+  private loginCancellation = 0;
   /** Invalidates in-flight local authorization proofs across app-controlled account transitions. */
   get authorityRevision(): number { return this.revision; }
   constructor(private readonly runner: Runner = run, private readonly launcher: Launcher = launch) {}
@@ -257,20 +258,27 @@ export class GitHubCliService {
   /** Account-bound read capability for the Core tools only. Each request is independently
    * serialized and rechecks the catalog and GitHub account before and after returning data. */
   async coreReadRepository(input: string, binding: GitHubCliBinding, revalidate: () => Promise<void>) {
+    const revision = this.authorityRevision;
+    const checkRevision = () => {
+      if (this.authorityRevision !== revision) throw new Error('GitHub account changed. Refresh and select the repository again.');
+    };
     const verified = await this.verifyRepository(input, binding.accountId);
     if (verified.binding.repositoryId !== binding.repositoryId)
       throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
     await revalidate();
+    checkRevision();
     return {
       info: verified.repository,
       get: <T extends z.ZodType>(suffix: string, schema: T): Promise<z.output<T>> => this.serial(async () => {
         const safeSuffix = coreReadSuffix(suffix);
+        checkRevision();
         const endpoint = await this.boundRepository(input, binding);
         await revalidate();
         const result = json(await this.runner(['api', '--hostname', host, '--method', 'GET', endpoint + safeSuffix]), schema);
         await this.boundRepository(input, binding);
         await this.assertAccount(binding.accountId);
         await revalidate();
+        checkRevision();
         return result;
       })
     };
@@ -459,7 +467,9 @@ export class GitHubCliService {
     });
   }
   startLogin(): Promise<GitHubCliLogin> {
-    return this.serial(async () => this.beginLogin());
+    const cancellation = this.loginCancellation;
+    // Closing the window or quitting can cancel a sign-in still queued behind a read.
+    return this.serial(async () => cancellation === this.loginCancellation ? this.beginLogin() : { state: 'failed' });
   }
   private beginLogin(): GitHubCliLogin {
     if (this.attempt?.state === 'pending') return { state: 'pending', attemptId: this.attempt.id, userCode: this.attempt.code };
@@ -500,6 +510,7 @@ export class GitHubCliService {
     });
   }
   cancelLogin(id?: string): void {
+    if (!id) ++this.loginCancellation;
     const attempt = this.attempt;
     if (!attempt || (id && id !== attempt.id)) return;
     this.attempt = null;

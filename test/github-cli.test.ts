@@ -333,3 +333,29 @@ it('revalidates local project authority before any Core read and before exposing
   revalidate.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Chat moved'));
   await expect(scoped.get('/branches?per_page=25&page=1', z.unknown())).rejects.toThrow(/Chat moved/);
 });
+
+it('does not launch queued device login after an unconditional window-close or quit cancellation', async () => {
+  const runner = vi.fn(async (_args: string[]) => success(null));
+  const launch = vi.fn(() => ({ cancel: vi.fn() }));
+  const service = new GitHubCliService(runner, launch);
+  const queued = service.startLogin();
+  service.cancelLogin();
+  expect(await queued).toEqual({ state: 'failed' });
+  expect(launch).not.toHaveBeenCalled();
+  expect(await service.startLogin()).toMatchObject({ state: 'pending' });
+  expect(launch).toHaveBeenCalledOnce();
+  service.cancelLogin();
+});
+
+it('invalidates a Core read capability after an app-controlled account transition even if the same account returns', async () => {
+  const { runner, service } = make();
+  const revalidate = vi.fn(async () => undefined);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(user));
+  const scoped = await service.coreReadRepository(repo.html_url, binding, revalidate);
+  runner.mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success(ready)).mockResolvedValueOnce(success(user))
+    .mockResolvedValueOnce(success(null)).mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success(ready)).mockResolvedValueOnce(success(user));
+  await service.switchAccount('owner');
+  const before = runner.mock.calls.length;
+  await expect(scoped.get('/branches?per_page=25&page=1', z.unknown())).rejects.toThrow(/account changed/);
+  expect(runner).toHaveBeenCalledTimes(before);
+});
