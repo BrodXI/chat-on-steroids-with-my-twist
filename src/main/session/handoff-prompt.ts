@@ -48,6 +48,7 @@ export function nativeHandoffPrompt(
     'material. Write it so an agent who reads only your brief can carry on correctly.\n\n' +
     `${briefInstructions}\n\n` +
     (includeToolCalls ? '' : 'Tool-detail setting: preserve verified outcomes and distinguish them from claims, but omit raw tool-call arguments and result bodies from the brief. Do not copy tool transcripts. This setting controls the brief, not the history you already saw.\n\n') +
+    'Tell the replacement agent where recorded history must be consulted for missing exact requirements, evidence or pending work. The same session supports history_read after the move.\n\n' +
     'Your reply to this message must be the brief itself and nothing else: no preamble, no closing remark, no ' +
     'question back, and no tool calls. The app reads this reply, stores it, and opens the fresh chat with it.'
   );

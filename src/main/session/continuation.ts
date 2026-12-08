@@ -69,6 +69,8 @@ import { writeDurableNow, writeDurableSoon } from '../durable.js';
 import { retireCompactedSchedule } from '../scheduled-runs.js';
 import { retireUnsentCompactedScheduledInputs } from './input.js';
 import { handoffContinuationId, handoffMatchesContinuation, prepareHandoff, resumeBootstrapMatches } from './handoff.js';
+import { buildHandoffReplayNotice } from './emergency-history.js';
+import { EMERGENCY_HANDOFF_HEADER, handoffBriefText } from './handoff-notices.js';
 import { ensureHandoffRecorded, recordHandoff, recordNote, rebindConversation } from './recorder.js';
 import { endResumeClaim, noteResumeClaim, noteResumeDispatch, resetResumeGate } from './resume-gate.js';
 import {
@@ -1173,9 +1175,6 @@ export function earlierSummaryNote(createdAt: number): string {
     'history, deployments and running services, and continue from what is actually there.';
 }
 
-/** The plan notice prepareHandoff appends; a reused brief gets the current one instead. */
-const PLAN_NOTICE_HEAD = '\n\nSaved task plan at handoff (reported progress, not verification evidence):\n';
-
 /**
  * Opens a new Compact & Resume from the summary an abandoned one already captured (#1215).
  *
@@ -1201,12 +1200,15 @@ async function usableSummary(sessionId: string, handoffId: string): Promise<{ sa
   const source = saved.provenance?.sourceConversationId;
   const earlier = !!source && source !== session.conversationId;
   if (earlier && !session.chatIds.includes(source)) return null;
-  // New handoffs record the exact boundary. A model can quote a notice heading in its
-  // own brief, and a handoff without a plan can still have schedules or GitHub notices.
-  const cut = saved.briefChars ?? saved.text.lastIndexOf(PLAN_NOTICE_HEAD);
-  const written = (cut >= 0 ? saved.text.slice(0, cut) : saved.text).trim();
+  const written = handoffBriefText(saved);
   if (!written) return null;
-  return { saved, brief: earlier ? `${earlierSummaryNote(saved.createdAt)}\n\n${written}` : written };
+  if (!earlier) return { saved, brief: written };
+  const note = earlierSummaryNote(saved.createdAt);
+  // Preserve emergency framing when a previous emergency packet is reused later.
+  const brief = written.startsWith(EMERGENCY_HANDOFF_HEADER)
+    ? EMERGENCY_HANDOFF_HEADER + '\n\n' + note + written.slice(EMERGENCY_HANDOFF_HEADER.length)
+    : note + '\n\n' + written;
+  return { saved, brief };
 }
 
 /** Whether a new chat could start from this saved summary now, open continuations aside. */
@@ -1222,6 +1224,10 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
   const usable = await usableSummary(sessionId, handoffId);
   if (!usable) return null;
   const { saved, brief } = usable;
+  // Do not rely only on the older model's account of work. Recover evidence from
+  // after its exact durable handoff event, including user corrections it could not know.
+  const replay = await buildHandoffReplayNotice(sessionId, saved.id).catch(() =>
+    '\n\nLater recorded activity could not be loaded. Check history_read before repeating work.');
   // Chat B belongs beside chat A: reuse the Project the abandoned run carried, when it is still known.
   const prior = saved.provenance?.continuationId
     ? [...byToken.values()].find((entry) => handoffContinuationId(entry.token) === saved.provenance?.continuationId)
@@ -1237,7 +1243,7 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
     return true;
   });
   if (!marked) return null;
-  const handoff = await attachSummary(entry.token, brief);
+  const handoff = await attachSummary(entry.token, brief + replay);
   if (!handoff) {
     await abortContinuationNow(entry.token, 'the saved summary could not be stored again');
     return null;

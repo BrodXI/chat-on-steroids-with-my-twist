@@ -245,6 +245,57 @@ describe('handoff context integrity', () => {
     } finally { resetDurableForTests(); }
   });
 
+  it('upgrades legacy saved notices without copying stale schedule state', async () => {
+    const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+    const { saveSchedule } = await import('../src/main/scheduled-runs.js');
+    initDurableStore(dir);
+    try {
+      const session = await createSession({ title: 'legacy retry', conversationId: CHAT_A });
+      await saveSchedule({ sessionId: session.id, text: 'Legacy schedule', repeat: { kind: 'daily', at: '21:00' }, until: null });
+      const opened = await openContinuationNow(session.id, CHAT_A);
+      const first = (await attachSummary(opened.token, SAMPLE_BRIEF))!;
+      await abortContinuationNow(opened.token, 'destination failed');
+      const { briefChars: _oldBoundary, ...legacy } = first;
+      await store.saveHandoff(legacy);
+      await saveSchedule({ sessionId: session.id, text: 'Replacement schedule', repeat: { kind: 'daily', at: '21:00' }, until: null });
+      const reopened = await reopenWithHandoffNow(session.id, first.id);
+      const claim = await claimContinuationNow(reopened!.token, 'legacy-destination');
+      expect(claim?.summary).toContain('Replacement schedule');
+      expect(claim?.summary).not.toContain('Legacy schedule');
+    } finally { resetDurableForTests(); }
+  });
+
+  it('reopens a stale summary with newer authored corrections and recorded work', async () => {
+    const { sessionId, token } = await readyContinuation();
+    const saved = (await getSession(sessionId))!.lastHandoffId!;
+    await claimContinuationNow(token, 'page-b');
+    expect(await commitContinuation(token, CHAT_B)).toBe(true);
+    const correction = 'New requirement: preserve the existing private repository.';
+    await store.appendEvent(sessionId, { time: Date.now(), source: 'extension', kind: 'user_message',
+      conversationId: CHAT_B, message: { text: correction, truncated: false, chars: correction.length } });
+    const work = 'The prior candidate was rejected by CI.';
+    await store.appendEvent(sessionId, { time: Date.now(), source: 'extension', kind: 'assistant_message',
+      final: true, message: { text: work, truncated: false, chars: work.length } });
+    const reopened = await reopenWithHandoffNow(sessionId, saved);
+    const claim = await claimContinuationNow(reopened!.token, 'page-c');
+    expect(claim?.summary).toContain('LATER RECORDED WORK');
+    expect(claim?.summary).toContain(correction);
+    expect(claim?.summary).toContain(work);
+    expect(claim?.summary).toContain('not proof of overall completion');
+    expect(await commitContinuation(reopened!.token, CHAT_C)).toBe(true);
+  });
+
+  it('supplements a normal handoff with exact user requirements missing from the model brief', async () => {
+    const session = await createSession({ title: 'authored requirements', conversationId: CHAT_A });
+    const original = 'Use the native connector, preserve all existing tests and never repeat the release.';
+    await store.appendEvent(session.id, { time: Date.now(), source: 'extension', kind: 'user_message',
+      message: { text: original, truncated: false, chars: original.length } });
+    const saved = await prepareHandoff({ sessionId: session.id, text: SAMPLE_BRIEF });
+    expect(saved.text).toContain('Recorded authored requests not quoted verbatim');
+    expect(saved.text).toContain(original);
+    expect(saved.briefChars).toBe(SAMPLE_BRIEF.trim().length);
+  });
+
   it('keeps original and intermediate requests even when many app messages preceded them', async () => {
     const { buildEmergencyHandoff } = await import('../src/main/session/emergency-history.js');
     const session = await createSession({ title: 'many requests', conversationId: CHAT_A });
