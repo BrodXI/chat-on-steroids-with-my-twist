@@ -6687,6 +6687,10 @@ it.each([
   ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: true }, 1],
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false }, 0],
+  ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false, recorderStalled: true }, 1],
+  ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true }, 1],
+  ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true, approval: true }, 0],
+  ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: true, approval: true }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: false }, 1],
   ['assistant-error', null, 1],
   ['silence', { ok: true, draft: false, streaming: true }, 1],
@@ -6713,7 +6717,8 @@ it.each([
   expect(reload).toHaveBeenCalledTimes(reloads);
   const reported = call.mock.calls.map((args: unknown[]) => String(args[0]));
   if ((reason === 'assistant-error' && status?.ok === true && status.streaming !== true &&
-      'assistantError' in status && status.assistantError === false) ||
+      'assistantError' in status && status.assistantError === false &&
+      !('recorderStalled' in status && status.recorderStalled === true) && !('approval' in status && status.approval === true)) ||
       (reason === 'silence' && continueFollows && status?.ok === true && 'assistantError' in status && status.assistantError === true)) {
     expect(reported.some((url) => url.includes('repaired=') && url.includes('repairAction=preserved'))).toBe(true);
     expect(reported.filter((url) => url.includes('repairFailed='))).toHaveLength(0);
@@ -6728,6 +6733,31 @@ it.each([
       );
     }
   }
+});
+
+it.each([
+  { name: 'recorded stall, quiet exact question', expected: true },
+  { name: 'real progress since the report', recent: true, expected: false },
+  { name: 'approval pending', approval: true, expected: false },
+  { name: 'deliberate thinking resumed', deliberate: true, expected: false },
+  { name: 'new question', newQuestion: true, expected: false },
+  { name: 'navigated', moved: true, expected: false },
+  { name: 'user stopped', stopped: true, expected: false },
+  { name: 'final or no recorded stall', unreported: true, expected: false }
+])('classifies recorder stall only while it is still current ($name)', scenario => {
+  const source = readFileSync(new URL('../extension/content.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = source.indexOf('function currentRecorderStall(');
+  const code = source.slice(start, source.indexOf('\n  }', start) + 4);
+  const now = 700_001;
+  const verdict = vm.runInNewContext(code + '\ncurrentRecorderStall()', {
+    alive: true, conversationId: 'chat', turnId: 'turn', stallReported: !scenario.unreported,
+    stopRequestedAt: scenario.stopped ? 1 : 0, lastChangeAt: scenario.recent ? now - 1 : 1,
+    STALL_MS: 600_000, Date: { now: () => now }, openedUserMessageId: 'question',
+    deliberateTurnLive: () => !!scenario.deliberate, userMessagePresent: () => true,
+    CLF_DOM: { conversationId: () => scenario.moved ? 'other' : 'chat',
+      approvalWaiting: () => !!scenario.approval, messages: () => [{ id: scenario.newQuestion ? 'new' : 'question' }] }
+  });
+  expect(verdict).toBe(scenario.expected);
 });
 
 it.each([true, false])('rejects another chat from the repair page check (streaming=%s)', async streaming => {

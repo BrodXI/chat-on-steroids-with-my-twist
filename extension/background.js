@@ -4162,13 +4162,20 @@ async function performBrowserRepairs(repairs, policy) {
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=other-chat`);
           continue;
         }
-        if (status?.ok === true && status.streaming === true &&
-            (reason !== 'assistant-error' || status.assistantError === false)) {
+        // The recorder itself reports a ten-minute stall, which has no native
+        // error card to disappear. A still-current, exact-question stall is not
+        // evidence of a recovered stream, even if ChatGPT retains its Stop button.
+        // Approval is never a stall and must not be interrupted.
+        const stalled = reason === 'assistant-error' && status?.ok === true &&
+          status.recorderStalled === true && status.approval !== true;
+        if (status?.ok === true && (status.approval === true ||
+            (status.streaming === true && !stalled &&
+              (reason !== 'assistant-error' || status.assistantError === false)))) {
           // Not a failure: ChatGPT is answering, and the app says so instead of "Reload failed".
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=streaming${status.approval === true ? '&approval=1' : ''}`);
           continue;
         }
-        if (reason === 'assistant-error' && status?.ok === true && status.assistantError === false) {
+        if (reason === 'assistant-error' && status?.ok === true && status.assistantError === false && !stalled) {
           await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
           continue;
         }

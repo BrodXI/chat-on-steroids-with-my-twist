@@ -647,6 +647,9 @@
       adoptOpenTurn(owner);
       genNode = pageTurn?.node || null;
     }
+    // Actual new work invalidates a previous stall verdict. If the same turn
+    // goes quiet again it may report a new episode; main retains the reload budget.
+    stallReported = false;
     lastChangeAt = Date.now();
     turnProgressRevision++;
     turnProgressSource = source;
@@ -2869,6 +2872,7 @@
     // and waits for it to hold still first. See noteGoalTurn.
     noteGoalTurn(ended, result.outcome, endedTurnId);
     turnStartedAt = 0;
+    if (result.outcome !== 'stalled') stallReported = false;
     unwitnessedGeneration = false;
     genNode = null;
   }
@@ -10420,6 +10424,16 @@
     });
   }
 
+  /** A recorder stall is not a ChatGPT transport banner. Keep the exact local
+   * verdict after a stalled turn settles, but never after new work, a final, Stop,
+   * a new question, or approval. Used only by the existing claimed error repair. */
+  function currentRecorderStall() {
+    return Boolean(alive && conversationId && CLF_DOM.conversationId() === conversationId &&
+      turnId && stallReported && !stopRequestedAt && !CLF_DOM.approvalWaiting() &&
+      Date.now() - lastChangeAt > STALL_MS && !deliberateTurnLive() &&
+      openedUserMessageId && CLF_DOM.messages().filter(userMessagePresent).at(-1)?.id === openedUserMessageId);
+  }
+
   /**
    * When a pickup first found the source answer broken while ChatGPT still showed Stop.
    *
@@ -15203,6 +15217,7 @@
           // Historical failed turns can remain mounted in the DOM and must not authorize a
           // reload of a newer response.
           assistantError,
+          recorderStalled: currentRecorderStall(),
           recorderVersion: RECORDER_VERSION,
           runId: RUN_ID,
           conversationId,
