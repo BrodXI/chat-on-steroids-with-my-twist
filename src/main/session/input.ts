@@ -80,7 +80,12 @@ export const inputArgs = z.object({
    */
   edit: z.object({ messageId: z.string().regex(NATIVE_ID) }).strict().optional(),
   /** Scheduled runs (#1826): this message is a run of the chat's schedule, due at `dueAt`; `late` when it went out after a missed time. */
-  scheduled: z.object({ scheduleId: z.string().uuid(), dueAt: z.number().int().nonnegative(), late: z.boolean() }).strict().optional(),
+  scheduled: z.object({ scheduleId: z.string().uuid(), dueAt: z.number().int().nonnegative(), late: z.boolean(),
+    githubWatch: z.object({ url: z.string().max(260), scope: z.object({
+      projectId: z.string().uuid(), accountId: z.number().int().positive().safe(), repositoryId: z.number().int().positive().safe(),
+      provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional()
+    }).strict() }).strict().optional()
+  }).strict().optional(),
   /** Sent by the person from somewhere else: a reply to a Telegram notification (Haz on #1990). Main sets it, never the window. */
   via: z.literal('telegram').optional()
 });
@@ -699,7 +704,9 @@ async function heldUntil(row: InputEntry): Promise<number> {
 
 /** Mirrors every main-process gate before counting a scheduled browser pickup second. */
 async function scheduledPickupEligible(row: InputEntry, current: InputEntry[]): Promise<boolean> {
-  if (!row.scheduled || row.state !== 'queued' || row.dueAt > Date.now() || heldBySendCheck(row) || companionOf(current, row)) return false;
+  // A GitHub account can be inactive indefinitely. Keep its completion durable until the
+  // bound account returns; the browser claim and final Send both prove authority live.
+  if (!row.scheduled || row.scheduled.githubWatch || row.state !== 'queued' || row.dueAt > Date.now() || heldBySendCheck(row) || companionOf(current, row)) return false;
   try {
     if (row.sessionId && hasPendingUserInput(current, row.sessionId)) return false;
     if (queuedFollowup(row) && !await completedStageBoundary(row, current)) return false;
@@ -1658,8 +1665,25 @@ export function sendQueuedInputNow(id: string): Promise<boolean> {
   });
 }
 
+/** Check remote authority without holding the global durable outbox lock. The exact row
+ * identity is checked again inside the transaction; no proof is cached across claims. */
+async function githubWatchProof(id: string): Promise<string | null> {
+  const row = await serial(async () => (await load()).find(entry => entry.id === id));
+  const watch = row?.scheduled?.githubWatch;
+  if (!watch || !row?.sessionId || row.sendAuthorizedAt !== undefined || !preparable(row)) return null;
+  try {
+    const { assertGitHubWatchAuthority } = await import('../prompt-watches.js');
+    await assertGitHubWatchAuthority(watch.url, row.sessionId, watch.scope);
+    return JSON.stringify([row.sessionId, watch]);
+  } catch { return null; }
+}
+function matchesGitHubWatchProof(row: InputEntry, proof: string | null): boolean {
+  return !row.scheduled?.githubWatch || (proof !== null && proof === JSON.stringify([row.sessionId, row.scheduled.githubWatch]));
+}
+
 /** Revalidate the same durable claim immediately before sending; never hand out text again. */
-export function authorizeBrowserInput(id: string, owner: string, conversationId: string | null): Promise<boolean> {
+export async function authorizeBrowserInput(id: string, owner: string, conversationId: string | null): Promise<boolean> {
+  const githubProof = await githubWatchProof(id);
   return serial(async () => {
     const current = await load();
     const row = current.find(row => row.id === id && row.owner === owner && row.state === 'browser' && row.conversationId === conversationId);
@@ -1675,7 +1699,7 @@ export function authorizeBrowserInput(id: string, owner: string, conversationId:
       logInfo(`input ${row.id}: scheduled claim released before Send: authored work arrived first`);
       return false;
     }
-    if (!(await browserInputAllowed(row)) || await target(row) !== conversationId) {
+    if (!matchesGitHubWatchProof(row, githubProof) || !(await browserInputAllowed(row)) || await target(row) !== conversationId) {
       if (row.scheduled) {
         // A new turn may begin after the browser claimed a completed boundary.
         // No Send was authorized, so release that exact claim rather than leaving
@@ -2254,7 +2278,7 @@ export function pendingBrowserInputs(): Promise<Array<{ id: string; conversation
           ...(chatgptProject?.state === 'linked' ? { project: chatgptProject.id } : {}),
           ...(entry.branch && !conversationId ? { branch: { conversationId: entry.branch.conversationId, messageId: entry.branch.messageId } } : {}),
           ...(entry.edit && conversationId ? { edit: { messageId: entry.edit.messageId } } : {}) });
-        if (entry.scheduled && entry.state === 'queued' && entry.scheduledPickupSince === undefined)
+        if (entry.scheduled && !entry.scheduled.githubWatch && entry.state === 'queued' && entry.scheduledPickupSince === undefined)
           scheduledPickupStarts.set(entry.id, Date.now());
       } catch { pauseScheduledPickup(); /* blocked/deleted stays user-visible */ }
     }
@@ -2640,11 +2664,13 @@ export async function ownSentResidue(conversationId: string, now = Date.now()): 
     .filter((row, index, all) => !row.messageId.startsWith('input:') && all.findIndex(other => other.messageId === row.messageId) === index);
 }
 
-export function claimBrowserInput(id: string, owner: string, conversationId: string | null, requiresAuthorization = false): Promise<InputEntry | null> {
+export async function claimBrowserInput(id: string, owner: string, conversationId: string | null, requiresAuthorization = false): Promise<InputEntry | null> {
+  const githubProof = await githubWatchProof(id);
   return serial(async () => {
     const current = await load();
     const entry = current.find((row) => row.id === id);
     if (!entry || !preparable(entry) || (entry.state === 'browser' && !requiresAuthorization) || entry.dueAt > Date.now() || !owner) return null;
+    if (entry.scheduled?.githubWatch && (!requiresAuthorization || !matchesGitHubWatchProof(entry, githubProof))) return null;
     if (entry.recovery && entry.state === 'browser' && entry.owner !== owner) return null;
     if (entry.recovery?.reloadOwner === owner) return null;
     if (companionOf(current, entry)) return null;
