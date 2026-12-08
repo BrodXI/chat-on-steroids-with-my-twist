@@ -37,7 +37,7 @@ export type NativeGitHubWatchScope = z.infer<typeof nativeWatchScope>;
 const githubSchema = z.object({ ...common,
   native: nativeWatchScope.optional(),
   kind: z.literal('github_run'), url: z.string().url().max(260), repo: z.string().max(130),
-  runId: z.string().regex(/^[1-9]\d{0,19}$/), pollMinutes: z.number().int().min(MIN_MINUTES).max(60),
+  runId: z.string().regex(/^[1-9]\d{0,19}$/), runAttempt: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(), pollMinutes: z.number().int().min(MIN_MINUTES).max(60),
   nextDueAt: time, outcome: z.enum(['success', 'failure', 'cancelled', 'timed_out', 'action_required', 'neutral', 'skipped', 'stale', 'other']).optional(),
   lastError: z.enum(['unavailable']).optional()
 }).strict();
@@ -61,13 +61,15 @@ export interface WatchInputSnapshot {
   sendAuthorizedAt?: number;
 }
 
+export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null; runAttempt?: number };
+
 export interface WatchDeps {
   session(id: string): Promise<{ id: string; conversationId: string | null; activeTurnId: string | null } | null>;
   enqueue(input: { id: string; sessionId: string; text: string; mode: 'auto' | 'after-turn'; dueAt: number;
     model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; githubWatch?: { url: string; scope: NativeGitHubWatchScope } } },
     options?: { notify?: boolean }): Promise<unknown>;
   inputs(): Promise<WatchInputSnapshot[]>;
-  inspectGithub(url: string, sessionId?: string, native?: NativeGitHubWatchScope): Promise<{ status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }>;
+  inspectGithub(url: string, sessionId?: string, native?: NativeGitHubWatchScope, runAttempt?: number): Promise<GitHubWatchStatus>;
   inspectExecProcess?(processId: number, incarnation: number):
     { state: 'running' } | { state: 'completed'; exitCode: number | null } | { state: 'lost' };
   log(line: string): void;
@@ -160,19 +162,23 @@ export async function assertGitHubWatchAuthority(raw: string, sessionId: string,
 }
 
 /** Native watches use the saved account/repository and never fall back to another credential. Legacy watches retain gh support. */
-export async function inspectGithubRun(raw: string, sessionId?: string, native?: NativeGitHubWatchScope): Promise<{ status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }> {
+export async function inspectGithubRun(raw: string, sessionId?: string, native?: NativeGitHubWatchScope, runAttempt?: number): Promise<GitHubWatchStatus> {
   const target = githubRunTarget(raw);
   if (!target) throw new Error('Invalid GitHub Actions run URL');
   if (native && !sessionId) throw new Error('Native GitHub watch requires its owning session.');
+  if (runAttempt !== undefined && (!Number.isSafeInteger(runAttempt) || runAttempt < 1)) throw new Error('Invalid GitHub workflow attempt.');
   const current = sessionId ? await resolveSavedWatchScope(sessionId, raw, native) : undefined;
-  let data: { status?: unknown; conclusion?: unknown };
+  let data: { status?: unknown; conclusion?: unknown; runAttempt?: unknown; run_attempt?: unknown };
   if (current?.provider === 'cli') {
     const { githubCli } = await import('./github-cli.js');
-    data = await githubCli.inspectRun('https://github.com/' + target.repo, current, target.runId);
+    data = runAttempt === undefined
+      ? await githubCli.inspectRun('https://github.com/' + target.repo, current, target.runId)
+      : await githubCli.inspectRun('https://github.com/' + target.repo, current, target.runId, runAttempt);
   } else if (current) {
     const { nativeGitHubRepository } = await import('./github-native.js');
     const repository = await nativeGitHubRepository('https://github.com/' + target.repo, { ...current, write: false, actions: false });
-    data = await repository.get('/actions/runs/' + target.runId, z.object({ status: z.string(), conclusion: z.string().nullable() }));
+    data = await repository.get('/actions/runs/' + target.runId + (runAttempt === undefined ? '' : '/attempts/' + runAttempt),
+      z.object({ status: z.string(), conclusion: z.string().nullable(), run_attempt: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }));
   } else {
     const { githubCliEnvironment } = await import('./github-cli.js');
     const { ghExecutable } = await import('./github-cli-executable.js');
@@ -184,8 +190,12 @@ export async function inspectGithubRun(raw: string, sessionId?: string, native?:
   }
   if (!['queued', 'in_progress', 'completed', 'waiting', 'pending', 'requested'].includes(String(data.status)))
     throw new Error('GitHub run status unavailable');
+  const observedAttempt = data.runAttempt ?? data.run_attempt;
+  const attempt = typeof observedAttempt === 'number' && Number.isSafeInteger(observedAttempt) && observedAttempt > 0 ? observedAttempt : undefined;
+  if (runAttempt !== undefined && attempt !== runAttempt) throw new Error('GitHub workflow attempt identity changed.');
   return { status: data.status === 'completed' ? 'completed' : data.status === 'in_progress' ? 'in_progress' : 'queued',
-    conclusion: typeof data.conclusion === 'string' ? data.conclusion : null };
+    conclusion: typeof data.conclusion === 'string' ? data.conclusion : null,
+    ...(attempt !== undefined ? { runAttempt: attempt } : {}) };
 }
 
 function inputId(watch: PromptWatch, dueAt: number): string {
@@ -200,7 +210,7 @@ function blocking(input: WatchInputSnapshot | undefined): boolean {
 }
 
 export type PromptWatchSpec = { kind: 'interval'; prompt: string; everyMinutes: number } |
-  { kind: 'github_run'; prompt: string; url: string; pollMinutes: number; native?: NativeGitHubWatchScope } |
+  { kind: 'github_run'; prompt: string; url: string; pollMinutes: number; native?: NativeGitHubWatchScope; runAttempt?: number } |
   { kind: 'exec_process'; prompt: string; processId: number; incarnation: number } |
   { kind: 'signal'; prompt: string; label: string };
 
@@ -212,17 +222,28 @@ export function createPromptWatch(sessionId: string, spec: PromptWatchSpec, now 
     if (spec.kind === 'github_run' && !target) throw new Error('Give a GitHub Actions run URL such as https://github.com/owner/repo/actions/runs/12345');
     const input = spec.kind === 'interval' ? { ...basic, kind: 'interval' as const,
       everyMinutes: spec.everyMinutes, nextDueAt: now + spec.everyMinutes * minute } :
-      spec.kind === 'github_run' ? { ...basic, kind: 'github_run' as const, ...target!, pollMinutes: spec.pollMinutes, nextDueAt: now, ...(spec.native ? { native: spec.native } : {}) } :
+      spec.kind === 'github_run' ? { ...basic, kind: 'github_run' as const, ...target!, pollMinutes: spec.pollMinutes, nextDueAt: now, ...(spec.native ? { native: spec.native } : {}), ...(spec.runAttempt !== undefined ? { runAttempt: spec.runAttempt } : {}) } :
       spec.kind === 'exec_process' ? { ...basic, kind: 'exec_process' as const,
         processId: spec.processId, incarnation: spec.incarnation, nextDueAt: now } :
         { ...basic, kind: 'signal' as const, label: spec.label, nextDueAt: now };
     const watch = watchSchema.parse(input);
-    const duplicate = watches.find(row => row.active && row.sessionId === sessionId && row.kind === watch.kind &&
-      row.prompt === watch.prompt && (
-        row.kind === 'interval' && watch.kind === 'interval' ? row.everyMinutes === watch.everyMinutes :
-        row.kind === 'github_run' && watch.kind === 'github_run' ? row.url === watch.url && JSON.stringify(row.native) === JSON.stringify(watch.native) :
+    const duplicate = watches.find(row => {
+      if (row.sessionId !== sessionId || row.kind !== watch.kind) return false;
+      if (row.kind === 'github_run' && watch.kind === 'github_run') {
+        const sameScope = !row.native && !watch.native || !!row.native && !!watch.native &&
+          row.native.projectId === watch.native.projectId && row.native.provider === watch.native.provider && sameBinding(row.native, watch.native);
+        if (!sameScope || row.url.toLowerCase() !== watch.url.toLowerCase()) return false;
+        // The same verified attempt has only one completion message per owning session,
+        // even after compaction. A new attempt of this run is a distinct event.
+        if (row.native && watch.native && row.runAttempt !== undefined && watch.runAttempt !== undefined)
+          return row.runAttempt === watch.runAttempt;
+        return row.active && row.prompt === watch.prompt;
+      }
+      if (!row.active || row.prompt !== watch.prompt) return false;
+      return row.kind === 'interval' && watch.kind === 'interval' ? row.everyMinutes === watch.everyMinutes :
         row.kind === 'exec_process' && watch.kind === 'exec_process' ? row.processId === watch.processId && row.incarnation === watch.incarnation :
-        row.kind === 'signal' && watch.kind === 'signal' && row.label === watch.label));
+        row.kind === 'signal' && watch.kind === 'signal' && row.label === watch.label;
+    });
     if (duplicate) return duplicate;
     // Completed one-shot watches are historical records, not permanent capacity claims.
     // Keep the most recent results while guaranteeing old history cannot block new work.
@@ -321,7 +342,9 @@ async function pollGitHubWatch(row: PromptWatch, now: number, deps: WatchDeps, i
   let session: Awaited<ReturnType<WatchDeps['session']>>;
   try { session = await deps.session(row.sessionId); } catch { return undefined; }
   if (!session?.conversationId) return undefined;
-  try { return { ok: true, result: await deps.inspectGithub(row.url, row.sessionId, row.native) }; }
+  try { return { ok: true, result: row.runAttempt === undefined
+    ? await deps.inspectGithub(row.url, row.sessionId, row.native)
+    : await deps.inspectGithub(row.url, row.sessionId, row.native, row.runAttempt) }; }
   catch { return { ok: false }; }
 }
 
@@ -407,7 +430,7 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
           }
         }
         const text = row.kind === 'interval' ? row.prompt : row.kind === 'github_run' ?
-          `GitHub Actions run ${row.url} finished with conclusion: ${row.outcome ?? 'other'}.\n\n${row.prompt}` :
+          `GitHub Actions run ${row.url}${row.runAttempt !== undefined ? ' (attempt ' + row.runAttempt + ')' : ''} finished with conclusion: ${row.outcome ?? 'other'}.\n\n${row.prompt}` :
           row.kind === 'exec_process' ?
             `CoS terminal session ${row.processId} ${row.outcome === 'unknown' ? 'is no longer tracked (exit unverified)' : `exited with code ${row.exitCode ?? 'unknown'}`}.\n\n${row.prompt}` :
             `Monitored task "${row.label}" reported ${row.outcome ?? 'unknown'}.\n\n${row.prompt}`;
