@@ -53,6 +53,11 @@ export const MAIN_TEXTS = [
   'Replace this CSV file?',
   'Cancel',
   'Replace file',
+  'Confirm GitHub workflow action',
+  'Confirm',
+  'Run workflow',
+  'Retry failed jobs',
+  'Cancel run',
   'Save here and replace any existing file?',
   'Save',
   // Phone notifications (ntfy).

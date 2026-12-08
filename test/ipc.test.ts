@@ -4331,6 +4331,48 @@ it('requires the trusted main window and verified CLI identity before persisting
     expect(await invoke(event, { url, accountId: 7 })).toMatchObject({ ok: false, error: 'GitHub account changed' });
     expect(await listProjects()).toEqual(before);
     verified.mockResolvedValueOnce({ repository: { id: 42, name: 'Owner/CLI-Test', url, private: true, defaultBranch: 'main' }, binding: { accountId: 7, repositoryId: 42 } });
-    expect(await invoke(event, { url, accountId: 7 })).toMatchObject({ ok: true, data: { github: url, githubOnly: true, githubCli: { accountId: 7, repositoryId: 42 } } });
+    expect(await invoke(event, { url, accountId: 7, expectedRepositoryId: 43 })).toMatchObject({ ok: false });
+    expect(await listProjects()).toEqual(before);
+    verified.mockResolvedValueOnce({ repository: { id: 42, name: 'Owner/CLI-Test', url, private: true, defaultBranch: 'main' }, binding: { accountId: 7, repositoryId: 42 } });
+    expect(await invoke(event, { url, accountId: 7, expectedRepositoryId: 42 })).toMatchObject({ ok: true, data: { github: url, githubOnly: true, githubCli: { accountId: 7, repositoryId: 42 } } });
   } finally { verified.mockRestore(); await writeDurableNow('projects', before); currentWindow = null; }
+});
+
+it('confirms a fixed workflow action in the trusted main window and refuses wrong or changed project bindings', async () => {
+  const { githubCli } = await import('../src/main/github-cli.js');
+  const { listProjects, addGitHubProject } = await import('../src/main/projects.js');
+  const before = await listProjects();
+  const url = 'https://github.com/Owner/CLI-Workflow-Test';
+  const binding = { accountId: 7, repositoryId: 42 };
+  const project = await addGitHubProject(url, undefined, binding);
+  const action = { kind: 'dispatch' as const, workflowId: '99', branch: 'main' };
+  const run = vi.spyOn(githubCli, 'workflowAction').mockResolvedValue({ state: 'accepted' });
+  const preview = vi.spyOn(githubCli, 'describeWorkflowAction').mockResolvedValue({ login: 'owner', path: '.github/workflows/ci.yml', branch: 'main' });
+  const frame = {};
+  const contents = { send: vi.fn(), mainFrame: frame };
+  currentWindow = { isDestroyed: () => false, webContents: contents } as any;
+  const event = { sender: contents, senderFrame: frame };
+  const invoke = (sender: unknown, payload: unknown) => handlers.get('github-cli:workflow-action')!(sender, payload);
+  const input = { projectId: project.id, accountId: 7, action };
+  const confirm = vi.mocked(dialog.showMessageBox);
+  try {
+    expect(await invoke({ sender: {}, senderFrame: frame }, input)).toMatchObject({ ok: false });
+    expect(await invoke(event, { ...input, accountId: 8 })).toMatchObject({ ok: false });
+    expect(await invoke(event, { ...input, action: { ...action, extra: '--repo' } })).toMatchObject({ ok: false });
+    expect(run).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+    expect(await invoke(event, input)).toMatchObject({ ok: true, data: { state: 'cancelled' } });
+    expect(run).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+    expect(await invoke(event, input)).toMatchObject({ ok: true, data: { state: 'accepted' } });
+    expect(run).toHaveBeenCalledExactlyOnceWith(url, binding, action, expect.any(Function));
+    expect(confirm).toHaveBeenLastCalledWith(currentWindow, expect.objectContaining({ detail: expect.stringContaining('.github/workflows/ci.yml') }));
+    run.mockClear();
+    confirm.mockImplementationOnce(async () => {
+      await addGitHubProject(url, undefined, { ...binding, accountId: 8 });
+      return { response: 1, checkboxChecked: false };
+    });
+    expect(await invoke(event, input)).toMatchObject({ ok: false });
+    expect(run).not.toHaveBeenCalled();
+  } finally { run.mockRestore(); preview.mockRestore(); await writeDurableNow('projects', before); currentWindow = null; }
 });

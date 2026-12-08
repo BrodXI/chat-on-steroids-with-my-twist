@@ -16,7 +16,8 @@ import { logInfo, logWarn } from './logger.js';
 import { chatgptProjectChoices, isListedChatgptProject } from './chatgpt-project-catalog.js';
 import { parseGitHubRepository } from './github-project.js';
 import type { GitHubNativeBinding } from '../shared/github-native.js';
-import type { GitHubCliBinding } from '../shared/github-cli.js';
+import type { GitHubCliBinding, GitHubDevelopmentContext } from '../shared/github-cli.js';
+import { githubDevelopmentContextSchema, matchingGitHubIdentity } from './github-development-context.js';
 import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type ChatgptProjectSyncResult, type LocalProject, type ProjectColor, type RelatedFolderView } from '../shared/projects.js';
 
 const at = z.number().finite().nonnegative();
@@ -34,6 +35,7 @@ const projectSchema = z.object({
   github: z.string().url().max(300).optional(), githubOnly: z.literal(true).optional(), syncedFromChatgpt: z.literal(true).optional(),
   githubNative: z.object({ accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), write: z.boolean(), actions: z.boolean() }).strict().optional(),
   githubCli: z.object({ accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().optional(),
+  githubContext: githubDevelopmentContextSchema.optional().catch(undefined),
   color: z.enum(PROJECT_COLORS).optional(),
   createdAt: z.number().finite().nonnegative(), ungrouped: z.boolean().optional(), secretsShieldOff: z.boolean().optional(),
   chatgpt: chatgptSchema.optional(),
@@ -73,7 +75,12 @@ export async function listProjects(): Promise<LocalProject[]> {
     logWarn('projects: refused to read or change the catalog because its saved rows are invalid or duplicated');
     throw new Error('Project catalog is invalid');
   }
-  return parsed.data;
+  // A stale context is presentation data, never authority. Do not make a damaged context hide the catalog.
+  return parsed.data.map(row => {
+    if (!row.githubContext || (row.githubOnly && matchingGitHubIdentity(row.githubCli, row.githubContext))) return row;
+    const { githubContext: _, ...project } = row;
+    return project;
+  });
 }
 export async function getProject(id: string): Promise<LocalProject | null> {
   return (await listProjects()).find(project => project.id === id) ?? null;
@@ -122,8 +129,9 @@ export function addGitHubProject(repositoryUrl: string, binding?: GitHubNativeBi
       if (cliBinding && [existing.githubCli?.repositoryId, existing.githubNative?.repositoryId].some(id => id !== undefined && id !== cliBinding.repositoryId))
         throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
       if (!existing.ungrouped && !binding && !cliBinding) return existing;
-      const { ungrouped: _, ...active } = existing;
-      const restored = { ...active, ...(binding ? { githubNative: binding } : {}), ...(cliBinding ? { githubCli: cliBinding } : {}) };
+      const { ungrouped: _, githubContext, ...active } = existing;
+      const retainedContext = githubContext && matchingGitHubIdentity(cliBinding ?? existing.githubCli, githubContext) ? githubContext : undefined;
+      const restored = { ...active, ...(binding ? { githubNative: binding } : {}), ...(cliBinding ? { githubCli: cliBinding } : {}), ...(retainedContext ? { githubContext: retainedContext } : {}) };
       await writeDurableNow('projects', projects.map(row => row.id === existing.id ? restored : row));
       return restored;
     }
@@ -140,6 +148,24 @@ export function addGitHubProject(repositoryUrl: string, binding?: GitHubNativeBi
   return operation;
 }
 
+/** Store an explicitly verified, account-scoped development target without changing chats or permissions. */
+export function setGitHubDevelopmentContext(projectId: string, context: GitHubDevelopmentContext | undefined, expectedBinding?: GitHubCliBinding): Promise<LocalProject> {
+  const operation = mutations.then(async () => {
+    z.string().uuid().parse(projectId);
+    const verified = context === undefined ? undefined : githubDevelopmentContextSchema.parse(context);
+    const expected = verified ?? expectedBinding;
+    const projects = await listProjects();
+    const project = projects.find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
+    if (!project || !expected || !matchingGitHubIdentity(project.githubCli, expected))
+      throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+    const { githubContext: _, ...rest } = project;
+    const updated: LocalProject = { ...rest, ...(verified ? { githubContext: verified } : {}) };
+    await writeDurableNow('projects', projects.map(row => row.id === projectId ? updated : row));
+    return updated;
+  });
+  mutations = operation.catch(() => undefined);
+  return operation;
+}
 
 /**
  * Adds a folder on a server as a project and an approved root (#1469), by its real path there.

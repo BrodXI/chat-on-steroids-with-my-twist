@@ -44,7 +44,7 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
       return ok(rows.length ? JSON.stringify(rows.map(row => ({ id: row.id, kind: row.kind, prompt: row.prompt,
         active: row.active, nextCheckAt: row.nextDueAt, ...(row.kind === 'interval'
           ? { everyMinutes: row.everyMinutes } : row.kind === 'github_run' ? { url: row.url, pollMinutes: row.pollMinutes, outcome: row.outcome ?? null,
-            lastError: row.lastError ?? null } : row.kind === 'exec_process' ? { session_id: row.processId, outcome: row.outcome ?? null }
+            lastError: row.lastError ?? null, scope: row.native ?? null, runAttempt: row.runAttempt ?? null } : row.kind === 'exec_process' ? { session_id: row.processId, outcome: row.outcome ?? null }
             : { label: row.label, outcome: row.outcome ?? null }) }))) : 'No prompt watches in this chat.');
     }
     if (reg.ctx.readOnly) return fail('READ_ONLY: Watching or cancelling automated future prompts requires write permission. No watch was changed.');
@@ -57,10 +57,12 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
     if (input.action === 'signal' && !(getConfig().controlApi.enabled && getConfig().controlApi.allowActions))
       return fail('Local completion signals require Settings → Local control API → Local control API and Allow actions. Enable both before creating a signal watch. No watch was created.');
     let native: NativeGitHubWatchScope | undefined;
+    let runAttempt: number | undefined;
     if (input.action === 'github_run') {
       try {
         native = await nativeGitHubWatchScope(caller.sessionId, input.url);
-        await inspectGithubRun(input.url, caller.sessionId, native);
+        const result = await inspectGithubRun(input.url, caller.sessionId, native);
+        runAttempt = result.runAttempt;
       } catch { return fail('GitHub run could not be checked. Confirm the GitHub CLI account and repository access, or verify the legacy native connection. No watch was created.'); }
     }
     let process: ReturnType<typeof runningExecProcesses>[number] | undefined;
@@ -70,14 +72,15 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
     }
     const watch = await createPromptWatch(caller.sessionId, input.action === 'interval'
       ? { kind: 'interval', prompt: input.prompt, everyMinutes: input.everyMinutes }
-      : input.action === 'github_run' ? { kind: 'github_run', url: input.url, prompt: input.prompt, pollMinutes: input.pollMinutes, native }
+      : input.action === 'github_run' ? { kind: 'github_run', url: input.url, prompt: input.prompt, pollMinutes: input.pollMinutes, native, runAttempt }
       : input.action === 'exec_process' ? { kind: 'exec_process', processId: process!.processId, incarnation: process!.incarnation, prompt: input.prompt }
       : { kind: 'signal', label: input.label, prompt: input.prompt });
     if (watch.kind === 'exec_process') {
       const state = unifiedExecManager.inspectProcess(watch.processId, watch.incarnation);
       if (state.state === 'completed') await completeExecProcessWatches(watch.processId, watch.incarnation, state.exitCode);
     }
-    return ok(`Prompt watch ${watch.id} created for this chat. ${watch.kind === 'github_run'
+    if (!watch.active) return ok(`Prompt watch ${watch.id} already recorded this workflow attempt. No duplicate completion prompt will be queued.`);
+    return ok(`Prompt watch ${watch.id} registered for this chat. ${watch.kind === 'github_run'
       ? `CoS checks ${watch.url} every ${watch.pollMinutes} minute(s) and queues one prompt when GitHub reports completion.`
       : watch.kind === 'interval' ? `CoS queues your prompt every ${watch.everyMinutes} minute(s).`
       : watch.kind === 'exec_process' ? `CoS will prompt when terminal session ${watch.processId} exits.`

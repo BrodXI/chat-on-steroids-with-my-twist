@@ -13,6 +13,7 @@ import type { Handoff } from '../../shared/session.js';
 import { listSchedules } from '../scheduled-runs.js';
 import { listPromptWatches } from '../prompt-watches.js';
 import { getProject } from '../projects.js';
+import { githubDevelopmentContextLines, matchingGitHubIdentity } from '../github-development-context.js';
 import { continuationMarkerOf, unescapeMarkdown } from '../../shared/session.js';
 import { logInfo } from '../logger.js';
 import { getSession, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
@@ -223,11 +224,15 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
     if (project?.githubOnly && project.github && !project.ungrouped) {
       const binding = project.githubCli;
       const watches = (await listPromptWatches(input.sessionId)).filter(row =>
-        row.kind === 'github_run' && ('https://github.com/' + row.repo).toLowerCase() === project.github!.toLowerCase());
+        row.kind === 'github_run' && ('https://github.com/' + row.repo).toLowerCase() === project.github!.toLowerCase() &&
+        row.native?.projectId === project.id && (binding
+          ? row.native.provider === 'cli' && matchingGitHubIdentity(binding, row.native)
+          : row.native.provider !== 'cli' && matchingGitHubIdentity(project.githubNative, row.native)));
       const active = watches.filter(row => row.active);
       githubNotice = '\n\nSaved GitHub project context at handoff (verify live state before acting):\n' +
         project.github + '\n' +
         (binding ? 'GitHub CLI account ID ' + binding.accountId + ', repository ID ' + binding.repositoryId + '.\n' : '') +
+        githubDevelopmentContextLines(binding, project.githubContext).map(line => line + '\n').join('') +
         'Use the native ChatGPT GitHub plugin first; use authenticated gh for remote management only, with the exact repo and verified account. No local clone.\n' +
         'Existing active GitHub completion watches remain attached to this CoS session after compaction. Do not recreate or redispatch them. Check prompt_watch action=list and verify current branch, PR, commit and CI state.\n' +
         active.slice(0, 12).map(row => '- ' + row.id + ': ' + (row.kind === 'github_run' ? row.url : '') + ' (active at handoff)').join('\n');

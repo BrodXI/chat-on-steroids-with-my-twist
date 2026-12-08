@@ -9,7 +9,7 @@ import os from 'node:os';
 import { z } from 'zod';
 import { ghExecutable } from './github-cli-executable.js';
 import { parseGitHubRepository } from './github-project.js';
-import type { GitHubCliAccount, GitHubCliBinding, GitHubCliDashboard, GitHubCliLogin, GitHubCliRepoPage, GitHubCliSavedAccount, GitHubCliStatus, GitHubDashboardGroup, GitHubDashboardSection, GitHubRunDiagnostics } from '../shared/github-cli.js';
+import type { GitHubCliAccount, GitHubCliBinding, GitHubCliDashboard, GitHubCliLogin, GitHubCliRepoPage, GitHubCliSavedAccount, GitHubCliStatus, GitHubDashboardGroup, GitHubDashboardSection, GitHubRunDiagnostics, GitHubRunArtifacts, GitHubWorkflowAction, GitHubWorkflowActionResult, GitHubDevelopmentContext } from '../shared/github-cli.js';
 import type { GitHubRepoChoice } from '../shared/github-native.js';
 
 const host = 'github.com';
@@ -61,7 +61,29 @@ function json<T extends z.ZodType>(result: Result, schema: T): z.output<T> {
   catch { throw new Error('GitHub CLI returned an unexpected response. Update GitHub CLI and refresh.'); }
 }
 const repoFields = '{id,full_name,private,default_branch,html_url}';
-const dashboardRow = z.object({ label: z.string().max(1000), detail: z.string().max(4000), ref: z.string().max(500) });
+const dashboardRow = z.object({
+  label: z.string().max(1000), detail: z.string().max(4000), ref: z.string().max(500),
+  state: z.string().max(50).optional(), status: z.string().max(50).optional(),
+  conclusion: z.string().max(50).nullable().optional(), runAttempt: positive.optional()
+});
+const numericRef = z.string().regex(/^[1-9]\d{0,15}$/).refine(value => Number.isSafeInteger(Number(value)));
+const shaRef = z.string().regex(/^[0-9a-f]{40}$/);
+const branchRef = z.string().min(1).max(300).refine(value =>
+  !/[\s\u0000-\u001f\u007f~^:?*\[\]\\]/.test(value) && !value.includes('..') &&
+  !value.includes('@{') && value !== '@' && !value.startsWith('-') &&
+  value.split('/').every(part => part !== '' && !part.startsWith('.') && !part.endsWith('.') && !part.endsWith('.lock')));
+export const githubWorkflowActionSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('dispatch'), workflowId: numericRef, branch: branchRef }).strict(),
+  z.object({ kind: z.literal('retry_failed'), runId: numericRef, runAttempt: positive }).strict(),
+  z.object({ kind: z.literal('cancel_run'), runId: numericRef, runAttempt: positive }).strict()
+]);
+const workflowRunSchema = z.object({ id: positive, repositoryId: positive, status: z.string(), conclusion: z.string().nullable(), runAttempt: positive });
+const retryable = new Set(['failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required']);
+const cancellable = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+const actionUnavailable = 'GitHub workflow action is no longer available. Refresh and try again.';
+const actionUnconfirmed = 'GitHub workflow request could not be confirmed. Refresh before trying again.';
+const contextInvalid = 'Invalid GitHub development context.';
+const contextChanged = 'GitHub development context changed. Refresh and try again.';
 type DashboardQuery = { section: GitHubDashboardSection; suffix: string; jq: string };
 function dashboardQueries(branch: string): DashboardQuery[] {
   return [
@@ -69,8 +91,8 @@ function dashboardQueries(branch: string): DashboardQuery[] {
     { section: 'commits', suffix: '/commits?per_page=8&sha=' + encodeURIComponent(branch), jq: 'map({label:(.commit.message|split("\\n")[0][0:500]),detail:(.sha[0:12]+" · "+(.commit.author.date // "")),ref:.sha})' },
     { section: 'pulls', suffix: '/pulls?state=open&sort=updated&per_page=10', jq: 'map({label:("#"+(.number|tostring)+" "+.title),detail:((.head.ref // "")+" → "+(.base.ref // "")+(if .draft then " · draft" else "" end)),ref:(.number|tostring)})' },
     { section: 'issues', suffix: '/issues?state=open&sort=updated&per_page=50', jq: 'map(select(.pull_request == null)|{label:("#"+(.number|tostring)+" "+.title),detail:(.updated_at // ""),ref:(.number|tostring)})[:12]' },
-    { section: 'workflows', suffix: '/actions/workflows?per_page=12', jq: '.workflows|map({label:.name,detail:.state,ref:(.id|tostring)})' },
-    { section: 'runs', suffix: '/actions/runs?per_page=12', jq: '.workflow_runs|map({label:(.name // .display_title // "Run"),detail:((.conclusion // .status)+" · "+(.head_branch // "")+" · "+(.head_sha[0:12])),ref:(.id|tostring)})' },
+    { section: 'workflows', suffix: '/actions/workflows?per_page=12', jq: '.workflows|map({label:.name,detail:.state,ref:(.id|tostring),state:.state})' },
+    { section: 'runs', suffix: '/actions/runs?per_page=12', jq: '.workflow_runs|map({label:(.name // .display_title // "Run"),detail:((.conclusion // .status)+" · "+(.head_branch // "")+" · "+(.head_sha[0:12])),ref:(.id|tostring),status:.status,conclusion:.conclusion,runAttempt:.run_attempt})' },
     { section: 'releases', suffix: '/releases?per_page=5', jq: 'map({label:(.tag_name+" · "+(.name // "")),detail:((if .draft then "draft · " elif .prerelease then "prerelease · " else "" end)+([.assets[:8][]|.name]|join(", "))[0:3000]),ref:.tag_name})' }
   ];
 }
@@ -96,6 +118,9 @@ type Attempt = { id: string; code: string | null; state: 'pending' | 'success' |
 export class GitHubCliService {
   private attempt: Attempt | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  private revision = 0;
+  /** Invalidates in-flight local authorization proofs across app-controlled account transitions. */
+  get authorityRevision(): number { return this.revision; }
   constructor(private readonly runner: Runner = run, private readonly launcher: Launcher = launch) {}
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.chain.then(fn);
@@ -189,6 +214,125 @@ export class GitHubCliService {
       return { repository, sections, checkedAt: Date.now() };
     });
   }
+  private async boundRepository(input: string, binding: GitHubCliBinding): Promise<string> {
+    const { url } = parseGitHubRepository(input);
+    const endpoint = 'repos/' + url.slice('https://github.com/'.length);
+    await this.assertAccount(binding.accountId);
+    const repository = choice(json(await this.request(endpoint, repoFields), repoSchema));
+    if (repository.id !== binding.repositoryId || repository.url.toLowerCase() !== url.toLowerCase())
+      throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+    return endpoint;
+  }
+  private async exactRun(endpoint: string, binding: GitHubCliBinding, runId: string) {
+    numericRef.parse(runId);
+    const value = json(await this.request(endpoint + '/actions/runs/' + runId,
+      '{id,repositoryId:.repository.id,status,conclusion,runAttempt:.run_attempt}'), workflowRunSchema);
+    if (String(value.id) !== runId || value.repositoryId !== binding.repositoryId) throw new Error(actionUnavailable);
+    return value;
+  }
+  /** Resolve a meaningful confirmation target in the main process, not from renderer labels. */
+  describeWorkflowAction(input: string, binding: GitHubCliBinding, raw: GitHubWorkflowAction): Promise<{ login: string; path: string; branch: string | null }> {
+    return this.serial(async () => {
+      const action = githubWorkflowActionSchema.parse(raw);
+      const endpoint = await this.boundRepository(input, binding);
+      const safeDisplay = (value: string) => value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '?');
+      let path: string, branch: string | null;
+      if (action.kind === 'dispatch') {
+        const workflow = json(await this.request(endpoint + '/actions/workflows/' + action.workflowId, '{id,state,path}'),
+          z.object({ id: positive, state: z.string(), path: z.string().min(1).max(500) }));
+        if (String(workflow.id) !== action.workflowId || workflow.state !== 'active') throw new Error(actionUnavailable);
+        path = workflow.path; branch = action.branch;
+      } else {
+        const value = json(await this.request(endpoint + '/actions/runs/' + action.runId,
+          '{id,repositoryId:.repository.id,runAttempt:.run_attempt,path,branch:.head_branch}'),
+          z.object({ id: positive, repositoryId: positive, runAttempt: positive, path: z.string().min(1).max(500), branch: z.string().max(300).nullable() }));
+        if (String(value.id) !== action.runId || value.repositoryId !== binding.repositoryId || value.runAttempt !== action.runAttempt) throw new Error(actionUnavailable);
+        path = value.path; branch = value.branch;
+      }
+      const account = await this.assertAccount(binding.accountId);
+      return { login: account.login, path: safeDisplay(path), branch: branch === null ? null : safeDisplay(branch) };
+    });
+  }
+  /** Fixed workflow mutations, never a generic CLI proxy. A failed POST may already have reached GitHub. */
+  workflowAction(input: string, binding: GitHubCliBinding, raw: GitHubWorkflowAction, revalidate?: () => Promise<void>): Promise<GitHubWorkflowActionResult> {
+    return this.serial(async () => {
+      const action = githubWorkflowActionSchema.parse(raw);
+      const endpoint = await this.boundRepository(input, binding);
+      let args: string[];
+      if (action.kind === 'dispatch') {
+        const workflow = json(await this.request(endpoint + '/actions/workflows/' + action.workflowId, '{id,state}'),
+          z.object({ id: positive, state: z.string() }));
+        if (String(workflow.id) !== action.workflowId || workflow.state !== 'active') throw new Error(actionUnavailable);
+        const branch = json(await this.request(endpoint + '/branches/' + encodeURIComponent(action.branch), '{name,sha:.commit.sha}'),
+          z.object({ name: branchRef, sha: shaRef }));
+        if (branch.name !== action.branch) throw new Error(actionUnavailable);
+        args = [endpoint + '/actions/workflows/' + action.workflowId + '/dispatches', '--raw-field', 'ref=' + branch.name];
+      } else {
+        const run = await this.exactRun(endpoint, binding, action.runId);
+        if (run.runAttempt !== action.runAttempt) throw new Error(actionUnavailable);
+        if (action.kind === 'retry_failed') {
+          if (run.status !== 'completed' || !run.conclusion || !retryable.has(run.conclusion)) throw new Error(actionUnavailable);
+        } else if (!cancellable.has(run.status) || run.conclusion !== null) throw new Error(actionUnavailable);
+        args = [endpoint + '/actions/runs/' + action.runId + (action.kind === 'retry_failed' ? '/rerun-failed-jobs' : '/cancel')];
+      }
+      await this.assertAccount(binding.accountId);
+      await revalidate?.();
+      try {
+        const result = await this.runner(['api', '--hostname', host, '--method', 'POST', ...args]);
+        if (result.code !== 0) throw new Error(actionUnconfirmed);
+        await this.assertAccount(binding.accountId);
+      } catch { throw new Error(actionUnconfirmed); }
+      return { state: 'accepted' };
+    });
+  }
+  /** On-demand artifact metadata only; never retrieves an archive or trusts an API-supplied URL. */
+  runArtifacts(input: string, binding: GitHubCliBinding, runId: string): Promise<GitHubRunArtifacts> {
+    return this.serial(async () => {
+      numericRef.parse(runId);
+      const endpoint = await this.boundRepository(input, binding);
+      await this.exactRun(endpoint, binding, runId);
+      const data = json(await this.request(endpoint + '/actions/runs/' + runId + '/artifacts?per_page=20',
+        '{total_count,artifacts:[.artifacts[]|{id,name,sizeBytes:.size_in_bytes,expired,expiresAt:.expires_at}]}'),
+        z.object({ total_count: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+          artifacts: z.array(z.object({ id: positive, name: z.string().max(1000),
+            sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), expired: z.boolean(),
+            expiresAt: z.string().max(100).nullable() })).max(20) }));
+      await this.assertAccount(binding.accountId);
+      return { artifacts: data.artifacts, more: data.total_count > data.artifacts.length };
+    });
+  }
+  /** Resolve a user-selected context against the exact repository; cross-fork PRs retain SHA, not an unrelated local branch. */
+  verifyDevelopmentContext(input: string, binding: GitHubCliBinding, kind: GitHubDevelopmentContext['kind'], ref: string): Promise<GitHubDevelopmentContext> {
+    return this.serial(async () => {
+      if (!(kind === 'branch' ? branchRef : kind === 'commit' ? shaRef : numericRef).safeParse(ref).success ||
+          !['branch', 'commit', 'pull', 'issue'].includes(kind)) throw new Error(contextInvalid);
+      const endpoint = await this.boundRepository(input, binding);
+      let headSha: string | undefined, branch: string | undefined;
+      if (kind === 'branch') {
+        const value = json(await this.request(endpoint + '/branches/' + encodeURIComponent(ref), '{name,sha:.commit.sha}'),
+          z.object({ name: branchRef, sha: shaRef }));
+        if (value.name !== ref) throw new Error(contextChanged);
+        headSha = value.sha; branch = value.name;
+      } else if (kind === 'commit') {
+        const value = json(await this.request(endpoint + '/commits/' + ref, '{sha}'), z.object({ sha: shaRef }));
+        if (value.sha !== ref) throw new Error(contextChanged);
+        headSha = value.sha;
+      } else if (kind === 'pull') {
+        const value = json(await this.request(endpoint + '/pulls/' + ref,
+          '{number,sha:.head.sha,branch:.head.ref,headRepositoryId:.head.repo.id,baseRepositoryId:.base.repo.id}'),
+          z.object({ number: positive, sha: shaRef, branch: branchRef, headRepositoryId: positive.nullable(), baseRepositoryId: positive }));
+        if (String(value.number) !== ref || value.baseRepositoryId !== binding.repositoryId) throw new Error(contextChanged);
+        headSha = value.sha;
+        if (value.headRepositoryId === binding.repositoryId) branch = value.branch;
+      } else {
+        const value = json(await this.request(endpoint + '/issues/' + ref, '{number,isPull:(.pull_request != null)}'),
+          z.object({ number: positive, isPull: z.boolean() }));
+        if (String(value.number) !== ref || value.isPull) throw new Error(contextChanged);
+      }
+      await this.assertAccount(binding.accountId);
+      return { ...binding, kind, ref, ...(headSha ? { headSha } : {}), ...(branch ? { branch } : {}), verifiedAt: Date.now() };
+    });
+  }
   /** On-demand diagnostics for one exact run. Log output stays in the local UI, never in a prompt. */
   runDiagnostics(input: string, accountId: number, repositoryId: number | undefined, runId: string, includeLog: boolean): Promise<GitHubRunDiagnostics> {
     return this.serial(async () => {
@@ -215,7 +359,7 @@ export class GitHubCliService {
     });
   }
   /** Read only the exact run in the repository selected by this account. */
-  inspectRun(input: string, binding: GitHubCliBinding, runId: string): Promise<{ status: string; conclusion: string | null }> {
+  inspectRun(input: string, binding: GitHubCliBinding, runId: string, runAttempt?: number): Promise<{ status: string; conclusion: string | null; runAttempt?: number }> {
     return this.serial(async () => {
       if (!/^[1-9]\d{0,19}$/.test(runId)) throw new Error('Invalid GitHub Actions run ID.');
       const { url } = parseGitHubRepository(input);
@@ -224,8 +368,10 @@ export class GitHubCliService {
       const repository = choice(json(await this.request(endpoint, repoFields), repoSchema));
       if (repository.id !== binding.repositoryId || repository.url.toLowerCase() !== url.toLowerCase())
         throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
-      const data = json(await this.request(endpoint + '/actions/runs/' + runId, '{status,conclusion}'), z.object({ status: z.string(), conclusion: z.string().nullable() }));
+      if (runAttempt !== undefined && (!Number.isSafeInteger(runAttempt) || runAttempt < 1)) throw new Error('Invalid GitHub Actions run ID.');
+      const data = json(await this.request(endpoint + '/actions/runs/' + runId + (runAttempt === undefined ? '' : '/attempts/' + runAttempt), '{status,conclusion,runAttempt:.run_attempt}'), z.object({ status: z.string(), conclusion: z.string().nullable(), runAttempt: positive.optional() }));
       await this.assertAccount(binding.accountId);
+      if (runAttempt !== undefined && data.runAttempt !== runAttempt) throw new Error('GitHub workflow action is no longer available. Refresh and try again.');
       return data;
     });
   }
@@ -235,9 +381,13 @@ export class GitHubCliService {
       const saved = await this.status();
       if (!saved.accounts.some(row => row.login.toLowerCase() === login.toLowerCase())) throw new Error('Select an existing GitHub CLI account.');
       this.attempt = null; // Never return a cached login result after changing the active account.
+      ++this.revision;
       const result = await this.runner(['auth', 'switch', '--hostname', host, '--user', loginName.parse(login)]);
       if (result.code !== 0) throw new Error('Could not switch GitHub CLI accounts. Refresh and try again.');
-      return this.status();
+      const status = await this.status();
+      if (status.state !== 'ready' || status.account.login.toLowerCase() !== login.toLowerCase())
+        throw new Error('Could not switch GitHub CLI accounts. Refresh and try again.');
+      return status;
     });
   }
   async logout(login: string): Promise<GitHubCliStatus> {
@@ -246,9 +396,14 @@ export class GitHubCliService {
       const saved = await this.status();
       if (!saved.accounts.some(row => row.login.toLowerCase() === login.toLowerCase())) throw new Error('Select an existing GitHub CLI account.');
       this.attempt = null; // Never return a cached login result after changing the active account.
+      ++this.revision;
       const result = await this.runner(['auth', 'logout', '--hostname', host, '--user', loginName.parse(login)]);
       if (result.code !== 0) throw new Error('Could not sign out of GitHub CLI. Refresh and try again.');
-      return this.status();
+      const status = await this.status();
+      if (status.accounts.some(row => row.login.toLowerCase() === login.toLowerCase()) ||
+          (status.state === 'ready' && status.account.login.toLowerCase() === login.toLowerCase()))
+        throw new Error('Could not sign out of GitHub CLI. Refresh and try again.');
+      return status;
     });
   }
   startLogin(): Promise<GitHubCliLogin> {
@@ -258,8 +413,10 @@ export class GitHubCliService {
     if (this.attempt?.state === 'pending') return { state: 'pending', attemptId: this.attempt.id, userCode: this.attempt.code };
     const attempt: Attempt = { id: randomUUID(), code: null, state: 'pending', tail: '' };
     this.attempt = attempt;
+    ++this.revision;
     const finish = (success: boolean) => {
       if (attempt.state !== 'pending') return;
+      ++this.revision;
       attempt.state = success ? 'success' : 'failed';
       attempt.code = null; attempt.tail = '';
       clearTimeout(attempt.timeout);
@@ -296,7 +453,7 @@ export class GitHubCliService {
     this.attempt = null;
     clearTimeout(attempt.timeout);
     attempt.code = null; attempt.tail = '';
-    if (attempt.state === 'pending') { attempt.state = 'failed'; attempt.process?.cancel(); }
+    if (attempt.state === 'pending') { ++this.revision; attempt.state = 'failed'; attempt.process?.cancel(); }
   }
 }
 export const githubCli = new GitHubCliService();

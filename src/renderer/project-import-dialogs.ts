@@ -45,7 +45,7 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     githubUrl.readOnly = !!existingGithub;
     dashboard.update();
   });
-  const dashboard = initGitHubDashboard(api, () => cli.account?.accountId);
+  const dashboard = initGitHubDashboard(api, () => cli.busy || githubBusy ? undefined : cli.account?.accountId);
 
   const githubSetBusy = (busy: boolean) => {
     githubBusy = busy;
@@ -66,7 +66,10 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     githubSetBusy(true);
     try {
       const value = existingGithub?.github ?? githubUrl.value.trim();
-      const pending = withNative ? native.link(value) : api.addGitHubProject(value, cli.account!.accountId);
+      const expectedRepositoryId = existingGithub?.githubCli?.repositoryId ?? existingGithub?.githubNative?.repositoryId ?? cli.selectedRepositoryId;
+      const pending = withNative ? native.link(value) : expectedRepositoryId === undefined
+        ? api.addGitHubProject(value, cli.account!.accountId)
+        : api.addGitHubProject(value, cli.account!.accountId, expectedRepositoryId);
       if (!pending) { errorText('githubProjectError', t('Sign in needed')); return; }
       const reply = await pending;
       if (!reply.ok) { errorText('githubProjectError', reply.error); return; }

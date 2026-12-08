@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { makeTempDir, removeTempDir } from './helpers.js';
-import type { WatchDeps, WatchInputSnapshot } from '../src/main/prompt-watches.js';
+import type { GitHubWatchStatus, WatchDeps, WatchInputSnapshot } from '../src/main/prompt-watches.js';
 
 const SESSION = '2026-11-11-watch-session';
 const OTHER = '2026-11-11-other-session';
@@ -14,9 +14,9 @@ afterEach(async () => { await removeTempDir(dir); });
 
 async function setup() {
   const watches = await import('../src/main/prompt-watches.js');
-  const queued: Array<{ id: string; sessionId: string; text: string; dueAt: number; scheduled: { scheduleId: string; dueAt: number; late: boolean } }> = [];
+  const queued: Array<Parameters<WatchDeps['enqueue']>[0]> = [];
   const inputs: WatchInputSnapshot[] = [];
-  const inspectGithub = vi.fn(async (): Promise<{ status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }> =>
+  const inspectGithub = vi.fn(async (): Promise<GitHubWatchStatus> =>
     ({ status: 'in_progress', conclusion: null }));
   const deps: WatchDeps = {
     session: async id => ({ id, conversationId: 'this-conversation', activeTurnId: null }),
@@ -174,4 +174,212 @@ it('reports an untracked terminal as unverified rather than falsely claiming suc
   expect(queued).toHaveLength(1);
   expect(queued[0]!.text).toContain('exit unverified');
   expect(queued[0]!.text).not.toContain('exited with code 0');
+});
+
+
+const PROJECT = 'c28c2d7f-dd23-418b-9c43-e2af1d13e84d';
+const WATCH_URL = 'https://github.com/example/repo/actions/runs/12345';
+const SCOPE = { projectId: PROJECT, accountId: 7, repositoryId: 42, provider: 'cli' as const };
+
+it('holds a saved completion across restart, account switch, and conversation replacement until the same scope is available', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_200_000_000;
+  const watch = await watches.createPromptWatch(SESSION, { kind: 'github_run', url: WATCH_URL,
+    native: SCOPE, pollMinutes: 1, prompt: 'Review the build' }, start);
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success' });
+  const enqueue = deps.enqueue;
+  deps.enqueue = vi.fn(async () => { throw new Error('Crash before durable outbox write'); });
+  await watches.runDuePromptWatches(start, deps);
+  expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({ active: true, pendingDueAt: start, outcome: 'success' });
+  const first = vi.mocked(deps.enqueue).mock.calls[0]![0];
+  expect(first.scheduled.githubWatch).toEqual({ url: WATCH_URL, scope: SCOPE });
+  expect(inspectGithub).toHaveBeenCalledWith(WATCH_URL, SESSION, SCOPE);
+
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  deps.session = async id => ({ id, conversationId: 'replacement-conversation', activeTurnId: null });
+  deps.enqueue = enqueue;
+  inspectGithub.mockRejectedValue(new Error('Account changed'));
+  await restarted.runDuePromptWatches(start + 60_000, deps);
+  expect(queued).toHaveLength(0);
+  expect((await restarted.listPromptWatches(SESSION))[0]).toMatchObject({
+    active: true, pendingDueAt: start, outcome: 'success', lastError: 'unavailable'
+  });
+  await restarted.runDuePromptWatches(start + 61_000, deps);
+  expect(inspectGithub).toHaveBeenCalledTimes(2); // Respect failed-authority backoff.
+  // The original completion remains valid even if the workflow is now being rerun.
+  inspectGithub.mockResolvedValue({ status: 'in_progress', conclusion: null });
+  await restarted.runDuePromptWatches(start + 120_000, deps);
+  expect(queued).toHaveLength(1);
+  expect(queued[0]).toMatchObject({ id: first.id, sessionId: SESSION, scheduled: { scheduleId: watch.id, dueAt: start },
+    text: expect.stringContaining('conclusion: success') });
+  await restarted.runDuePromptWatches(start + 900_000, deps);
+  expect(queued).toHaveLength(1);
+});
+
+it('reconciles a scoped GitHub completion whose enqueue receipt was lost without enqueuing again', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_300_000_000;
+  await watches.createPromptWatch(SESSION, { kind: 'github_run', url: WATCH_URL, native: SCOPE,
+    pollMinutes: 1, prompt: 'Review the results' }, start);
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'failure' });
+  const enqueue = deps.enqueue;
+  deps.enqueue = vi.fn(async (input, options) => {
+    await enqueue(input, options);
+    throw new Error('Lost receipt after durable enqueue');
+  });
+  await watches.runDuePromptWatches(start, deps);
+  expect(queued).toHaveLength(1);
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  deps.enqueue = vi.fn(async () => { throw new Error('Unexpected second enqueue'); });
+  inspectGithub.mockRejectedValue(new Error('Account switched after original enqueue'));
+  await restarted.runDuePromptWatches(start + 60_000, deps);
+  expect(deps.enqueue).not.toHaveBeenCalled();
+  expect((await restarted.listPromptWatches(SESSION))[0]).toMatchObject({ active: false, lastInputId: queued[0]!.id });
+  expect(queued).toHaveLength(1);
+});
+
+it('pins a URL-only project to a verified CLI account and refuses changed project authority', async () => {
+  let project: { id: string; githubOnly: true; github: string; githubCli?: { accountId: number; repositoryId: number } } = {
+    id: PROJECT, githubOnly: true, github: 'https://github.com/example/repo'
+  };
+  const status = vi.fn(async () => ({ state: 'ready', account: { accountId: 7, login: 'owner' }, accounts: [] }));
+  const verifyRepository = vi.fn(async () => ({ binding: { accountId: 7, repositoryId: 42 } }));
+  const inspectRun = vi.fn(async () => ({ status: 'completed', conclusion: 'success' }));
+  vi.doMock('../src/main/session/store.js', () => ({ getSession: async () => ({ projectId: project.id }) }));
+  vi.doMock('../src/main/projects.js', () => ({ getProject: async () => project }));
+  vi.doMock('../src/main/github-cli.js', () => ({ githubCli: { status, verifyRepository, inspectRun } }));
+  try {
+    const { watches } = await setup();
+    const scope = await watches.nativeGitHubWatchScope(SESSION, WATCH_URL);
+    expect(scope).toEqual({ ...SCOPE, urlOnly: true });
+    expect(verifyRepository).toHaveBeenCalledWith(project.github, 7);
+    await watches.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!);
+    expect(inspectRun).toHaveBeenCalledWith(project.github, scope, '12345');
+    project = { ...project, githubCli: { accountId: 7, repositoryId: 42 } };
+    await watches.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!);
+    project = { ...project, githubCli: { accountId: 8, repositoryId: 42 } };
+    await expect(watches.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!)).rejects.toThrow(/authority changed/);
+    await expect(watches.inspectGithubRun(WATCH_URL, SESSION)).rejects.toThrow(/not bound/);
+    expect(inspectRun).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.doUnmock('../src/main/session/store.js');
+    vi.doUnmock('../src/main/projects.js');
+    vi.doUnmock('../src/main/github-cli.js');
+  }
+});
+
+it('filters dashboard history by exact project, account and repository, preserving legacy rows in the originating chat', async () => {
+  vi.doMock('../src/main/session/store.js', () => ({
+    getSession: async (id: string) => ({ projectId: id === SESSION ? PROJECT : 'other-project' })
+  }));
+  try {
+    const { watches } = await setup();
+    const start = 1_700_400_000_000;
+    for (const [index, scope] of [SCOPE, { ...SCOPE, accountId: 8 }, { ...SCOPE, repositoryId: 43 }, undefined].entries()) {
+      await watches.createPromptWatch(SESSION, { kind: 'github_run', url: WATCH_URL.replace('12345', String(12345 + index)),
+        native: scope, pollMinutes: 1, prompt: 'Review' }, start);
+    }
+    await watches.createPromptWatch(OTHER, { kind: 'github_run', url: WATCH_URL, native: SCOPE,
+      pollMinutes: 1, prompt: 'Other chat' }, start);
+    const visible = await watches.listProjectGitHubWatches(PROJECT, 'https://github.com/example/repo', SCOPE);
+    expect(visible).toEqual([expect.objectContaining({ sessionId: SESSION, runId: '12345' })]);
+    expect(await watches.listPromptWatches(SESSION)).toHaveLength(4);
+  } finally {
+    vi.doUnmock('../src/main/session/store.js');
+  }
+});
+
+
+it('keeps cancellation responsive during an external GitHub check and coalesces overlapping runner ticks', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_500_000_000;
+  const watch = await watches.createPromptWatch(SESSION, { kind: 'github_run', url: WATCH_URL, native: SCOPE,
+    pollMinutes: 1, prompt: 'Review' }, start);
+  let entered!: () => void;
+  const polling = new Promise<void>(resolve => { entered = resolve; });
+  let finish!: (value: { status: 'completed'; conclusion: string }) => void;
+  const response = new Promise<{ status: 'completed'; conclusion: string }>(resolve => { finish = resolve; });
+  inspectGithub.mockImplementationOnce(async () => { entered(); return response; });
+  const pass = watches.runDuePromptWatches(start, deps);
+  await polling;
+  try {
+    expect(watches.runDuePromptWatches(start + 30_000, deps)).toBe(pass);
+    expect(await watches.cancelPromptWatch(SESSION, watch.id)).toBe(true);
+    expect(await watches.listPromptWatches(SESSION)).toHaveLength(0);
+  } finally { finish({ status: 'completed', conclusion: 'success' }); }
+  await pass;
+  expect(inspectGithub).toHaveBeenCalledTimes(1);
+  expect(queued).toHaveLength(0);
+});
+
+
+it('deduplicates a completed workflow attempt across a restart and treats a rerun as a new event', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_600_000_000;
+  const spec = { kind: 'github_run' as const, url: WATCH_URL, native: SCOPE,
+    runAttempt: 1, pollMinutes: 1, prompt: 'Review attempt 1' };
+  const first = await watches.createPromptWatch(SESSION, spec, start);
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'failure' });
+  await watches.runDuePromptWatches(start, deps);
+  expect(inspectGithub).toHaveBeenCalledWith(WATCH_URL, SESSION, SCOPE, 1);
+  expect(queued).toHaveLength(1);
+  expect(queued[0]!.text).toContain('(attempt 1)');
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  const duplicate = await restarted.createPromptWatch(SESSION, { ...spec, prompt: 'Continue after compaction' }, start + 1000);
+  expect(duplicate.id).toBe(first.id);
+  expect(duplicate.active).toBe(false);
+  const next = await restarted.createPromptWatch(SESSION, { ...spec, runAttempt: 2 }, start + 2000);
+  expect(next.id).not.toBe(first.id);
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success' });
+  await restarted.runDuePromptWatches(start + 2000, deps);
+  expect(inspectGithub).toHaveBeenLastCalledWith(WATCH_URL, SESSION, SCOPE, 2);
+  expect(queued).toHaveLength(2);
+  expect(queued[1]!.text).toContain('(attempt 2)');
+  expect(queued[1]!.id).not.toBe(queued[0]!.id);
+});
+
+it('rejects a mismatched attempt rather than reporting another attempt as the watched completion', async () => {
+  const project = { id: PROJECT, githubOnly: true, github: 'https://github.com/example/repo',
+    githubCli: { accountId: 7, repositoryId: 42 } };
+  const inspectRun = vi.fn(async () => ({ status: 'completed', conclusion: 'success', runAttempt: 2 }));
+  vi.doMock('../src/main/session/store.js', () => ({ getSession: async () => ({ projectId: PROJECT }) }));
+  vi.doMock('../src/main/projects.js', () => ({ getProject: async () => project }));
+  vi.doMock('../src/main/github-cli.js', () => ({ githubCli: { inspectRun } }));
+  try {
+    const { watches } = await setup();
+    await expect(watches.inspectGithubRun(WATCH_URL, SESSION, SCOPE, 1)).rejects.toThrow(/attempt identity changed/);
+    await expect(watches.inspectGithubRun(WATCH_URL, SESSION, SCOPE, 2)).resolves.toMatchObject({ runAttempt: 2, status: 'completed' });
+    expect(inspectRun).toHaveBeenNthCalledWith(1, project.github, SCOPE, '12345', 1);
+    expect(inspectRun).toHaveBeenNthCalledWith(2, project.github, SCOPE, '12345', 2);
+  } finally {
+    vi.doUnmock('../src/main/session/store.js');
+    vi.doUnmock('../src/main/projects.js');
+    vi.doUnmock('../src/main/github-cli.js');
+  }
+});
+
+
+it('pins the first observed attempt of an older scoped watch and preserves it across restart', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_700_000_000;
+  const first = await watches.createPromptWatch(SESSION, { kind: 'github_run', url: WATCH_URL, native: SCOPE,
+    pollMinutes: 1, prompt: 'Review attempt' }, start);
+  inspectGithub.mockResolvedValue({ status: 'in_progress', conclusion: null, runAttempt: 2 });
+  await watches.runDuePromptWatches(start, deps);
+  expect(queued).toHaveLength(0);
+  expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({ id: first.id, runAttempt: 2 });
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success', runAttempt: 2 });
+  await restarted.runDuePromptWatches(start + 60_000, deps);
+  expect(inspectGithub).toHaveBeenLastCalledWith(WATCH_URL, SESSION, SCOPE, 2);
+  expect(queued[0]?.scheduled.githubWatch).toEqual({ url: WATCH_URL, scope: SCOPE, runAttempt: 2 });
+  expect(queued[0]?.text).toContain('(attempt 2)');
 });
