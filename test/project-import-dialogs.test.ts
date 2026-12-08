@@ -14,7 +14,14 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 const ok = <T>(data: T) => Promise.resolve({ ok: true as const, data });
 const settle = async () => { for (let i = 0; i < 24; i++) await Promise.resolve(); };
 const ready = { state: 'ready', account: { accountId: 7, login: 'owner' }, accounts: [{ login: 'owner', active: true }] } as const;
-const cliApi = () => ({ githubCliStatus: vi.fn(() => ok(ready)), githubCliRepositories: vi.fn(() => ok({ repositories: [], hasMore: false })) });
+const cliApi = () => ({
+  githubCliStatus: vi.fn(() => ok(ready)),
+  githubCliRepositories: vi.fn(() => ok({ repositories: [], hasMore: false })),
+  githubCliLoginStart: vi.fn(() => ok({ state: 'failed' })),
+  githubCliLoginPoll: vi.fn(() => ok({ state: 'failed' })),
+  githubCliLoginCancel: vi.fn(() => ok(undefined)),
+  githubCliLoginBrowser: vi.fn(() => ok(undefined))
+});
 const choices = [
   { id: 'g-p-' + 'a'.repeat(32), name: 'Research', linkedTo: null },
   { id: 'g-p-' + 'b'.repeat(32), name: 'Design', linkedTo: null },
