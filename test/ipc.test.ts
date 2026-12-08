@@ -4376,3 +4376,33 @@ it('confirms a fixed workflow action in the trusted main window and refuses wron
     expect(run).not.toHaveBeenCalled();
   } finally { run.mockRestore(); preview.mockRestore(); await writeDurableNow('projects', before); currentWindow = null; }
 });
+
+
+it('pins legacy dashboard reads to the saved account until explicit CLI reconnection', async () => {
+  const { githubCli } = await import('../src/main/github-cli.js');
+  const { listProjects, addGitHubProject } = await import('../src/main/projects.js');
+  const before = await listProjects();
+  const url = 'https://github.com/Owner/Legacy-Dashboard-Test';
+  const frame = {};
+  const contents = { send: vi.fn(), mainFrame: frame };
+  currentWindow = { isDestroyed: () => false, webContents: contents } as any;
+  const event = { sender: contents, senderFrame: frame };
+  const dashboard = vi.spyOn(githubCli, 'dashboard').mockResolvedValue({ repository: { id: 42, name: 'Owner/Legacy-Dashboard-Test', url, private: true, defaultBranch: 'main' }, sections: [], checkedAt: 1 });
+  const details = vi.spyOn(githubCli, 'runDiagnostics').mockResolvedValue({ status: 'completed', conclusion: 'success', jobs: [], moreJobs: false, failedLog: null });
+  try {
+    const project = await addGitHubProject(url, { accountId: 7, repositoryId: 42, write: true, actions: true });
+    const view = (accountId: number) => handlers.get('github-cli:dashboard')!(event, { projectId: project.id, accountId });
+    const inspect = (accountId: number) => handlers.get('github-cli:run-details')!(event, { projectId: project.id, accountId, runId: '1234', includeLog: false });
+    expect(await view(8)).toMatchObject({ ok: false, error: 'GitHub account changed. Reconnect this project to continue.' });
+    expect(await inspect(8)).toMatchObject({ ok: false });
+    expect(dashboard).not.toHaveBeenCalled(); expect(details).not.toHaveBeenCalled();
+    expect(await view(7)).toMatchObject({ ok: true });
+    expect(await inspect(7)).toMatchObject({ ok: true });
+    expect(dashboard).toHaveBeenCalledWith(url, 7, 42);
+    expect(details).toHaveBeenCalledWith(url, 7, 42, '1234', false);
+    const linked = await addGitHubProject(url, undefined, { accountId: 8, repositoryId: 42 });
+    expect(linked.id).toBe(project.id);
+    expect(await view(8)).toMatchObject({ ok: true });
+    expect(await view(7)).toMatchObject({ ok: false });
+  } finally { dashboard.mockRestore(); details.mockRestore(); await writeDurableNow('projects', before); currentWindow = null; }
+});
