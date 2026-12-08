@@ -118,6 +118,9 @@ type Attempt = { id: string; code: string | null; state: 'pending' | 'success' |
 export class GitHubCliService {
   private attempt: Attempt | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  private revision = 0;
+  /** Invalidates in-flight local authorization proofs across app-controlled account transitions. */
+  get authorityRevision(): number { return this.revision; }
   constructor(private readonly runner: Runner = run, private readonly launcher: Launcher = launch) {}
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.chain.then(fn);
@@ -228,7 +231,7 @@ export class GitHubCliService {
     return value;
   }
   /** Fixed workflow mutations, never a generic CLI proxy. A failed POST may already have reached GitHub. */
-  workflowAction(input: string, binding: GitHubCliBinding, raw: GitHubWorkflowAction): Promise<GitHubWorkflowActionResult> {
+  workflowAction(input: string, binding: GitHubCliBinding, raw: GitHubWorkflowAction, revalidate?: () => Promise<void>): Promise<GitHubWorkflowActionResult> {
     return this.serial(async () => {
       const action = githubWorkflowActionSchema.parse(raw);
       const endpoint = await this.boundRepository(input, binding);
@@ -250,6 +253,7 @@ export class GitHubCliService {
         args = [endpoint + '/actions/runs/' + action.runId + (action.kind === 'retry_failed' ? '/rerun-failed-jobs' : '/cancel')];
       }
       await this.assertAccount(binding.accountId);
+      await revalidate?.();
       try {
         const result = await this.runner(['api', '--hostname', host, '--method', 'POST', ...args]);
         if (result.code !== 0) throw new Error(actionUnconfirmed);
@@ -354,9 +358,13 @@ export class GitHubCliService {
       const saved = await this.status();
       if (!saved.accounts.some(row => row.login.toLowerCase() === login.toLowerCase())) throw new Error('Select an existing GitHub CLI account.');
       this.attempt = null; // Never return a cached login result after changing the active account.
+      ++this.revision;
       const result = await this.runner(['auth', 'switch', '--hostname', host, '--user', loginName.parse(login)]);
       if (result.code !== 0) throw new Error('Could not switch GitHub CLI accounts. Refresh and try again.');
-      return this.status();
+      const status = await this.status();
+      if (status.state !== 'ready' || status.account.login.toLowerCase() !== login.toLowerCase())
+        throw new Error('Could not switch GitHub CLI accounts. Refresh and try again.');
+      return status;
     });
   }
   async logout(login: string): Promise<GitHubCliStatus> {
@@ -365,9 +373,14 @@ export class GitHubCliService {
       const saved = await this.status();
       if (!saved.accounts.some(row => row.login.toLowerCase() === login.toLowerCase())) throw new Error('Select an existing GitHub CLI account.');
       this.attempt = null; // Never return a cached login result after changing the active account.
+      ++this.revision;
       const result = await this.runner(['auth', 'logout', '--hostname', host, '--user', loginName.parse(login)]);
       if (result.code !== 0) throw new Error('Could not sign out of GitHub CLI. Refresh and try again.');
-      return this.status();
+      const status = await this.status();
+      if (status.accounts.some(row => row.login.toLowerCase() === login.toLowerCase()) ||
+          (status.state === 'ready' && status.account.login.toLowerCase() === login.toLowerCase()))
+        throw new Error('Could not sign out of GitHub CLI. Refresh and try again.');
+      return status;
     });
   }
   startLogin(): Promise<GitHubCliLogin> {
@@ -377,8 +390,10 @@ export class GitHubCliService {
     if (this.attempt?.state === 'pending') return { state: 'pending', attemptId: this.attempt.id, userCode: this.attempt.code };
     const attempt: Attempt = { id: randomUUID(), code: null, state: 'pending', tail: '' };
     this.attempt = attempt;
+    ++this.revision;
     const finish = (success: boolean) => {
       if (attempt.state !== 'pending') return;
+      ++this.revision;
       attempt.state = success ? 'success' : 'failed';
       attempt.code = null; attempt.tail = '';
       clearTimeout(attempt.timeout);
@@ -415,7 +430,7 @@ export class GitHubCliService {
     this.attempt = null;
     clearTimeout(attempt.timeout);
     attempt.code = null; attempt.tail = '';
-    if (attempt.state === 'pending') { attempt.state = 'failed'; attempt.process?.cancel(); }
+    if (attempt.state === 'pending') { ++this.revision; attempt.state = 'failed'; attempt.process?.cancel(); }
   }
 }
 export const githubCli = new GitHubCliService();

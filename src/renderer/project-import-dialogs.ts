@@ -45,7 +45,7 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     githubUrl.readOnly = !!existingGithub;
     dashboard.update();
   });
-  const dashboard = initGitHubDashboard(api, () => cli.account?.accountId);
+  const dashboard = initGitHubDashboard(api, () => cli.busy || githubBusy ? undefined : cli.account?.accountId);
 
   const githubSetBusy = (busy: boolean) => {
     githubBusy = busy;

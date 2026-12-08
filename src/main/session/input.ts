@@ -81,7 +81,7 @@ export const inputArgs = z.object({
   edit: z.object({ messageId: z.string().regex(NATIVE_ID) }).strict().optional(),
   /** Scheduled runs (#1826): this message is a run of the chat's schedule, due at `dueAt`; `late` when it went out after a missed time. */
   scheduled: z.object({ scheduleId: z.string().uuid(), dueAt: z.number().int().nonnegative(), late: z.boolean(),
-    githubWatch: z.object({ url: z.string().max(260), scope: z.object({
+    githubWatch: z.object({ url: z.string().max(260), runAttempt: z.number().int().positive().safe().optional(), scope: z.object({
       projectId: z.string().uuid(), accountId: z.number().int().positive().safe(), repositoryId: z.number().int().positive().safe(),
       provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional()
     }).strict() }).strict().optional()
@@ -1667,18 +1667,21 @@ export function sendQueuedInputNow(id: string): Promise<boolean> {
 
 /** Check remote authority without holding the global durable outbox lock. The exact row
  * identity is checked again inside the transaction; no proof is cached across claims. */
-async function githubWatchProof(id: string): Promise<string | null> {
+type GitHubWatchProof = { identity: string; stillCurrent: () => Promise<boolean> };
+async function githubWatchProof(id: string): Promise<GitHubWatchProof | null> {
   const row = await serial(async () => (await load()).find(entry => entry.id === id));
   const watch = row?.scheduled?.githubWatch;
   if (!watch || !row?.sessionId || row.sendAuthorizedAt !== undefined || !preparable(row)) return null;
   try {
     const { assertGitHubWatchAuthority } = await import('../prompt-watches.js');
-    await assertGitHubWatchAuthority(watch.url, row.sessionId, watch.scope);
-    return JSON.stringify([row.sessionId, watch]);
+    const stillCurrent = watch.runAttempt === undefined
+      ? await assertGitHubWatchAuthority(watch.url, row.sessionId, watch.scope)
+      : await assertGitHubWatchAuthority(watch.url, row.sessionId, watch.scope, watch.runAttempt);
+    return { identity: JSON.stringify([row.sessionId, watch]), stillCurrent };
   } catch { return null; }
 }
-function matchesGitHubWatchProof(row: InputEntry, proof: string | null): boolean {
-  return !row.scheduled?.githubWatch || (proof !== null && proof === JSON.stringify([row.sessionId, row.scheduled.githubWatch]));
+async function matchesGitHubWatchProof(row: InputEntry, proof: GitHubWatchProof | null): Promise<boolean> {
+  return !row.scheduled?.githubWatch || (proof !== null && proof.identity === JSON.stringify([row.sessionId, row.scheduled.githubWatch]) && await proof.stillCurrent());
 }
 
 /** Revalidate the same durable claim immediately before sending; never hand out text again. */
@@ -1699,7 +1702,7 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
       logInfo(`input ${row.id}: scheduled claim released before Send: authored work arrived first`);
       return false;
     }
-    if (!matchesGitHubWatchProof(row, githubProof) || !(await browserInputAllowed(row)) || await target(row) !== conversationId) {
+    if (!await matchesGitHubWatchProof(row, githubProof) || !(await browserInputAllowed(row)) || await target(row) !== conversationId) {
       if (row.scheduled) {
         // A new turn may begin after the browser claimed a completed boundary.
         // No Send was authorized, so release that exact claim rather than leaving
@@ -1726,6 +1729,7 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
       const session = row.sessionId ? await getSession(row.sessionId) : null;
       if (!companion || !session || !queuedAfterTurn({ ...companion, state: 'queued' }, session)) return false;
     }
+    if (!await matchesGitHubWatchProof(row, githubProof)) return false;
     await commit(current.map(entry => sameDelivery(row, entry) ? { ...entry, sendAuthorizedAt: Date.now() } : entry));
     // Recorder work is serialized independently and can arrive during the durable
     // claim write. Keep the spent claim, but never publish stale Send permission.
@@ -1734,7 +1738,7 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
     // holds Goal until either the exact send receipt or a known pre-click abort.
     if (!row.recovery && row.completedTurnId && row.sessionId && conversationId)
       await consumeGoalReplyForInputNow(conversationId, row.sessionId, row.completedTurnId);
-    return !row.recovery || await recoveryCurrent(row);
+    return (!row.recovery || await recoveryCurrent(row)) && await matchesGitHubWatchProof(row, githubProof);
   });
 }
 /** The same outbox serialization owns mode changes and browser ACK. A late ACK
@@ -2670,7 +2674,7 @@ export async function claimBrowserInput(id: string, owner: string, conversationI
     const current = await load();
     const entry = current.find((row) => row.id === id);
     if (!entry || !preparable(entry) || (entry.state === 'browser' && !requiresAuthorization) || entry.dueAt > Date.now() || !owner) return null;
-    if (entry.scheduled?.githubWatch && (!requiresAuthorization || !matchesGitHubWatchProof(entry, githubProof))) return null;
+    if (entry.scheduled?.githubWatch && (!requiresAuthorization || !await matchesGitHubWatchProof(entry, githubProof))) return null;
     if (entry.recovery && entry.state === 'browser' && entry.owner !== owner) return null;
     if (entry.recovery?.reloadOwner === owner) return null;
     if (companionOf(current, entry)) return null;
@@ -2746,6 +2750,7 @@ export async function claimBrowserInput(id: string, owner: string, conversationI
     // Preparation may await project and prompt reads. Recheck scheduled custody
     // immediately before the durable browser claim so a newly active turn holds it.
     if (entry.scheduled && !(await browserInputAllowed(entry))) return null;
+    if (!await matchesGitHubWatchProof(entry, githubProof)) return null;
     await transition(current, current.map((row) => row === entry ? claimed : row === companion ? { ...row,
       state: 'browser', owner, conversationId, offeredAt: claimed.offeredAt, requiresAuthorization, completedTurnId: claimed.completedTurnId } : row),
       entry.state === 'queued' && entry.automation && conversationId && entry.purpose !== 'decision' ? [claimed] : [], 'before-send');
@@ -2754,6 +2759,7 @@ export async function claimBrowserInput(id: string, owner: string, conversationI
     logInfo(`input ${id}: browser claimed after ${Math.max(0, Date.now() - entry.createdAt)} ms`);
     const withoutMention = await imageRequestWithoutMention(entry, session, companion);
     if (withoutMention) logInfo(`input ${id}: asks for an image, so it goes out without the Core mention`);
+    if (!await matchesGitHubWatchProof(entry, githubProof)) return null;
     return { ...combinedInput(claimed, companion), ...selection, text: claimed.deliveryText ?? claimed.text,
       ...(withoutMention ? { coreMention: false as const } : {}) };
   });

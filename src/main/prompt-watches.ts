@@ -66,7 +66,7 @@ export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'
 export interface WatchDeps {
   session(id: string): Promise<{ id: string; conversationId: string | null; activeTurnId: string | null } | null>;
   enqueue(input: { id: string; sessionId: string; text: string; mode: 'auto' | 'after-turn'; dueAt: number;
-    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; githubWatch?: { url: string; scope: NativeGitHubWatchScope } } },
+    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
     options?: { notify?: boolean }): Promise<unknown>;
   inputs(): Promise<WatchInputSnapshot[]>;
   inspectGithub(url: string, sessionId?: string, native?: NativeGitHubWatchScope, runAttempt?: number): Promise<GitHubWatchStatus>;
@@ -157,8 +157,19 @@ async function resolveSavedWatchScope(sessionId: string, raw: string, saved?: Na
 }
 
 /** Check scope and live credential/repository authority before a delayed browser send. */
-export async function assertGitHubWatchAuthority(raw: string, sessionId: string, scope: NativeGitHubWatchScope): Promise<void> {
-  await inspectGithubRun(raw, sessionId, scope);
+export async function assertGitHubWatchAuthority(raw: string, sessionId: string, scope: NativeGitHubWatchScope, runAttempt?: number): Promise<() => Promise<boolean>> {
+  const { githubCli } = await import('./github-cli.js');
+  const revision = scope.provider === 'cli' ? githubCli.authorityRevision : undefined;
+  await inspectGithubRun(raw, sessionId, scope, runAttempt);
+  // No further network work under the input lock. Recheck the live catalog and
+  // app-controlled account generation at the final local custody boundary.
+  const stillCurrent = async () => {
+    try { await resolveSavedWatchScope(sessionId, raw, scope); }
+    catch { return false; }
+    return revision === undefined || githubCli.authorityRevision === revision;
+  };
+  if (!await stillCurrent()) throw new Error('Native GitHub watch authority changed.');
+  return stillCurrent;
 }
 
 /** Native watches use the saved account/repository and never fall back to another credential. Legacy watches retain gh support. */
@@ -399,6 +410,10 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
           deps.log('prompt watch: GitHub status unavailable; retrying later');
           return;
         }
+        // Upgrade older scoped watches at their first observed attempt, before
+        // persisting any completion. A previously completed unknown attempt stays unknown.
+        if (row.native && row.runAttempt === undefined && poll.result.runAttempt !== undefined)
+          row = { ...row, runAttempt: poll.result.runAttempt };
         if (poll.result.status !== 'completed') {
           await replace({ ...row, nextDueAt: now + row.pollMinutes * minute, lastError: undefined });
           return;
@@ -438,7 +453,7 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
         try {
           await deps.enqueue({ id, sessionId: row.sessionId, text, mode: session.activeTurnId ? 'after-turn' : 'auto',
             dueAt, model: null, reasoningEffort: null, scheduled: { scheduleId: row.id, dueAt, late: now - dueAt > 120_000,
-              ...(row.kind === 'github_run' && row.native ? { githubWatch: { url: row.url, scope: row.native } } : {}) } });
+              ...(row.kind === 'github_run' && row.native ? { githubWatch: { url: row.url, scope: row.native, ...(row.runAttempt !== undefined ? { runAttempt: row.runAttempt } : {}) } } : {}) } });
         } catch {
           // An unknown enqueue result may already be persisted. Keep this exact ID and
           // dueAt until the next run can consult the durable outbox again.

@@ -363,3 +363,23 @@ it('rejects a mismatched attempt rather than reporting another attempt as the wa
     vi.doUnmock('../src/main/github-cli.js');
   }
 });
+
+
+it('pins the first observed attempt of an older scoped watch and preserves it across restart', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_700_000_000;
+  const first = await watches.createPromptWatch(SESSION, { kind: 'github_run', url: WATCH_URL, native: SCOPE,
+    pollMinutes: 1, prompt: 'Review attempt' }, start);
+  inspectGithub.mockResolvedValue({ status: 'in_progress', conclusion: null, runAttempt: 2 });
+  await watches.runDuePromptWatches(start, deps);
+  expect(queued).toHaveLength(0);
+  expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({ id: first.id, runAttempt: 2 });
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success', runAttempt: 2 });
+  await restarted.runDuePromptWatches(start + 60_000, deps);
+  expect(inspectGithub).toHaveBeenLastCalledWith(WATCH_URL, SESSION, SCOPE, 2);
+  expect(queued[0]?.scheduled.githubWatch).toEqual({ url: WATCH_URL, scope: SCOPE, runAttempt: 2 });
+  expect(queued[0]?.text).toContain('(attempt 2)');
+});

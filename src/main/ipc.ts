@@ -1588,7 +1588,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       const current = await verifiedCliProject(projectId, accountId);
       if (window.isDestroyed() || getWindow() !== window || current.url !== initial.url || current.binding.repositoryId !== initial.binding.repositoryId)
         throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
-      return await githubCli.workflowAction(current.url, current.binding, action);
+      return await githubCli.workflowAction(current.url, current.binding, action, async () => {
+        const latest = await verifiedCliProject(projectId, accountId);
+        if (window.isDestroyed() || getWindow() !== window || latest.url !== current.url || latest.binding.repositoryId !== current.binding.repositoryId)
+          throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+      });
     } finally { confirmingWorkflowProjects.delete(projectId); }
   });
   githubUi('github-cli:run-artifacts', async payload => {

@@ -244,3 +244,31 @@ it('rejects invalid context references, PRs disguised as issues and stale accoun
   runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success({ number: 12, isPull: false })).mockResolvedValueOnce(success({ id: 8, login: 'other' }));
   await expect(service.verifyDevelopmentContext(repo.html_url, binding, 'issue', '12')).rejects.toThrow(/account changed/);
 });
+
+
+it('verifies the requested account after switching and invalidates prior authority', async () => {
+  const { runner, service } = make();
+  const other = { id: 8, login: 'second' };
+  const before = [{ login: 'owner', active: true }, { login: 'second', active: false }];
+  const after = [{ login: 'owner', active: false }, { login: 'second', active: true }];
+  const oldRevision = service.authorityRevision;
+  runner.mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success(before)).mockResolvedValueOnce(success(user))
+    .mockResolvedValueOnce(success(null)).mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success(after)).mockResolvedValueOnce(success(other));
+  expect(await service.switchAccount('second')).toMatchObject({ state: 'ready', account: { accountId: 8, login: 'second' } });
+  expect(service.authorityRevision).toBeGreaterThan(oldRevision);
+  expect(runner).toHaveBeenCalledWith(['auth', 'switch', '--hostname', 'github.com', '--user', 'second']);
+  runner.mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success(after)).mockResolvedValueOnce(success(other))
+    .mockResolvedValueOnce(success(null)).mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success(after)).mockResolvedValueOnce(success(other));
+  await expect(service.switchAccount('owner')).rejects.toThrow(/Could not switch/);
+});
+
+it('does not send a workflow mutation after the project binding changes during the queued operation', async () => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success({ id: 99, state: 'active' })).mockResolvedValueOnce(success({ name: 'main', sha }))
+    .mockResolvedValueOnce(success(user));
+  const revalidate = vi.fn(async () => { throw new Error('Project reconnected'); });
+  await expect(service.workflowAction(repo.html_url, { accountId: 7, repositoryId: 42 }, { kind: 'dispatch', workflowId: '99', branch: 'main' }, revalidate)).rejects.toThrow(/Project reconnected/);
+  expect(revalidate).toHaveBeenCalledOnce();
+  expect(runner.mock.calls.some(([args]) => args.includes('POST'))).toBe(false);
+});
