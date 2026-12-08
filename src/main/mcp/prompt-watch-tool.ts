@@ -44,7 +44,7 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
       return ok(rows.length ? JSON.stringify(rows.map(row => ({ id: row.id, kind: row.kind, prompt: row.prompt,
         active: row.active, nextCheckAt: row.nextDueAt, ...(row.kind === 'interval'
           ? { everyMinutes: row.everyMinutes } : row.kind === 'github_run' ? { url: row.url, pollMinutes: row.pollMinutes, outcome: row.outcome ?? null,
-            lastError: row.lastError ?? null } : row.kind === 'exec_process' ? { session_id: row.processId, outcome: row.outcome ?? null }
+            lastError: row.lastError ?? null, scope: row.native ?? null } : row.kind === 'exec_process' ? { session_id: row.processId, outcome: row.outcome ?? null }
             : { label: row.label, outcome: row.outcome ?? null }) }))) : 'No prompt watches in this chat.');
     }
     if (reg.ctx.readOnly) return fail('READ_ONLY: Watching or cancelling automated future prompts requires write permission. No watch was changed.');
