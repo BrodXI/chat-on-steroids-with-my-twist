@@ -305,6 +305,27 @@ describe('handoff context integrity', () => {
     expect(await commitContinuation(again!.token, CHAT_C)).toBe(true);
   });
 
+  it('reuses a valid short brief after later history crosses the substantial-session threshold', async () => {
+    const session = await createSession({ title: 'history grew after capture', conversationId: CHAT_A });
+    const shortBrief = 'TASK: finish the outstanding checks. NEXT: inspect the actual state before repeating any operation. '.repeat(4);
+    expect(shortBrief.length).toBeLessThan(1000);
+    const opened = await openContinuationNow(session.id, CHAT_A);
+    const saved = await attachSummary(opened.token, shortBrief);
+    expect(saved).not.toBeNull();
+    expect(await abortContinuationNow(opened.token, 'replacement closed')).toBe(true);
+    const correction = 'Latest correction: do not publish until verification passes.';
+    await store.appendEvent(session.id, { kind: 'user_message', source: 'extension', time: Date.now(),
+      message: { text: correction, truncated: true, chars: 100_000 } });
+    expect((await getSession(session.id))!.estimatedTokens).toBeGreaterThan(20_000);
+    await expect(prepareHandoff({ sessionId: session.id, text: shortBrief })).rejects.toThrow();
+    const retries = await Promise.all([reopenWithHandoffNow(session.id, saved!.id), reopenWithHandoffNow(session.id, saved!.id)]);
+    const winner = retries.filter(Boolean);
+    expect(winner).toHaveLength(1);
+    expect((await claimContinuationNow(winner[0]!.token, 'retry-page'))?.summary).toContain(correction);
+    const reopened = await store.readHandoff(session.id, winner[0]!.handoffId!);
+    expect(reopened?.sourceTokens).toBe(saved?.sourceTokens);
+  });
+
   it('recovers user corrections and work before a delayed handoff timeline publication', async () => {
     const { buildHandoffReplayNotice } = await import('../src/main/session/emergency-history.js');
     const session = await createSession({ title: 'delayed publication', conversationId: CHAT_A });

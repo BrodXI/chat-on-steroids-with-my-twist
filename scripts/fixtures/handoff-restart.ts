@@ -21,6 +21,7 @@ import { buildEmergencyHandoff, querySessionHistory } from '../../src/main/sessi
 import { resumeBootstrapText } from '../../src/main/session/handoff.js';
 import { startBridge, shutdownBridge, setBrowserOpener } from '../../src/main/bridge.js';
 import { APP_VERSION, BRIDGE_PROTOCOL } from '../../src/main/version.js';
+import { getLog } from '../../src/main/logger.js';
 import { MAX_CHATGPT_MESSAGE_CHARS } from '../../src/shared/user-prompt.js';
 
 const run = process.argv[2]!;
@@ -92,7 +93,7 @@ async function seed() {
   // Two clicks during reconstruction may not both create/own a continuation.
   const contenders = await Promise.all([reopenWithHandoffNow(session.id, saved.id), reopenWithHandoffNow(session.id, saved.id)]);
   const winners = contenders.filter(value => value !== null);
-  assert.equal(winners.length, 1);
+  assert.equal(winners.length, 1, 'Exactly one reopen must survive growth of the history and the race');
   const opened = winners[0]!;
   assert.equal(opened.project, project);
   const claim = await claimContinuationNow(opened.token, 'fixture-browser-b');
@@ -140,9 +141,12 @@ async function recover() {
   // the real file operation. No expected multiplier/addend is injected from checkpoint state.
   // Authored excerpts are labelled by chronology; the newest correction wins even if
   // an earlier original request is quoted in a separate supplement after it.
-  const corrected = bootstrap.match(/Intermediate correction:[^\n]*FIXTURE_MULTIPLIER=(\d+)/);
-  assert.ok(corrected);
-  const multiplier = Number(corrected[1]);
+  const authored = [...bootstrap.matchAll(/\[seq (\d+) \| user_message\] [^\n]*FIXTURE_MULTIPLIER=(\d+)/g)]
+    .map(match => ({ seq: Number(match[1]), value: Number(match[2]) })).sort((a, b) => a.seq - b.seq);
+  assert.ok(authored.some(row => row.value === 2), 'Original instruction must be retained');
+  assert.ok(authored.some(row => row.value === 9), 'Correction must be retained');
+  assert.equal(authored[0]?.value, 2);
+  const multiplier = authored.at(-1)!.value;
   assert.equal(multiplier, 9);
   const search = JSON.parse(await querySessionHistory(sessionId, { action: 'search', query: 'Oversized requirement' }));
   const row = search.rows.find((r: { kind: string }) => r.kind === 'user_message'); assert.ok(row);
@@ -183,10 +187,15 @@ async function recover() {
   await writeDurableNow(CONTINUATIONS_STATE, snapshot);
   assert.equal(await rebindSession(sessionId, B, C, handoff.id), true);
   assert.equal(goalObjectiveFor(B), objective);
-  await checkpoint('recover-ready.json', { sessionId, handoffId: handoff.id });
+  await flushSessions(); await flushDurable();
+  const persisted = await readDurable<ContinuationSnapshot>(CONTINUATIONS_STATE);
+  assert.equal(persisted?.entries.find(row => row.token === emergency.token)?.state, 'committing');
+  assert.equal(persisted?.entries.find(row => row.token === emergency.token)?.to, C);
+  await checkpoint('recover-ready.json', { sessionId, handoffId: handoff.id, token: emergency.token });
 }
 async function finish() {
-  const { sessionId, handoffId } = await read('recover-ready.json');
+  const { sessionId, handoffId, token } = await read('recover-ready.json');
+  assert.equal(continuationByToken(token)?.state, 'committed');
   assert.equal((await getSession(sessionId))?.conversationId, C);
   assert.equal((await getSession(sessionId))?.lastCommittedResumeHandoffId, handoffId);
   assert.equal(goalObjectiveFor(C), objective); assert.equal(goalObjectiveFor(B), '');
@@ -200,8 +209,9 @@ async function finish() {
   await writeOnce('verified.json', { result: result.result, verified: true });
   assert.equal(await updateSessionPlan(sessionId, C, plan(3), Date.now()), true);
   assert.deepEqual((await readSessionPlan(sessionId))?.plan.map(step => step.status), ['completed', 'completed', 'completed']);
-  await checkpoint('proof.json', { processRestarts: 2, destination: C, actualResult: result.result,
-    exactHistory: true, duplicateRejected: true, completedSteps: 3, provider: 'deterministic fixture (not authenticated ChatGPT)' });
+  await checkpoint('proof.json', { destination: (await getSession(sessionId))?.conversationId, actualResult: result.result,
+    completedSteps: (await readSessionPlan(sessionId))?.plan.filter(step => step.status === 'completed').length,
+    provider: 'deterministic fixture (not authenticated ChatGPT)' });
 }
 void app.whenReady().then(async () => {
   try {
@@ -215,6 +225,7 @@ void app.whenReady().then(async () => {
     setInterval(() => {}, 1000);
   } catch (error) {
     console.error(error instanceof Error ? error.stack : String(error));
+    for (const row of getLog().slice(-40)) console.error(row.level + ': ' + row.message);
     await shutdownBridge().catch(() => undefined);
     app.exit(1);
   }

@@ -1164,7 +1164,7 @@ export async function bindContinuationDestinationMessageNow(
  * the retry carries the identical text or a re-observed variant of it: there is one brief for
  * this compaction, and it is the one already stored.
  */
-export async function attachSummary(token: string, text: string, replay?: { anchorId: string; notice: string }): Promise<Handoff | null> {
+export async function attachSummary(token: string, text: string, replay?: { anchorId: string; notice: string; sourceTokens?: number; sourceEvents?: number }): Promise<Handoff | null> {
   const brief = text.trim();
   if (!brief) return null;
   return capture(token, brief, async (entry) =>
@@ -1176,7 +1176,7 @@ export async function attachSummary(token: string, text: string, replay?: { anch
       sourceTurnId: entry.sourceTurnId,
       project: entry.project,
       notes: [...(entry.emergency ? ['emergency-conversation-length'] : []), ...(replay ? ['replay-from:' + replay.anchorId] : [])],
-      ...(replay ? { replayNotice: replay.notice } : {})
+      ...(replay ? { replayNotice: replay.notice, sourceTokens: replay.sourceTokens, sourceEvents: replay.sourceEvents } : {})
     })
   );
 }
@@ -1205,7 +1205,7 @@ export function earlierSummaryNote(createdAt: number): string {
  * ChatGPT stopped serving it (2026-11-01: "temporarily limited access to this conversation history" for
  * hours, at about 400k tokens). Its brief then says that work went on after it.
  */
-async function usableSummary(sessionId: string, handoffId: string): Promise<{ saved: Handoff; brief: string } | null> {
+async function usableSummary(sessionId: string, handoffId: string): Promise<{ saved: Handoff; brief: string; sourceTokens?: number; sourceEvents?: number } | null> {
   const session = await getSession(sessionId);
   if (!session?.conversationId || session.lastHandoffId !== handoffId) return null;
   const saved = await readHandoff(sessionId, handoffId).catch(() => null);
@@ -1218,13 +1218,19 @@ async function usableSummary(sessionId: string, handoffId: string): Promise<{ sa
   if (earlier && !session.chatIds.includes(source)) return null;
   const written = handoffBriefText(origin);
   if (!written) return null;
-  if (!earlier) return { saved, brief: written };
+  // A reused brief describes its original context, not the larger journal accumulated
+  // since capture. Keep its original validation baseline; later work is replayed separately.
+  const baseline = {
+    ...(Number.isSafeInteger(origin.sourceTokens) && origin.sourceTokens >= 0 ? { sourceTokens: origin.sourceTokens } : {}),
+    ...(Number.isSafeInteger(origin.sourceEvents) && origin.sourceEvents >= 0 ? { sourceEvents: origin.sourceEvents } : {})
+  };
+  if (!earlier) return { saved, brief: written, ...baseline };
   const note = earlierSummaryNote(origin.createdAt);
   // Preserve emergency framing when a previous emergency packet is reused later.
   const brief = written.startsWith(EMERGENCY_HANDOFF_HEADER)
     ? EMERGENCY_HANDOFF_HEADER + '\n\n' + note + written.slice(EMERGENCY_HANDOFF_HEADER.length)
     : note + '\n\n' + written;
-  return { saved, brief };
+  return { saved, brief, ...baseline };
 }
 
 /** Whether a new chat could start from this saved summary now, open continuations aside. */
@@ -1239,7 +1245,7 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
   if ([...byToken.values()].some((entry) => entry.sessionId === sessionId && isOpen(entry))) return null;
   const usable = await usableSummary(sessionId, handoffId);
   if (!usable) return null;
-  const { saved, brief } = usable;
+  const { saved, brief, sourceTokens, sourceEvents } = usable;
   // Do not rely only on the older model's account of work. Recover evidence from
   // after its exact durable handoff event, including user corrections it could not know.
   const anchorId = saved.notes?.find(note => /^replay-from:[0-9a-z-]{8,64}$/i.test(note))?.slice('replay-from:'.length) ?? saved.id;
@@ -1265,7 +1271,7 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
     return true;
   });
   if (!marked) return null;
-  const handoff = await attachSummary(entry.token, brief, { anchorId, notice: replay });
+  const handoff = await attachSummary(entry.token, brief, { anchorId, notice: replay, sourceTokens, sourceEvents });
   if (!handoff) {
     await abortContinuationNow(entry.token, 'the saved summary could not be stored again');
     return null;
@@ -1994,6 +2000,9 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
         }
         publishCommittedProjection(entry, entry.to, 'recovery');
         await retireCommittedSchedule(entry);
+        // A newly repaired commit gets a fresh duplicate-ACK receipt window. Do not
+        // renew already-committed receipts on every startup.
+        if (entry.state === 'committing') entry.touchedAt = now;
         entry.state = 'committed';
         entry.error = null;
         logInfo(`continuation ${entry.token.slice(0, 8)} recovered after durable commit`);
