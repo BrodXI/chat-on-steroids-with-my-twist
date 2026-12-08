@@ -37,6 +37,7 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
       control.disabled = busy || !canManage();
     if ((project?.githubCli ?? project?.githubNative) && id !== undefined && !accountMatches())
       status.textContent = t('GitHub account changed. Reconnect this project to continue.');
+    else if (accountMatches() && status.textContent === t('GitHub account changed. Reconnect this project to continue.')) status.textContent = '';
     // Expanding the dashboard is an explicit read request. No periodic dashboard polling.
     if (panel.open && !refresh.disabled && loadedAccount === undefined) void load();
   };

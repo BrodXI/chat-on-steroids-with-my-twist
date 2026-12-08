@@ -860,7 +860,9 @@ it('pins new completion watches to CLI identity and preserves older native watch
   await assignSessionProject(chat.id, project.id);
   const { nativeGitHubWatchScope, createPromptWatch, listPromptWatches } = await import('../src/main/prompt-watches.js');
   const runUrl = url + '/actions/runs/1234';
-  const legacy = await nativeGitHubWatchScope(chat.id, runUrl);
+  const nativeGitHub = await import('../src/main/github-native.js');
+  const credential = vi.spyOn(nativeGitHub, 'nativeGitHubStatus').mockResolvedValue({ accountId: 7, login: 'owner', kind: 'app' });
+  const legacy = await nativeGitHubWatchScope(chat.id, runUrl).finally(() => credential.mockRestore());
   expect(legacy).toEqual({ projectId: project.id, accountId: 7, repositoryId: 42 });
   const previous = await createPromptWatch(chat.id, { kind: 'github_run', url: runUrl, prompt: 'Previous native run', pollMinutes: 1, native: legacy });
   expect((await addGitHubProject(url, undefined, cli)).id).toBe(project.id);
@@ -927,4 +929,24 @@ it('persists an explicitly verified development target across restart and handof
   expect(next.text).not.toContain(watch.id);
   await expect(setGitHubDevelopmentContext(project.id, undefined, binding)).rejects.toThrow(/identity changed/);
   expect((await setGitHubDevelopmentContext(project.id, undefined, other)).githubContext).toBeUndefined();
+});
+
+
+it('retains a legacy CLI fallback watch in handoff only while its numeric identity matches', async () => {
+  const url = 'https://github.com/example/repository';
+  const pinned = { accountId: 7, repositoryId: 42 };
+  const project = await addGitHubProject(url, { ...pinned, write: true, actions: true });
+  const chat = await createSession({ title: 'Legacy fallback handoff', conversationId: 'legacy-before' });
+  await assignSessionProject(chat.id, project.id);
+  const { createPromptWatch } = await import('../src/main/prompt-watches.js');
+  const runUrl = url + '/actions/runs/5679';
+  const scope = { projectId: project.id, ...pinned, provider: 'cli' as const, legacyCliFallback: true as const };
+  const watch = await createPromptWatch(chat.id, { kind: 'github_run', url: runUrl, prompt: 'Continue once', pollMinutes: 1, native: scope, runAttempt: 2 });
+  const { prepareHandoff } = await import('../src/main/session/handoff.js');
+  const brief = () => prepareHandoff({ sessionId: chat.id, text: 'Continue the current GitHub task. '.repeat(30) });
+  expect((await brief()).text).toContain(watch.id + ': ' + runUrl);
+  await addGitHubProject(url, undefined, pinned);
+  expect((await brief()).text).toContain(watch.id + ': ' + runUrl);
+  await addGitHubProject(url, undefined, { ...pinned, accountId: 8 });
+  expect((await brief()).text).not.toContain(watch.id);
 });
