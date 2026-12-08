@@ -897,6 +897,8 @@ export interface HandoffProvenance {
    * instead of the raw token because handoffs are readable through ordinary session IPC.
    */
   continuationId: string | null;
+  /** ChatGPT project routing identity, when captured by the continuation. */
+  project?: string;
 }
 
 export interface Handoff {

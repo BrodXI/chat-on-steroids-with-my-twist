@@ -4414,5 +4414,7 @@
   "Add account": "Добавить учётную запись",
   "Switch GitHub CLI account? Other apps using GitHub CLI will also be affected.": "Переключить учётную запись GitHub CLI? Это затронет и другие приложения, использующие GitHub CLI.",
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "На загруженных страницах нет подходящих репозиториев. Загрузите ещё или введите URL репозитория.",
-  "No matching repositories. You can enter a repository URL.": "Нет подходящих репозиториев. Можно ввести URL репозитория."
+  "No matching repositories. You can enter a repository URL.": "Нет подходящих репозиториев. Можно ввести URL репозитория.",
+  "Saved session state left too little room for the handoff brief.": "Сохранённое состояние сеанса оставило слишком мало места для краткого описания передачи.",
+  "The complete handoff exceeds the browser message limit.": "Полная передача превышает ограничение размера сообщения браузера."
 }

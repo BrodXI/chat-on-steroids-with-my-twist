@@ -527,7 +527,7 @@ const expired = (entry: Continuation, now = Date.now()): boolean =>
     : now - entry.touchedAt >= manualWaitingTtlMs(entry.state, entry.requestedModel);
 
 const isOpen = (entry: Continuation): boolean =>
-  entry.state !== 'committed' && entry.state !== 'aborted' && !expired(entry);
+  entry.state === 'committing' || (entry.state !== 'committed' && entry.state !== 'aborted' && !expired(entry));
 
 function sweep(): void {
   for (const entry of [...byToken.values()]) {
@@ -1163,6 +1163,7 @@ export async function attachSummary(token: string, text: string, replay?: { anch
       continuationToken: entry.token,
       sourceConversationId: entry.from,
       sourceTurnId: entry.sourceTurnId,
+      project: entry.project,
       notes: [...(entry.emergency ? ['emergency-conversation-length'] : []), ...(replay ? ['replay-from:' + replay.anchorId] : [])],
       ...(replay ? { replayNotice: replay.notice } : {})
     })
@@ -1237,7 +1238,12 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
   const prior = saved.provenance?.continuationId
     ? [...byToken.values()].find((entry) => handoffContinuationId(entry.token) === saved.provenance?.continuationId)
     : undefined;
-  const opened = await openContinuationNow(sessionId, session.conversationId, false, prior?.project ?? null);
+  // History reconstruction above awaits disk reads. Recheck ownership immediately before
+  // opening: another manual/automatic ticket may have won during those reads.
+  const current = await getSession(sessionId);
+  if (current?.conversationId !== session.conversationId || current.lastHandoffId !== saved.id ||
+      openingBySession.has(sessionId) || [...byToken.values()].some(entry => entry.sessionId === sessionId && isOpen(entry))) return null;
+  const opened = await openContinuationNow(sessionId, session.conversationId, false, prior?.project ?? normalizeProjectId(saved.provenance?.project));
   const entry = byToken.get(opened.token);
   if (!entry || opened.state !== 'awaiting-summary') return null;
   const marked = await withCheckpointLock(entry.token, async () => {
@@ -1278,7 +1284,7 @@ async function capture(
   // even once the transaction it belonged to has expired or been abandoned. The brief is on
   // disk either way, and telling a retry "no such thing" would be a lie about durable state.
   if (entry.handoff) {
-    if (entry.handoff.text.trim() !== text.trim()) {
+    if (handoffBriefText(entry.handoff) !== text.trim()) {
       logWarn(`continuation ${entry.token.slice(0, 8)} re-captured a different brief; keeping handoff ${entry.handoffId}`);
     }
     try {
@@ -1830,7 +1836,11 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
     'committed',
     'aborted'
   ]);
-  for (const raw of snapshot.entries.slice(0, 32)) {
+  // Never discard unfinished durable transactions merely because many older receipts exist.
+  const terminal = snapshot.entries.filter(raw => raw && (raw.state === 'committed' || raw.state === 'aborted'))
+    .sort((a, b) => (b.touchedAt ?? b.openedAt) - (a.touchedAt ?? a.openedAt)).slice(0, 32);
+  const unfinished = snapshot.entries.filter(raw => raw && raw.state !== 'committed' && raw.state !== 'aborted');
+  for (const raw of [...unfinished, ...terminal]) {
     if (!raw) continue;
     // The retention window scales with the same per-ticket deadline the live sweep uses:
     // a Pro brief still inside its longer writing clock must survive a restart within it
@@ -1845,7 +1855,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       !validStates.has(raw.state) ||
       !Number.isFinite(raw.openedAt) ||
       ((raw.state === 'committed' || raw.state === 'aborted') && now - lastTouchedAt >= retentionMs) ||
-      (raw.automatic !== true && now - lastTouchedAt >= retentionMs)
+      (raw.state !== 'committing' && raw.automatic !== true && now - lastTouchedAt >= retentionMs)
     ) {
       continue;
     }

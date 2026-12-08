@@ -4244,5 +4244,7 @@
   "Add account": "Hesap ekle",
   "Switch GitHub CLI account? Other apps using GitHub CLI will also be affected.": "GitHub CLI hesabı değiştirilsin mi? GitHub CLI kullanan diğer uygulamalar da etkilenecek.",
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "Yüklenen sayfalarda eşleşen depo yok. Daha fazla yükleyin veya depo URL'si girin.",
-  "No matching repositories. You can enter a repository URL.": "Eşleşen depo yok. Depo URL'si girebilirsiniz."
+  "No matching repositories. You can enter a repository URL.": "Eşleşen depo yok. Depo URL'si girebilirsiniz.",
+  "Saved session state left too little room for the handoff brief.": "Kaydedilen oturum durumu, devir özeti için çok az yer bıraktı.",
+  "The complete handoff exceeds the browser message limit.": "Devir içeriğinin tamamı tarayıcının mesaj sınırını aşıyor."
 }

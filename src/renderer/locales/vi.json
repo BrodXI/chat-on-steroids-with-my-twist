@@ -4159,5 +4159,7 @@
   "Add account": "Thêm tài khoản",
   "Switch GitHub CLI account? Other apps using GitHub CLI will also be affected.": "Chuyển tài khoản GitHub CLI? Các ứng dụng khác dùng GitHub CLI cũng sẽ bị ảnh hưởng.",
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "Không có kho mã phù hợp trên các trang đã tải. Tải thêm hoặc nhập URL kho mã.",
-  "No matching repositories. You can enter a repository URL.": "Không có kho mã phù hợp. Bạn có thể nhập URL kho mã."
+  "No matching repositories. You can enter a repository URL.": "Không có kho mã phù hợp. Bạn có thể nhập URL kho mã.",
+  "Saved session state left too little room for the handoff brief.": "Trạng thái phiên đã lưu không còn đủ chỗ cho bản tóm tắt bàn giao.",
+  "The complete handoff exceeds the browser message limit.": "Nội dung bàn giao đầy đủ vượt quá giới hạn tin nhắn của trình duyệt."
 }

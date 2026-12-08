@@ -4159,5 +4159,7 @@
   "Add account": "添加帐户",
   "Switch GitHub CLI account? Other apps using GitHub CLI will also be affected.": "切换 GitHub CLI 帐户？使用 GitHub CLI 的其他应用也会受到影响。",
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "已加载的页面中没有匹配的仓库。请加载更多或输入仓库 URL。",
-  "No matching repositories. You can enter a repository URL.": "没有匹配的仓库。你可以输入仓库 URL。"
+  "No matching repositories. You can enter a repository URL.": "没有匹配的仓库。你可以输入仓库 URL。",
+  "Saved session state left too little room for the handoff brief.": "已保存的会话状态为交接摘要留下的空间不足。",
+  "The complete handoff exceeds the browser message limit.": "完整的交接内容超出了浏览器的消息长度限制。"
 }

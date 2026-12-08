@@ -6037,11 +6037,13 @@ describe('delivering a bootstrap', () => {
     const destination = '92929292-1111-2222-3333-555555555562';
     const brief = 'recover the same local session from the recorded destination prompt';
     const { sessionId, token: continuation } = await compactedSession(from, brief);
-    expect((await claimContinuationNow(continuation, 'lost-checkpoint-page'))?.summary).toBeTruthy();
+    const claim = await claimContinuationNow(continuation, 'lost-checkpoint-page');
+    expect(claim?.summary).toContain(brief);
+    expect(claim?.summary).toContain('Recorded authored requests');
     expect((await beginContinuationDestinationSendNow(continuation))?.allowed).toBe(true);
     expect(await dispatchContinuationDestinationSendNow(continuation)).toBe(true);
     const events = [{ kind: 'user_message', time: Date.now(), messageId: 'journalled-resume-bootstrap',
-      text: resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, continuation) }];
+      text: resumeBootstrapText(claim!.summary, continuation) }];
 
     // Simulate the browser losing /compact's destinationMessageId request while its durable
     // observation journal still has the exact ChatGPT-authored destination message.
@@ -6090,7 +6092,9 @@ describe('delivering a bootstrap', () => {
     const destination = '92929292-1111-2222-3333-555555555582';
     const brief = 'recover this claimed and dispatched continuation after a restart';
     const { sessionId, token: continuation } = await compactedSession(from, brief);
-    expect((await claimContinuationNow(continuation, 'restarted-resume-tab'))?.summary).toBeTruthy();
+    const claim = await claimContinuationNow(continuation, 'restarted-resume-tab');
+    expect(claim?.summary).toContain(brief);
+    expect(claim?.summary).toContain('Recorded authored requests');
     expect((await beginContinuationDestinationSendNow(continuation))?.allowed).toBe(true);
     expect(await dispatchContinuationDestinationSendNow(continuation)).toBe(true);
     await flushDurable();
@@ -6101,7 +6105,7 @@ describe('delivering a bootstrap', () => {
 
     const observed = await request('POST', '/events', { body: { conversationId: destination, events: [
       { kind: 'user_message', time: Date.now(), messageId: 'recovered-after-restart',
-        text: resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, continuation) }
+        text: resumeBootstrapText(claim!.summary, continuation) }
     ] } });
     expect(observed.status).toBe(200);
     expect(observed.body).toMatchObject({ stored: 1, sessionId });
@@ -6115,13 +6119,15 @@ describe('delivering a bootstrap', () => {
     const brief = 'the real source session must not steal an already owned destination';
     const { sessionId, token: continuation } = await compactedSession(from, brief);
     const other = await createSession({ conversationId: destination });
-    expect((await claimContinuationNow(continuation, 'conflicting-resume-tab'))?.summary).toBeTruthy();
+    const claim = await claimContinuationNow(continuation, 'conflicting-resume-tab');
+    expect(claim?.summary).toContain(brief);
+    expect(claim?.summary).toContain('Recorded authored requests');
     expect((await beginContinuationDestinationSendNow(continuation))?.allowed).toBe(true);
     expect(await dispatchContinuationDestinationSendNow(continuation)).toBe(true);
 
     const response = await request('POST', '/events', { body: { conversationId: destination, events: [
       { kind: 'user_message', time: Date.now(), messageId: 'conflicted-bootstrap',
-        text: resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, continuation) }
+        text: resumeBootstrapText(claim!.summary, continuation) }
     ] } });
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ error: 'resume_recovery_pending', retryable: true });
@@ -6137,14 +6143,16 @@ describe('delivering a bootstrap', () => {
     const competing = '92929292-1111-2222-3333-5555555555a3';
     const brief = 'only the first replacement is allowed to inherit the original session';
     const { sessionId, token: continuation } = await compactedSession(from, brief);
-    expect((await claimContinuationNow(continuation, 'first-destination-page'))?.summary).toBeTruthy();
+    const claim = await claimContinuationNow(continuation, 'first-destination-page');
+    expect(claim?.summary).toContain(brief);
+    expect(claim?.summary).toContain('Recorded authored requests');
     expect((await beginContinuationDestinationSendNow(continuation))?.allowed).toBe(true);
     expect(await dispatchContinuationDestinationSendNow(continuation)).toBe(true);
     expect(await commitContinuation(continuation, destination)).toBe(true);
 
     const rejected = await request('POST', '/events', { body: { conversationId: competing, events: [
       { kind: 'user_message', time: Date.now(), messageId: 'second-destination-message',
-        text: resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, continuation) }
+        text: resumeBootstrapText(claim!.summary, continuation) }
     ] } });
     expect(rejected.status).toBe(503);
     expect(rejected.body).toEqual({ error: 'resume_recovery_pending', retryable: true });

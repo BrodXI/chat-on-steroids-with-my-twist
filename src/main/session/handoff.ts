@@ -39,6 +39,7 @@ export interface PrepareHandoffInput {
   /** Exact frontend/turn that authored this continuation brief. */
   sourceConversationId?: string | null;
   sourceTurnId?: string | null;
+  project?: string | null;
 }
 
 /** A public, non-authority id for provenance. The raw continuation token is never persisted here. */
@@ -296,7 +297,8 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
       sourceConversationId,
       sourceGeneration: sourceIndex >= 0 ? sourceIndex + 1 : null,
       sourceTurnId: input.sourceTurnId ?? null,
-      continuationId: handoffContinuationId(input.continuationToken)
+      continuationId: handoffContinuationId(input.continuationToken),
+      ...(input.project ? { project: input.project } : {})
     }
   };
   await saveHandoff(handoff);

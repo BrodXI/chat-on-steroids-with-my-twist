@@ -245,6 +245,17 @@ describe('handoff context integrity', () => {
     } finally { resetDurableForTests(); }
   });
 
+  it('preserves the ChatGPT Project after the old continuation receipt is swept', async () => {
+    const session = await createSession({ title: 'project retry', conversationId: CHAT_A });
+    const project = 'g-p-' + 'a'.repeat(32);
+    const opened = await openContinuationNow(session.id, CHAT_A, false, project);
+    const saved = (await attachSummary(opened.token, SAMPLE_BRIEF))!;
+    expect(await abortContinuationNow(opened.token, 'destination failed')).toBe(true);
+    resetContinuationsForTests();
+    const reopened = await reopenWithHandoffNow(session.id, saved.id);
+    expect(reopened?.project).toBe(project);
+  });
+
   it('upgrades legacy saved notices without copying stale schedule state', async () => {
     const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
     const { saveSchedule } = await import('../src/main/scheduled-runs.js');
@@ -1510,6 +1521,28 @@ describe('restart lifetime recovery', () => {
     expect(continuationByToken('first-move-token-0')?.state).toBe('committed');
     expect(supersededSourceConversations()).toContain(CHAT_A);
     expect(await attachedChat(summary.id)).toBe(CHAT_C);
+  });
+
+  it('repairs an aged committing record even behind more than 32 other tickets', async () => {
+    const { sessionId, token } = await readyContinuation();
+    setGoalObjective(CHAT_A, 'finish the remaining verification without replaying completed work');
+    const snapshot = snapshotContinuations();
+    const active = snapshot.entries.find(entry => entry.token === token)!;
+    active.state = 'committing';
+    active.to = CHAT_B;
+    active.openedAt = Date.now() - CONTINUATION_TTL_MS * 3;
+    active.touchedAt = active.openedAt;
+    expect(await store.rebindSession(sessionId, CHAT_A, CHAT_B)).toBe(true);
+    const older = Array.from({length: 33}, (_, i) => ({ ...active,
+      token: 'old-terminal-token-' + String(i).padStart(2, '0'), sessionId: 'other-session-' + i,
+      from: 'other-source-' + i, to: null, state: 'aborted' as const, handoffId: null,
+      openedAt: Date.now() - 1000, touchedAt: Date.now() - 1000 }));
+    resetContinuationsForTests();
+    await restoreContinuations({ ...snapshot, entries: [...older, active] });
+    expect(await attachedChat(sessionId)).toBe(CHAT_B);
+    expect((await getSession(sessionId))?.lastCommittedResumeHandoffId).toBe(active.handoffId);
+    expect(goalObjectiveFor(CHAT_B)).toBe('finish the remaining verification without replaying completed work');
+    expect(goalObjectiveFor(CHAT_A)).toBe('');
   });
 
   it('does not roll an expired pre-commit record back into a fresh transfer', async () => {

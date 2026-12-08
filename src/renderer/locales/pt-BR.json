@@ -4329,5 +4329,7 @@
   "Add account": "Adicionar conta",
   "Switch GitHub CLI account? Other apps using GitHub CLI will also be affected.": "Trocar de conta do GitHub CLI? Outros aplicativos que usam GitHub CLI também serão afetados.",
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "Nenhum repositório correspondente nas páginas carregadas. Carregue mais ou insira uma URL de repositório.",
-  "No matching repositories. You can enter a repository URL.": "Nenhum repositório correspondente. Você pode inserir uma URL de repositório."
+  "No matching repositories. You can enter a repository URL.": "Nenhum repositório correspondente. Você pode inserir uma URL de repositório.",
+  "Saved session state left too little room for the handoff brief.": "O estado salvo da sessão deixou pouco espaço para o resumo de continuidade.",
+  "The complete handoff exceeds the browser message limit.": "A transferência completa excede o limite de mensagens do navegador."
 }

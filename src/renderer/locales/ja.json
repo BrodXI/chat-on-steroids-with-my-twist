@@ -4159,5 +4159,7 @@
   "Add account": "アカウントを追加",
   "Switch GitHub CLI account? Other apps using GitHub CLI will also be affected.": "GitHub CLI アカウントを切り替えますか？GitHub CLI を使用する他のアプリにも影響します。",
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "読み込んだページに一致するリポジトリがありません。さらに読み込むか、URL を入力してください。",
-  "No matching repositories. You can enter a repository URL.": "一致するリポジトリがありません。リポジトリの URL を入力できます。"
+  "No matching repositories. You can enter a repository URL.": "一致するリポジトリがありません。リポジトリの URL を入力できます。",
+  "Saved session state left too little room for the handoff brief.": "保存されたセッション状態により、引き継ぎの要約に十分な領域が残っていません。",
+  "The complete handoff exceeds the browser message limit.": "引き継ぎ全体がブラウザーのメッセージ上限を超えています。"
 }
