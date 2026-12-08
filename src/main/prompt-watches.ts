@@ -310,53 +310,79 @@ const outcomeLabel = (value: string | null): NonNullable<Extract<PromptWatch, {k
   (['success','failure','cancelled','timed_out','action_required','neutral','skipped','stale'].includes(value ?? '')
     ? value : 'other') as NonNullable<Extract<PromptWatch, {kind:'github_run'}>['outcome']>;
 
-/** One serial, crash-replayable pickup pass; no external call can write directly to ChatGPT. */
+type GitHubPoll = { ok: true; result: Awaited<ReturnType<WatchDeps['inspectGithub']>> } | { ok: false };
+
+/** Network work must not hold the watch ledger lock: cancellation and signal completion stay responsive. */
+async function pollGitHubWatch(row: PromptWatch, now: number, deps: WatchDeps, inputs: WatchInputSnapshot[]): Promise<GitHubPoll | undefined> {
+  if (row.kind !== 'github_run' || !row.active || row.nextDueAt > now) return undefined;
+  if (row.lastInputId && blocking(inputs.find(input => input.id === row.lastInputId))) return undefined;
+  if (row.pendingDueAt !== undefined &&
+      (!row.native || inputs.some(input => input.id === inputId(row, row.pendingDueAt!)))) return undefined;
+  let session: Awaited<ReturnType<WatchDeps['session']>>;
+  try { session = await deps.session(row.sessionId); } catch { return undefined; }
+  if (!session?.conversationId) return undefined;
+  try { return { ok: true, result: await deps.inspectGithub(row.url, row.sessionId, row.native) }; }
+  catch { return { ok: false }; }
+}
+
+let activePass: Promise<void> | null = null;
+
+/** Coalesce timer/wake calls while one pass is in flight. Re-read each row under the ledger lock. */
 export function runDuePromptWatches(now: number, deps: WatchDeps): Promise<void> {
-  return serial(async () => {
-    let rows = await load();
-    let inputs: WatchInputSnapshot[];
-    try { inputs = await deps.inputs(); } catch { deps.log('prompt watch: outbox unavailable; retrying'); return; }
-    for (const original of [...rows]) {
+  if (activePass) return activePass;
+  const pass = runWatchPass(now, deps);
+  activePass = pass;
+  const settled = () => { if (activePass === pass) activePass = null; };
+  void pass.then(settled, settled);
+  return pass;
+}
+
+async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
+  const originals = await serial(load);
+  let inputs: WatchInputSnapshot[];
+  try { inputs = await deps.inputs(); } catch { deps.log('prompt watch: outbox unavailable; retrying'); return; }
+  for (const original of originals) {
+    if (!original.active) continue;
+    const poll = await pollGitHubWatch(original, now, deps, inputs);
+    await serial(async () => {
+      let rows = await load();
       let row = rows.find(watch => watch.id === original.id);
-      if (!row || !row.active) continue;
+      if (!row || !row.active) return;
       const replace = async (next: PromptWatch | null) => {
         rows = next ? rows.map(item => item.id === original.id ? next : item) : rows.filter(item => item.id !== original.id);
         await save(rows);
         try { deps.changed?.(); } catch { /* no mutation rollback after durable write */ }
       };
       let session: Awaited<ReturnType<WatchDeps['session']>>;
-      try { session = await deps.session(row.sessionId); } catch { continue; }
-      if (!session) { await replace(null); continue; }
-      if (!session.conversationId) continue;
-      if (row.lastInputId && blocking(inputs.find(input => input.id === row!.lastInputId))) continue;
+      try { session = await deps.session(row.sessionId); } catch { return; }
+      if (!session) { await replace(null); return; }
+      if (!session.conversationId) return;
+      if (row.lastInputId && blocking(inputs.find(input => input.id === row!.lastInputId))) return;
       if (row.kind === 'exec_process' && row.pendingDueAt === undefined && deps.inspectExecProcess) {
         const state = deps.inspectExecProcess(row.processId, row.incarnation);
-        if (state.state === 'running') continue;
+        if (state.state === 'running') return;
         row = { ...row, pendingDueAt: now,
           outcome: state.state === 'completed' ? (state.exitCode === 0 ? 'success' : 'failure') : 'unknown',
           exitCode: state.state === 'completed' ? state.exitCode : null };
         await replace(row);
       }
-      if (row.kind === 'signal' && row.pendingDueAt === undefined) continue;
-      if (row.kind === 'interval' && row.nextDueAt > now && row.pendingDueAt === undefined) continue;
-      if (row.kind === 'github_run' && row.nextDueAt > now) continue;
-      let polledThisPass = false;
+      if (row.kind === 'signal' && row.pendingDueAt === undefined) return;
+      if (row.kind === 'interval' && row.nextDueAt > now && row.pendingDueAt === undefined) return;
+      if (row.kind === 'github_run' && row.nextDueAt > now) return;
       if (row.kind === 'github_run' && row.pendingDueAt === undefined) {
-        try {
-          const result = await deps.inspectGithub(row.url, row.sessionId, row.native);
-          polledThisPass = true;
-          if (result.status !== 'completed') {
-            await replace({ ...row, nextDueAt: now + row.pollMinutes * minute, lastError: undefined });
-            continue;
-          }
-          row = { ...row, pendingDueAt: now, outcome: outcomeLabel(result.conclusion), lastError: undefined };
-          // The completion notification must survive a crash *before* the outbox write.
-          await replace(row);
-        } catch {
+        if (!poll) return;
+        if (!poll.ok) {
           await replace({ ...row, lastError: 'unavailable', nextDueAt: now + row.pollMinutes * minute });
           deps.log('prompt watch: GitHub status unavailable; retrying later');
-          continue;
+          return;
         }
+        if (poll.result.status !== 'completed') {
+          await replace({ ...row, nextDueAt: now + row.pollMinutes * minute, lastError: undefined });
+          return;
+        }
+        row = { ...row, pendingDueAt: now, outcome: outcomeLabel(poll.result.conclusion), lastError: undefined };
+        // The completion notification must survive a crash *before* the outbox write.
+        await replace(row);
       }
       if (row.kind === 'interval' && row.pendingDueAt === undefined) {
         row = { ...row, pendingDueAt: row.nextDueAt };
@@ -368,17 +394,16 @@ export function runDuePromptWatches(now: number, deps: WatchDeps): Promise<void>
       if (!known) {
         // A durable completion may outlive an account switch, project move, or restart.
         // Keep the original occurrence, but do not enqueue it under changed authority.
-        if (row.kind === 'github_run' && row.native && !polledThisPass) {
-          try {
-            await deps.inspectGithub(row.url, row.sessionId, row.native);
-            if (row.lastError) {
-              row = { ...row, lastError: undefined };
-              await replace(row);
-            }
-          } catch {
+        if (row.kind === 'github_run' && row.native) {
+          if (!poll) return;
+          if (!poll.ok) {
             await replace({ ...row, lastError: 'unavailable', nextDueAt: now + row.pollMinutes * minute });
             deps.log('prompt watch: saved GitHub completion authority unavailable; retrying later');
-            continue;
+            return;
+          }
+          if (row.lastError) {
+            row = { ...row, lastError: undefined };
+            await replace(row);
           }
         }
         const text = row.kind === 'interval' ? row.prompt : row.kind === 'github_run' ?
@@ -386,7 +411,7 @@ export function runDuePromptWatches(now: number, deps: WatchDeps): Promise<void>
           row.kind === 'exec_process' ?
             `CoS terminal session ${row.processId} ${row.outcome === 'unknown' ? 'is no longer tracked (exit unverified)' : `exited with code ${row.exitCode ?? 'unknown'}`}.\n\n${row.prompt}` :
             `Monitored task "${row.label}" reported ${row.outcome ?? 'unknown'}.\n\n${row.prompt}`;
-        if (text.length > MAX_CHATGPT_MESSAGE_CHARS) continue;
+        if (text.length > MAX_CHATGPT_MESSAGE_CHARS) return;
         try {
           await deps.enqueue({ id, sessionId: row.sessionId, text, mode: session.activeTurnId ? 'after-turn' : 'auto',
             dueAt, model: null, reasoningEffort: null, scheduled: { scheduleId: row.id, dueAt, late: now - dueAt > 120_000,
@@ -395,7 +420,7 @@ export function runDuePromptWatches(now: number, deps: WatchDeps): Promise<void>
           // An unknown enqueue result may already be persisted. Keep this exact ID and
           // dueAt until the next run can consult the durable outbox again.
           deps.log('prompt watch: enqueue uncertain; retrying identical occurrence');
-          continue;
+          return;
         }
         inputs.push({ id, state: 'queued' });
       }
@@ -407,6 +432,6 @@ export function runDuePromptWatches(now: number, deps: WatchDeps): Promise<void>
           nextDueAt: now + row.everyMinutes * minute });
         deps.log('prompt watch: interval prompt queued');
       }
-    }
-  });
+    });
+  }
 }
