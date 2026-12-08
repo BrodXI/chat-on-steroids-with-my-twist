@@ -80,6 +80,8 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
       if (state.state === 'completed') await completeExecProcessWatches(watch.processId, watch.incarnation, state.exitCode);
     }
     if (!watch.active) return ok(`Prompt watch ${watch.id} already recorded this workflow attempt. No duplicate completion prompt will be queued.`);
+    if (watch.kind === 'github_run' && input.action === 'github_run' && watch.native?.provider !== native?.provider)
+      return ok(`Prompt watch ${watch.id} already owns this workflow attempt using its original ${watch.native?.provider === 'cli' ? 'GitHub CLI' : 'legacy native'} credential. No duplicate watch was created or credential changed. Check its status with prompt_watch action=list.`);
     return ok(`Prompt watch ${watch.id} registered for this chat. ${watch.kind === 'github_run'
       ? `CoS checks ${watch.url} every ${watch.pollMinutes} minute(s) and queues one prompt when GitHub reports completion.`
       : watch.kind === 'interval' ? `CoS queues your prompt every ${watch.everyMinutes} minute(s).`
