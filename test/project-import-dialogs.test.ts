@@ -196,7 +196,20 @@ it('shows private CLI repositories and selects the exact repository before creat
   document.querySelector<HTMLButtonElement>('#githubCliRepos button')!.click();
   $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
   await settle();
-  expect(api.addGitHubProject).toHaveBeenCalledWith(url, 7);
+  expect(api.addGitHubProject).toHaveBeenCalledWith(url, 7, 42);
+});
+
+it('preserves manually entered repository URLs when the first account check finishes', async () => {
+  const { manager, api } = await dialogs();
+  manager.openGithub();
+  const url = $<HTMLInputElement>('githubProjectUrl');
+  url.value = 'https://github.com/Owner/Manual';
+  url.dispatchEvent(new dom.window.Event('input'));
+  await settle();
+  expect(url.value).toBe('https://github.com/Owner/Manual');
+  $('githubProjectForm').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  expect(api.addGitHubProject).toHaveBeenCalledWith(url.value, 7);
 });
 
 it('shows a dashboard only for an existing GitHub project and loads it explicitly', async () => {
