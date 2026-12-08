@@ -84,6 +84,37 @@ const actionUnavailable = 'GitHub workflow action is no longer available. Refres
 const actionUnconfirmed = 'GitHub workflow request could not be confirmed. Refresh before trying again.';
 const contextInvalid = 'Invalid GitHub development context.';
 const contextChanged = 'GitHub development context changed. Refresh and try again.';
+/** Core supplies validated suffixes from its closed read action union; do not accept
+ * arbitrary endpoint URLs, query strings, HTTP methods or gh arguments. */
+function coreReadSuffix(suffix: string): string {
+  const pages = 'per_page=25&page=(?:[1-9]|[1-9]\\d|100)';
+  const ids = '[1-9]\\d{0,15}';
+  const list = new RegExp('^/(?:branches|actions/workflows|releases)\\?' + pages + '$');
+  const issues = new RegExp('^/(?:pulls|issues)\\?state=all&' + pages + '$');
+  const runs = new RegExp('^/actions/runs\\?' + pages + '(?:&branch=([A-Za-z0-9_.%/-]+))?$');
+  const run = new RegExp('^/actions/runs/(' + ids + ')(?:/(?:jobs|artifacts)\\?' + pages + ')?$');
+  const git = /^\/git\/(?:commits\/[0-9a-f]{40}|trees\/[0-9a-f]{40}\?recursive=1)$/;
+  if (list.test(suffix) || issues.test(suffix) || git.test(suffix)) return suffix;
+  const runMatch = run.exec(suffix);
+  if (runMatch && numericRef.safeParse(runMatch[1]).success) return suffix;
+  const decodeBranch = (raw: string) => {
+    const decoded = decodeURIComponent(raw);
+    return branchRef.safeParse(decoded).success && encodeURIComponent(decoded) === raw;
+  };
+  try {
+    const runList = runs.exec(suffix);
+    if (runList && (!runList[1] || decodeBranch(runList[1]))) return suffix;
+    const branch = /^\/branches\/([^/?#]+)$/.exec(suffix);
+    if (branch && decodeBranch(branch[1]!)) return suffix;
+    const file = /^\/contents\/([^?#]+)\?ref=[0-9a-f]{40}$/.exec(suffix);
+    if (file && file[1]!.split('/').every(part => {
+      const decoded = decodeURIComponent(part);
+      return !!decoded && decoded !== '.' && decoded !== '..' && decoded.toLowerCase() !== '.git' &&
+        !/[\\/\u0000-\u001f\u007f]/.test(decoded) && encodeURIComponent(decoded) === part;
+    })) return suffix;
+  } catch { /* malformed percent encoding */ }
+  throw new Error('Invalid GitHub Core read endpoint.');
+}
 type DashboardQuery = { section: GitHubDashboardSection; suffix: string; jq: string };
 function dashboardQueries(branch: string): DashboardQuery[] {
   return [
@@ -119,6 +150,7 @@ export class GitHubCliService {
   private attempt: Attempt | null = null;
   private chain: Promise<unknown> = Promise.resolve();
   private revision = 0;
+  private loginCancellation = 0;
   /** Invalidates in-flight local authorization proofs across app-controlled account transitions. */
   get authorityRevision(): number { return this.revision; }
   constructor(private readonly runner: Runner = run, private readonly launcher: Launcher = launch) {}
@@ -222,6 +254,34 @@ export class GitHubCliService {
     if (repository.id !== binding.repositoryId || repository.url.toLowerCase() !== url.toLowerCase())
       throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
     return endpoint;
+  }
+  /** Account-bound read capability for the Core tools only. Each request is independently
+   * serialized and rechecks the catalog and GitHub account before and after returning data. */
+  async coreReadRepository(input: string, binding: GitHubCliBinding, revalidate: () => Promise<void>) {
+    const revision = this.authorityRevision;
+    const checkRevision = () => {
+      if (this.authorityRevision !== revision) throw new Error('GitHub account changed. Refresh and select the repository again.');
+    };
+    const verified = await this.verifyRepository(input, binding.accountId);
+    if (verified.binding.repositoryId !== binding.repositoryId)
+      throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+    await revalidate();
+    checkRevision();
+    return {
+      info: verified.repository,
+      get: <T extends z.ZodType>(suffix: string, schema: T): Promise<z.output<T>> => this.serial(async () => {
+        const safeSuffix = coreReadSuffix(suffix);
+        checkRevision();
+        const endpoint = await this.boundRepository(input, binding);
+        await revalidate();
+        const result = json(await this.runner(['api', '--hostname', host, '--method', 'GET', endpoint + safeSuffix]), schema);
+        await this.boundRepository(input, binding);
+        await this.assertAccount(binding.accountId);
+        await revalidate();
+        checkRevision();
+        return result;
+      })
+    };
   }
   private async exactRun(endpoint: string, binding: GitHubCliBinding, runId: string) {
     numericRef.parse(runId);
@@ -407,7 +467,9 @@ export class GitHubCliService {
     });
   }
   startLogin(): Promise<GitHubCliLogin> {
-    return this.serial(async () => this.beginLogin());
+    const cancellation = this.loginCancellation;
+    // Closing the window or quitting can cancel a sign-in still queued behind a read.
+    return this.serial(async () => cancellation === this.loginCancellation ? this.beginLogin() : { state: 'failed' });
   }
   private beginLogin(): GitHubCliLogin {
     if (this.attempt?.state === 'pending') return { state: 'pending', attemptId: this.attempt.id, userCode: this.attempt.code };
@@ -448,6 +510,7 @@ export class GitHubCliService {
     });
   }
   cancelLogin(id?: string): void {
+    if (!id) ++this.loginCancellation;
     const attempt = this.attempt;
     if (!attempt || (id && id !== attempt.id)) return;
     this.attempt = null;

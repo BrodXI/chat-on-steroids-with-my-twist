@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { nativeGitHubRepository } from '../github-native.js';
+import { githubCli } from '../github-cli.js';
 import { fail, failIdentity, guard, ok, type SurfaceRegistrar } from './kernel.js';
 import { toolDeclaration } from './tool-declarations.js';
-import { sha, positive, branch, workBranch, safeEditPath, githubScope, githubMutationScope } from './github-scope.js';
+import { sha, positive, branch, workBranch, safeEditPath, githubScope, githubMutationScope, recheckGitHubScope } from './github-scope.js';
 
 const schema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('branch'), branch: workBranch, commit: sha }).strict(),
@@ -18,12 +19,36 @@ const schema = z.discriminatedUnion('action', [
 
 export function registerNativeGitHubWrite(reg: SurfaceRegistrar): void {
   reg.register('github_write', toolDeclaration('github_write', () => ({
-    description: 'Native GitHub mutations for the current verified, explicitly connected CoS repository, with user task authorization. branch creates an isolated cos/ branch; commit atomically adds/edits up to 20 UTF-8 files with expectedHead (never force); pull creates a draft PR to default branch; dispatch, retry_failed and cancel_run manage workflows. Re-link legacy restricted projects if required. No merges, deletion, workflow edits, or release publication. Never blindly retry ambiguous writes.',
+    description: 'GitHub mutations for the current verified CoS repository, with user task authorization. CLI-bound projects support dispatch without custom inputs, retry_failed and cancel_run; use the primary connected ChatGPT GitHub tool for content changes. Matching legacy native credentials retain the following operations. branch creates an isolated cos/ branch; commit atomically adds/edits up to 20 UTF-8 files with expectedHead (never force); pull creates a draft PR to default branch; dispatch, retry_failed and cancel_run manage workflows. Re-link legacy restricted projects if required. No merges, deletion, workflow edits, or release publication. Never blindly retry ambiguous writes.',
     inputSchema: schema, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   })), input => guard('github_write', async () => {
     const permission = input.action === 'dispatch' || input.action === 'retry_failed' || input.action === 'cancel_run' ? 'actions' : 'write';
     const selected = await githubScope(reg.sessionToolsLive, reg.ctx.readOnly, permission);
     if (!selected) return failIdentity('A proven current CoS chat is required for native GitHub access.');
+    if (selected.provider === 'cli') {
+      const revision = githubCli.authorityRevision;
+      const revalidate = async () => {
+        await recheckGitHubScope(reg.sessionToolsLive, reg.ctx.readOnly, permission, selected);
+        if (githubCli.authorityRevision !== revision)
+          throw new Error('GitHub account changed. Inspect repository state before retrying.');
+      };
+      if (input.action === 'dispatch') {
+        if (Object.keys(input.inputs).length) return fail('CLI workflow dispatch does not support custom inputs. Use the connected ChatGPT GitHub tool or GitHub browser.');
+        await githubCli.workflowAction(selected.url, selected.binding,
+          { kind: 'dispatch', workflowId: String(input.workflowId), branch: input.ref }, revalidate);
+        return ok(JSON.stringify({ accepted: true, note: 'List runs to identify the exact new workflow run; acceptance is not completion.' }));
+      }
+      if (input.action === 'retry_failed' || input.action === 'cancel_run') {
+        const runId = String(input.id);
+        const observed = await githubCli.inspectRun(selected.url, selected.binding, runId);
+        if (!observed.runAttempt) return fail('GitHub did not verify the workflow run attempt. Refresh and try again.');
+        await githubCli.workflowAction(selected.url, selected.binding,
+          { kind: input.action, runId, runAttempt: observed.runAttempt }, revalidate);
+        return ok(input.action === 'retry_failed' ? 'Retry accepted. Inspect the run before claiming success.' :
+          'Cancellation requested. Inspect the run for its final status.');
+      }
+      return fail('Use the connected GitHub tool/plugin in ChatGPT for branch, commit and pull request operations on CLI-bound projects.');
+    }
     const repo = await nativeGitHubRepository(selected.url, selected.binding);
     const live = () => githubMutationScope(reg.sessionToolsLive, reg.ctx.readOnly, permission, selected);
     if ('branch' in input && input.branch === repo.info.defaultBranch) return fail('V1 never writes to the default branch.');

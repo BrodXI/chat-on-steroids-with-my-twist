@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { expect, it, vi } from 'vitest';
 import { GitHubCliService, githubCliEnvironment } from '../src/main/github-cli.js';
 
@@ -281,4 +282,80 @@ it('resolves a workflow confirmation from the authenticated repository rather th
   expect(await service.describeWorkflowAction(repo.html_url, { accountId: 7, repositoryId: 42 }, { kind: 'dispatch', workflowId: '99', branch: 'main' }))
     .toEqual({ login: 'owner', path: '.github/workflows/deploy.yml', branch: 'main' });
   expect(runner.mock.calls.some(([args]) => args.includes('POST'))).toBe(false);
+});
+
+it('reads only bounded Core endpoints through the pinned CLI account and repository', async () => {
+  const { runner, service } = make();
+  const revalidate = vi.fn(async () => undefined);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(user));
+  const scoped = await service.coreReadRepository(repo.html_url, binding, revalidate);
+  expect(scoped.info).toMatchObject({ id: 42, private: true });
+  const before = runner.mock.calls.length;
+  for (const suffix of ['/user', '/actions/runs/123/cancel', '/contents/%2E%2E?ref=' + sha,
+    '/contents/foo%2Fbar?ref=' + sha, '/branches/main?x=1', 'https://api.github.com/user',
+    '/branches/%2E%2E', '/branches?per_page=100&page=1', '/contents/..%2Fprivate?ref=' + sha])
+    await expect(scoped.get(suffix, z.unknown())).rejects.toThrow(/Invalid GitHub Core read endpoint/);
+  expect(runner).toHaveBeenCalledTimes(before);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success({ name: 'feature/topic' }))
+    .mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(user));
+  expect(await scoped.get('/branches/feature%2Ftopic', z.object({ name: z.string() }))).toEqual({ name: 'feature/topic' });
+  expect(runner).toHaveBeenCalledWith(['api','--hostname','github.com','--method','GET','repos/Owner/Private/branches/feature%2Ftopic']);
+  expect(revalidate).toHaveBeenCalledTimes(3);
+});
+
+it('does not return private Core read data after account or repository authority changes', async () => {
+  const { runner, service } = make();
+  const revalidate = vi.fn(async () => undefined);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(user));
+  const scoped = await service.coreReadRepository(repo.html_url, binding, revalidate);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success({ secret: 'private content' }))
+    .mockResolvedValueOnce(success({ id: 8, login: 'other' }));
+  await expect(scoped.get('/contents/private.md?ref=' + sha, z.unknown())).rejects.toThrow(/account changed/);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success({ ...repo, id: 43 }));
+  await expect(scoped.get('/branches?per_page=25&page=1', z.unknown())).rejects.toThrow(/identity changed/);
+  const reads = runner.mock.calls.filter(([args]) => args.includes('repos/Owner/Private/branches?per_page=25&page=1'));
+  expect(reads).toHaveLength(0);
+});
+
+it('revalidates local project authority before any Core read and before exposing its result', async () => {
+  const { runner, service } = make();
+  const revalidate = vi.fn(async () => undefined);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(user));
+  const scoped = await service.coreReadRepository(repo.html_url, binding, revalidate);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo));
+  revalidate.mockRejectedValueOnce(new Error('Project reconnected'));
+  await expect(scoped.get('/branches?per_page=25&page=1', z.unknown())).rejects.toThrow(/Project reconnected/);
+  expect(runner.mock.calls.some(([args]) => args.includes('repos/Owner/Private/branches?per_page=25&page=1'))).toBe(false);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success([])).mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(user));
+  revalidate.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Chat moved'));
+  await expect(scoped.get('/branches?per_page=25&page=1', z.unknown())).rejects.toThrow(/Chat moved/);
+});
+
+it('does not launch queued device login after an unconditional window-close or quit cancellation', async () => {
+  const runner = vi.fn(async (_args: string[]) => success(null));
+  const launch = vi.fn(() => ({ cancel: vi.fn() }));
+  const service = new GitHubCliService(runner, launch);
+  const queued = service.startLogin();
+  service.cancelLogin();
+  expect(await queued).toEqual({ state: 'failed' });
+  expect(launch).not.toHaveBeenCalled();
+  expect(await service.startLogin()).toMatchObject({ state: 'pending' });
+  expect(launch).toHaveBeenCalledOnce();
+  service.cancelLogin();
+});
+
+it('invalidates a Core read capability after an app-controlled account transition even if the same account returns', async () => {
+  const { runner, service } = make();
+  const revalidate = vi.fn(async () => undefined);
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success(user));
+  const scoped = await service.coreReadRepository(repo.html_url, binding, revalidate);
+  runner.mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success(ready)).mockResolvedValueOnce(success(user))
+    .mockResolvedValueOnce(success(null)).mockResolvedValueOnce(success('gh')).mockResolvedValueOnce(success(ready)).mockResolvedValueOnce(success(user));
+  await service.switchAccount('owner');
+  const before = runner.mock.calls.length;
+  await expect(scoped.get('/branches?per_page=25&page=1', z.unknown())).rejects.toThrow(/account changed/);
+  expect(runner).toHaveBeenCalledTimes(before);
 });

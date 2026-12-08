@@ -241,14 +241,17 @@ export function createPromptWatch(sessionId: string, spec: PromptWatchSpec, now 
     const duplicate = watches.find(row => {
       if (row.sessionId !== sessionId || row.kind !== watch.kind) return false;
       if (row.kind === 'github_run' && watch.kind === 'github_run') {
-        const sameScope = !row.native && !watch.native || !!row.native && !!watch.native &&
-          row.native.projectId === watch.native.projectId && row.native.provider === watch.native.provider && sameBinding(row.native, watch.native);
-        if (!sameScope || row.url.toLowerCase() !== watch.url.toLowerCase()) return false;
-        // The same verified attempt has only one completion message per owning session,
-        // even after compaction. A new attempt of this run is a distinct event.
-        if (row.native && watch.native && row.runAttempt !== undefined && watch.runAttempt !== undefined)
-          return row.runAttempt === watch.runAttempt;
-        return row.active && row.prompt === watch.prompt;
+        const sameIdentity = !!row.native && !!watch.native &&
+          row.native.projectId === watch.native.projectId && sameBinding(row.native, watch.native);
+        // A verified run attempt identifies the event independently of which credential
+        // observed it. Return the original watch unchanged, including its saved provider.
+        // A reconnect cannot silently migrate an old watch to another credential.
+        if (sameIdentity && row.runAttempt !== undefined && watch.runAttempt !== undefined)
+          return row.runId === watch.runId && row.runAttempt === watch.runAttempt;
+        // Older records without verified attempt identity retain their original
+        // provider-specific matching; do not guess which attempt they represent.
+        const sameScope = !row.native && !watch.native || sameIdentity && row.native?.provider === watch.native?.provider;
+        return sameScope && row.url.toLowerCase() === watch.url.toLowerCase() && row.active && row.prompt === watch.prompt;
       }
       if (!row.active || row.prompt !== watch.prompt) return false;
       return row.kind === 'interval' && watch.kind === 'interval' ? row.everyMinutes === watch.everyMinutes :
