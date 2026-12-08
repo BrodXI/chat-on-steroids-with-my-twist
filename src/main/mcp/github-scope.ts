@@ -55,12 +55,12 @@ export async function githubScope(sessionToolsLive: boolean, readOnly: boolean, 
   if (cli && permission === 'write') {
     // Preserve the existing content-write path for explicitly linked, matching native credentials.
     // Never select an older different account after a CLI reconnect.
-    if (matchingNative && (await nativeGitHubStatus())?.accountId === matchingNative.accountId)
+    if (matchingNative && (await nativeGitHubStatus(true))?.accountId === matchingNative.accountId)
       return { ...base, provider: 'native', binding: matchingNative };
     throw new Error(contentUnsupported);
   }
   if (native) {
-    const status = await nativeGitHubStatus();
+    const status = await nativeGitHubStatus(true);
     if (status) return { ...base, provider: 'native', binding: native };
     if (permission === 'read') return { ...base, provider: 'cli', binding: { accountId: native.accountId, repositoryId: native.repositoryId }, legacyReadOnly: true };
     throw new Error(reconnect);

@@ -3115,3 +3115,15 @@ it('retains the exact GitHub completion when authority changes during the durabl
   expect(await authorizeBrowserInput(row.id, 'new-page', binding.conversationId)).toBe(true);
   expect(await authorizeBrowserInput(row.id, 'new-page', binding.conversationId)).toBe(false);
 });
+
+
+it('preserves the legacy CLI fallback marker in durable completion delivery and rejects invalid combinations', async () => {
+  const verify = vi.spyOn(promptWatches, 'assertGitHubWatchAuthority').mockResolvedValue(async () => true);
+  const watch = { url: 'https://github.com/owner/repo/actions/runs/123', scope: { projectId: randomUUID(), accountId: 7, repositoryId: 42, provider: 'cli' as const, legacyCliFallback: true as const }, runAttempt: 2 };
+  const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, githubWatch: watch } }));
+  resetInputForTests();
+  expect((await listInputs()).find(value => value.id === row.id)?.scheduled?.githubWatch).toEqual(watch);
+  expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).not.toBeNull();
+  expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(true);
+  expect(verify).toHaveBeenLastCalledWith(watch.url, sessionId, watch.scope, 2);
+});

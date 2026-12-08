@@ -32,7 +32,8 @@ const intervalSchema = z.object({ ...common,
   kind: z.literal('interval'), everyMinutes: z.number().int().min(MIN_MINUTES).max(MAX_MINUTES),
   nextDueAt: time
 }).strict();
-const nativeWatchScope = z.object({ projectId: identifier, accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional() }).strict();
+const nativeWatchScope = z.object({ projectId: identifier, accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional(), legacyCliFallback: z.literal(true).optional() }).strict()
+  .refine(scope => !scope.legacyCliFallback || (scope.provider === 'cli' && !scope.urlOnly), 'Invalid legacy CLI watch scope');
 export type NativeGitHubWatchScope = z.infer<typeof nativeWatchScope>;
 const githubSchema = z.object({ ...common,
   native: nativeWatchScope.optional(),
@@ -133,8 +134,24 @@ export async function nativeGitHubWatchScope(sessionId: string, raw: string): Pr
   if (!project) return undefined;
   if (project.githubCli)
     return { projectId: project.id, ...project.githubCli, provider: 'cli' };
-  if (project.githubNative)
-    return { projectId: project.id, accountId: project.githubNative.accountId, repositoryId: project.githubNative.repositoryId };
+  if (project.githubNative) {
+    const pinned = { projectId: project.id, accountId: project.githubNative.accountId, repositoryId: project.githubNative.repositoryId };
+    const { nativeGitHubStatus } = await import('./github-native.js');
+    // Only genuinely absent credentials permit a new registration through CLI.
+    // An existing, invalid, expired or mismatched native credential is not a fallback signal.
+    if (await nativeGitHubStatus(true) !== null) return pinned;
+    const { githubCli } = await import('./github-cli.js');
+    const status = await githubCli.status();
+    if (status.state !== 'ready' || status.account.accountId !== pinned.accountId)
+      throw new Error('GitHub CLI account does not match the legacy repository binding.');
+    const verified = await githubCli.verifyRepository(project.github!, pinned.accountId);
+    if (!sameBinding(verified.binding, pinned))
+      throw new Error('GitHub CLI repository does not match the legacy repository binding.');
+    // Native authentication may have been restored while checking the CLI account.
+    if (await nativeGitHubStatus(true) !== null)
+      throw new Error('GitHub native connection changed. Register the watch again.');
+    return { ...pinned, provider: 'cli', legacyCliFallback: true };
+  }
   const { githubCli } = await import('./github-cli.js');
   const status = await githubCli.status();
   if (status.state !== 'ready') throw new Error('GitHub CLI account unavailable.');
@@ -150,6 +167,14 @@ async function resolveSavedWatchScope(sessionId: string, raw: string, saved?: Na
     return undefined;
   }
   if (!project || project.id !== saved.projectId) throw new Error('Native GitHub watch authority changed.');
+  // A fallback is a separate immutable CLI scope, not a native watch migration.
+  // Once explicitly linked through CLI, that current binding takes precedence.
+  if (saved.legacyCliFallback) {
+    if (saved.provider !== 'cli' || saved.urlOnly) throw new Error('Invalid legacy CLI watch scope.');
+    const binding = project.githubCli ?? project.githubNative;
+    if (!binding || !sameBinding(binding, saved)) throw new Error('Native GitHub watch authority changed.');
+    return saved;
+  }
   const binding = saved.provider === 'cli' ? project.githubCli : project.githubNative;
   if (binding ? !sameBinding(binding, saved) : !(saved.provider === 'cli' && saved.urlOnly && !project.githubNative))
     throw new Error('Native GitHub watch authority changed.');
