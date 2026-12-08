@@ -292,3 +292,26 @@ it('filters dashboard history by exact project, account and repository, preservi
     vi.doUnmock('../src/main/session/store.js');
   }
 });
+
+
+it('keeps cancellation responsive during an external GitHub check and coalesces overlapping runner ticks', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_500_000_000;
+  const watch = await watches.createPromptWatch(SESSION, { kind: 'github_run', url: WATCH_URL, native: SCOPE,
+    pollMinutes: 1, prompt: 'Review' }, start);
+  let entered!: () => void;
+  const polling = new Promise<void>(resolve => { entered = resolve; });
+  let finish!: (value: { status: 'completed'; conclusion: string }) => void;
+  const response = new Promise<{ status: 'completed'; conclusion: string }>(resolve => { finish = resolve; });
+  inspectGithub.mockImplementationOnce(async () => { entered(); return response; });
+  const pass = watches.runDuePromptWatches(start, deps);
+  await polling;
+  try {
+    expect(watches.runDuePromptWatches(start + 30_000, deps)).toBe(pass);
+    expect(await watches.cancelPromptWatch(SESSION, watch.id)).toBe(true);
+    expect(await watches.listPromptWatches(SESSION)).toHaveLength(0);
+  } finally { finish({ status: 'completed', conclusion: 'success' }); }
+  await pass;
+  expect(inspectGithub).toHaveBeenCalledTimes(1);
+  expect(queued).toHaveLength(0);
+});
