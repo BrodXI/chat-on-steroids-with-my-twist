@@ -282,7 +282,16 @@ describe('handoff context integrity', () => {
     expect(claim?.summary).toContain(correction);
     expect(claim?.summary).toContain(work);
     expect(claim?.summary).toContain('not proof of overall completion');
-    expect(await commitContinuation(reopened!.token, CHAT_C)).toBe(true);
+    const retryId = (await getSession(sessionId))!.lastHandoffId!;
+    const retrySaved = (await store.readHandoff(sessionId, retryId))!;
+    expect(retrySaved.text.slice(0, retrySaved.briefChars)).not.toContain('LATER RECORDED WORK');
+    expect(await abortContinuationNow(reopened!.token, 'destination failed again')).toBe(true);
+    const again = await reopenWithHandoffNow(sessionId, retryId);
+    const second = await claimContinuationNow(again!.token, 'page-d');
+    expect(second?.summary.match(/LATER RECORDED WORK/g)).toHaveLength(1);
+    expect(second?.summary).toContain(correction);
+    expect(second?.summary).toContain(work);
+    expect(await commitContinuation(again!.token, CHAT_C)).toBe(true);
   });
 
   it('supplements a normal handoff with exact user requirements missing from the model brief', async () => {
@@ -294,6 +303,8 @@ describe('handoff context integrity', () => {
     expect(saved.text).toContain('Recorded authored requests not quoted verbatim');
     expect(saved.text).toContain(original);
     expect(saved.briefChars).toBe(SAMPLE_BRIEF.trim().length);
+    const { handoffBriefText } = await import('../src/main/session/handoff-notices.js');
+    expect(handoffBriefText({ ...saved, briefChars: undefined })).toBe(SAMPLE_BRIEF.trim());
   });
 
   it('keeps original and intermediate requests even when many app messages preceded them', async () => {

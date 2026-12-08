@@ -1153,7 +1153,7 @@ export async function bindContinuationDestinationMessageNow(
  * the retry carries the identical text or a re-observed variant of it: there is one brief for
  * this compaction, and it is the one already stored.
  */
-export async function attachSummary(token: string, text: string): Promise<Handoff | null> {
+export async function attachSummary(token: string, text: string, replay?: { anchorId: string; notice: string }): Promise<Handoff | null> {
   const brief = text.trim();
   if (!brief) return null;
   return capture(token, brief, async (entry) =>
@@ -1163,7 +1163,8 @@ export async function attachSummary(token: string, text: string): Promise<Handof
       continuationToken: entry.token,
       sourceConversationId: entry.from,
       sourceTurnId: entry.sourceTurnId,
-      ...(entry.emergency ? { notes: ['emergency-conversation-length'] } : {})
+      notes: [...(entry.emergency ? ['emergency-conversation-length'] : []), ...(replay ? ['replay-from:' + replay.anchorId] : [])],
+      ...(replay ? { replayNotice: replay.notice } : {})
     })
   );
 }
@@ -1197,13 +1198,16 @@ async function usableSummary(sessionId: string, handoffId: string): Promise<{ sa
   if (!session?.conversationId || session.lastHandoffId !== handoffId) return null;
   const saved = await readHandoff(sessionId, handoffId).catch(() => null);
   if (!saved || saved.id !== handoffId) return null;
-  const source = saved.provenance?.sourceConversationId;
+  const anchorId = saved.notes?.find(note => /^replay-from:[0-9a-z-]{8,64}$/i.test(note))?.slice('replay-from:'.length);
+  const original = anchorId ? await readHandoff(sessionId, anchorId).catch(() => null) : null;
+  const origin = original?.id === anchorId && original?.sessionId === sessionId ? original : saved;
+  const source = origin.provenance?.sourceConversationId;
   const earlier = !!source && source !== session.conversationId;
   if (earlier && !session.chatIds.includes(source)) return null;
-  const written = handoffBriefText(saved);
+  const written = handoffBriefText(origin);
   if (!written) return null;
   if (!earlier) return { saved, brief: written };
-  const note = earlierSummaryNote(saved.createdAt);
+  const note = earlierSummaryNote(origin.createdAt);
   // Preserve emergency framing when a previous emergency packet is reused later.
   const brief = written.startsWith(EMERGENCY_HANDOFF_HEADER)
     ? EMERGENCY_HANDOFF_HEADER + '\n\n' + note + written.slice(EMERGENCY_HANDOFF_HEADER.length)
@@ -1226,7 +1230,8 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
   const { saved, brief } = usable;
   // Do not rely only on the older model's account of work. Recover evidence from
   // after its exact durable handoff event, including user corrections it could not know.
-  const replay = await buildHandoffReplayNotice(sessionId, saved.id).catch(() =>
+  const anchorId = saved.notes?.find(note => /^replay-from:[0-9a-z-]{8,64}$/i.test(note))?.slice('replay-from:'.length) ?? saved.id;
+  const replay = await buildHandoffReplayNotice(sessionId, anchorId).catch(() =>
     '\n\nLater recorded activity could not be loaded. Check history_read before repeating work.');
   // Chat B belongs beside chat A: reuse the Project the abandoned run carried, when it is still known.
   const prior = saved.provenance?.continuationId
@@ -1243,7 +1248,7 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
     return true;
   });
   if (!marked) return null;
-  const handoff = await attachSummary(entry.token, brief + replay);
+  const handoff = await attachSummary(entry.token, brief, { anchorId, notice: replay });
   if (!handoff) {
     await abortContinuationNow(entry.token, 'the saved summary could not be stored again');
     return null;

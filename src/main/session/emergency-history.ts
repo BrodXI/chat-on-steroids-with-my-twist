@@ -4,7 +4,7 @@ import { positionOf } from '../../shared/chronology.js';
 import { userPromptText } from '../../shared/user-prompt.js';
 import { getSession, readEvents, readHandoff, readRecentEvents, readOverflowText } from './store.js';
 
-import { EMERGENCY_HANDOFF_HEADER, HANDOFF_NOTICE_HEADERS, handoffBriefText } from './handoff-notices.js';
+import { AUTHORED_NOTICE_END, REPLAY_NOTICE_END, REPLAY_NOTICE_HEADER, EMERGENCY_HANDOFF_HEADER, HANDOFF_NOTICE_HEADERS, handoffBriefText } from './handoff-notices.js';
 export { EMERGENCY_HANDOFF_HEADER } from './handoff-notices.js';
 const KINDS = ['user_message', 'assistant_message', 'tool_call', 'agent_message', 'chat_error', 'turn_end', 'handoff'] as const;
 
@@ -89,7 +89,7 @@ export async function buildAuthoredRequestNotice(sessionId: string, brief: strin
       return request !== null && !brief.includes(request);
     }).sort((a, b) => positionOf(a) - positionOf(b));
   if (!users.length) return '';
-  return HANDOFF_NOTICE_HEADERS.authored + boundedRows(users, max - HANDOFF_NOTICE_HEADERS.authored.length, 2500);
+  return HANDOFF_NOTICE_HEADERS.authored + boundedRows(users, max - HANDOFF_NOTICE_HEADERS.authored.length - AUTHORED_NOTICE_END.length, 2500) + AUTHORED_NOTICE_END;
 }
 
 /** Replay evidence after a particular saved handoff, without borrowing another session or claiming completion. */
@@ -105,10 +105,10 @@ export async function buildHandoffReplayNotice(sessionId: string, handoffId: str
     acceptEvent: event => positionOf(event) > after && useful(event) && event.kind !== 'handoff' && event.kind !== 'user_message'
   });
   if (!users.length && !recent.length) return '';
-  return '\n\nLATER RECORDED WORK (after saved handoff ' + handoffId + '; newer user requirements take precedence. Excerpts, not proof of overall completion.)\n' +
+  return REPLAY_NOTICE_HEADER + ' (after saved handoff ' + handoffId + '; newer user requirements take precedence. Excerpts, not proof of overall completion.)\n' +
     (users.length ? '\nNew authored requests:\n' + boundedRows(users, 10_000, 2500) : '') +
     (recent.length ? '\n\nRecent activity:\n' + boundedRows(recent, 12_000, 1600) : '') +
-    '\n\nInspect current state and history_read before repeating mutations.';
+    REPLAY_NOTICE_END;
 }
 
 /** No provider call: the durable session journal is the rolling checkpoint. */

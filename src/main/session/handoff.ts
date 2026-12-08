@@ -29,6 +29,8 @@ export interface PrepareHandoffInput {
   /** The brief itself. */
   text: string;
   notes?: readonly string[];
+  /** Recorded work after an older saved brief, never part of model-authored text. */
+  replayNotice?: string;
   /** How the recording looked when the brief was written. Defaults to the session's own counts. */
   sourceEvents?: number;
   sourceTokens?: number;
@@ -81,7 +83,8 @@ export function handoffUserRequestsNotice(requests: readonly UserRequest[]): str
     'Do not assume their results. Check them with user_request_status before relying on them.\n' +
     // Bounded, so many open steps cannot crowd out the brief itself; status names every one.
     open.slice(0, 10).map(request => `- ${request.id}: ${request.purpose}\n  Command: ${request.command.length > 300 ? `${request.command.slice(0, 300)}…` : request.command}\n  Folder: ${request.folder}`).join('\n') +
-    (open.length > 10 ? `\n- and ${open.length - 10} more` : '');
+    (open.length > 10 ? `\n- and ${open.length - 10} more` : '') +
+    '\nDo not assume their results. Check them with user_request_status before relying on them.';
 }
 
 /**
@@ -250,7 +253,7 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
   }
   let planNotice = boundNotice(handoffPlanNotice(await readSessionPlan(input.sessionId)), 14_000) +
     boundNotice(handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)), 7_000) +
-    scheduleNotice + boundNotice(githubNotice, 8_000);
+    scheduleNotice + boundNotice(githubNotice, 8_000) + boundNotice(input.replayNotice ?? '', 23_000);
   const frame = resumeBootstrapText(text, input.continuationToken).length - text.length;
   const sourceTokens = input.sourceTokens ?? summary.estimatedTokens;
   const originalShortfall = briefShortfall(text, sourceTokens);
@@ -260,7 +263,7 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
   // The emergency packet already contains this record.
   const spare = MAX_CHATGPT_MESSAGE_CHARS - frame - planNotice.length - text.length;
   if (spare >= 2_000 && !text.startsWith(EMERGENCY_HANDOFF_HEADER)) {
-    const authored = await buildAuthoredRequestNotice(input.sessionId, text, Math.min(spare, 12_000));
+    const authored = await buildAuthoredRequestNotice(input.sessionId, text + (input.replayNotice ?? ''), Math.min(spare, 12_000)).catch(() => '');
     planNotice += authored;
   }
   const room = MAX_CHATGPT_MESSAGE_CHARS - frame - planNotice.length;

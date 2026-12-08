@@ -10,6 +10,9 @@ export const HANDOFF_NOTICE_HEADERS = {
 } as const;
 
 export const EMERGENCY_HANDOFF_HEADER = 'EMERGENCY RECOVERY — reconstructed from the local CoS recording';
+export const AUTHORED_NOTICE_END = '\nEnd of recorded authored requests.';
+export const REPLAY_NOTICE_END = '\n\nInspect current state and history_read before repeating mutations.';
+export const REPLAY_NOTICE_HEADER = '\n\nLATER RECORDED WORK';
 export const NOTICE_CLIPPED = '\n[Saved-state notice clipped; check the current session state before acting.]';
 const PLAN_END = '\nContinue the unfinished work using this plan and the brief. Report progress with update_plan.';
 const REQUESTS_END = '\nDo not assume their results. Check them with user_request_status before relying on them.';
@@ -27,6 +30,10 @@ function legacyBriefEnd(text: string): number {
     const prefix = text.slice(0, end);
     const clipped = prefix.endsWith(NOTICE_CLIPPED);
     const candidates = [
+      { head: HANDOFF_NOTICE_HEADERS.authored, matches: (body: string) =>
+        /^\[seq \d+ \| user_message\]/.test(body) && body.endsWith(AUTHORED_NOTICE_END) },
+      { head: REPLAY_NOTICE_HEADER, matches: (body: string) =>
+        /^ \(after saved handoff [0-9a-z-]+;/.test(body) && (clipped || body.endsWith(REPLAY_NOTICE_END)) },
       { head: HANDOFF_NOTICE_HEADERS.github, matches: (body: string) =>
         /^https:\/\/github\.com\/[^\n]+\n/.test(body) &&
         (clipped || body.includes(GITHUB_WATCH_LINE) &&
@@ -34,7 +41,8 @@ function legacyBriefEnd(text: string): number {
       { head: HANDOFF_NOTICE_HEADERS.schedule, matches: (body: string) =>
         /^Status: (?:active|paused)\nRepeat: /.test(body) && body.endsWith(SCHEDULE_END) },
       { head: HANDOFF_NOTICE_HEADERS.requests, matches: (body: string) =>
-        /^- ur_[a-z0-9]+: /.test(body) && (clipped || body.endsWith(REQUESTS_END)) },
+        (/^- ur_[a-z0-9]+: /.test(body) && (clipped || body.endsWith(REQUESTS_END))) ||
+        (body.startsWith(REQUESTS_END.slice(1) + '\n') && (clipped || body.endsWith(REQUESTS_END))) },
       { head: HANDOFF_NOTICE_HEADERS.plan, matches: (body: string) =>
         /(?:^|\n)1\. \[(?:pending|in_progress|completed)\] /.test(body) &&
         (clipped || body.endsWith(PLAN_END)) }
