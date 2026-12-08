@@ -1546,7 +1546,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { projectId, accountId } = z.object({ projectId: z.string().uuid(), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
     const project = (await listProjects()).find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
     if (!project?.github) throw new Error('GitHub repository');
-    if (project.githubCli && project.githubCli.accountId !== accountId) throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+    const pinned = project.githubCli ?? project.githubNative;
+    if (pinned && pinned.accountId !== accountId) throw new Error('GitHub account changed. Reconnect this project to continue.');
     const result = await githubCli.dashboard(project.github, accountId, project.githubCli?.repositoryId ?? project.githubNative?.repositoryId);
     const { listProjectGitHubWatches } = await import('./prompt-watches.js');
     return { ...result, watches: await listProjectGitHubWatches(project.id, project.github, { accountId, repositoryId: result.repository.id }) };
@@ -1555,7 +1556,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { projectId, accountId, runId, includeLog } = z.object({ projectId: z.string().uuid(), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), runId: z.string().regex(/^[1-9]\d{0,19}$/), includeLog: z.boolean() }).strict().parse(payload);
     const project = (await listProjects()).find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
     if (!project?.github) throw new Error('GitHub repository');
-    if (project.githubCli && project.githubCli.accountId !== accountId) throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
+    const pinned = project.githubCli ?? project.githubNative;
+    if (pinned && pinned.accountId !== accountId) throw new Error('GitHub account changed. Reconnect this project to continue.');
     return githubCli.runDiagnostics(project.github, accountId, project.githubCli?.repositoryId ?? project.githubNative?.repositoryId, runId, includeLog);
   });
   const cliProjectAccount = { projectId: z.string().uuid(), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) };
