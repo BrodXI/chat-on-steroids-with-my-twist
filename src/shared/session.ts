@@ -913,6 +913,8 @@ export interface Handoff {
   briefChars?: number;
   /** How the raw session looked when this was made, for honest staleness reporting. */
   sourceEvents: number;
+  /** Durable event watermark when captured; older files use their timeline anchor. */
+  sourceSeq?: number;
   sourceTokens: number;
   /** Set when the model stopped early or the pack dropped material. */
   notes: string[];

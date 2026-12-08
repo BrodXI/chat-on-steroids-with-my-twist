@@ -305,6 +305,27 @@ describe('handoff context integrity', () => {
     expect(await commitContinuation(again!.token, CHAT_C)).toBe(true);
   });
 
+  it('recovers user corrections and work before a delayed handoff timeline publication', async () => {
+    const { buildHandoffReplayNotice } = await import('../src/main/session/emergency-history.js');
+    const session = await createSession({ title: 'delayed publication', conversationId: CHAT_A });
+    const original = 'Earlier request before the brief.';
+    await store.appendEvent(session.id, { time: Date.now(), source: 'extension', kind: 'user_message',
+      message: { text: original, truncated: false, chars: original.length } });
+    const saved = await prepareHandoff({ sessionId: session.id, text: SAMPLE_BRIEF });
+    const correction = 'Later correction: keep the verification gate enabled.';
+    const work = 'The candidate failed the integration tests.';
+    await store.appendEvent(session.id, { time: Date.now(), source: 'extension', kind: 'user_message',
+      message: { text: correction, truncated: false, chars: correction.length } });
+    await store.appendEvent(session.id, { time: Date.now(), source: 'extension', kind: 'assistant_message', final: true,
+      message: { text: work, truncated: false, chars: work.length } });
+    await store.appendEvent(session.id, { time: Date.now(), source: 'app', kind: 'handoff',
+      handoffId: saved.id, chars: saved.text.length, reason: 'late publication' });
+    const notice = await buildHandoffReplayNotice(session.id, saved.id);
+    expect(notice).toContain(correction);
+    expect(notice).toContain(work);
+    expect(notice).not.toContain(original);
+  });
+
   it('supplements a normal handoff with exact user requirements missing from the model brief', async () => {
     const session = await createSession({ title: 'authored requirements', conversationId: CHAT_A });
     const original = 'Use the native connector, preserve all existing tests and never repeat the release.';
@@ -1980,9 +2001,13 @@ describe('the window in which a replacement chat is expected', () => {
       conversationId: to,
       origin: { kind: 'resume', fromSessionId: source.id, agentId: null, task: '' }
     });
-    await recordChatObservations(to, [
-      { kind: 'user_message', time: Date.now(), text: resumeBootstrapText(handoff!.text), messageId: 'm-shadow-bootstrap' }
-    ]);
+    // The historical shadow can have a large exact bootstrap in an overflow asset.
+    const shadow = (await store.findSessionByConversation(to))!;
+    const bootstrap = resumeBootstrapText(handoff!.text);
+    const assetId = await store.writeOverflowText(shadow.id, bootstrap);
+    expect(assetId).toBeTruthy();
+    await store.appendEvent(shadow.id, { kind: 'user_message', source: 'extension', time: Date.now(),
+      message: { text: bootstrap.slice(0, 120), truncated: true, chars: bootstrap.length, assetId: assetId! } });
     expect(await commitContinuation(opened.token, to)).toBe(false);
     abortContinuation(opened.token, 'the replacement chat already belongs to another local session');
     expect(primeConversation()).toBe(from);

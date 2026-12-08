@@ -79,6 +79,7 @@ import {
   getSession,
   readEvents,
   readHandoff,
+  readOverflowText,
   refuseAutomaticCompactionNow,
   rebindSession
 } from './store.js';
@@ -705,9 +706,17 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   const handoff = await readHandoff(source.id, handoffId).catch(() => null);
   if (!handoff) return false;
   const targetUsers = await readEvents(target.id, { kinds: ['user_message'] }).catch(() => []);
-  const exactBootstrap = targetUsers.some(
-    (event) => event.kind === 'user_message' && !event.message.truncated && resumeBootstrapMatches(event.message.text, handoff.text)
-  );
+  let exactBootstrap = false;
+  for (const event of targetUsers) {
+    if (event.kind !== 'user_message') continue;
+    const text = event.message.truncated && event.message.assetId
+      ? await readOverflowText(target.id, event.message.assetId).catch(() => null)
+      : event.message.truncated ? null : event.message.text;
+    if (text !== null && resumeBootstrapMatches(text, handoff.text)) {
+      exactBootstrap = true;
+      break;
+    }
+  }
   if (!exactBootstrap) return false;
   const proof = failed ? `collision WAL + exact handoff ${handoffId}` : `exact handoff ${handoffId}`;
 
@@ -1036,7 +1045,7 @@ export async function beginContinuationDestinationSendNow(
 ): Promise<{ allowed: boolean; checkpoint: ContinuationDestinationCheckpoint } | null> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
-    if (!entry || !isOpen(entry) || !entry.handoffId || entry.state === 'awaiting-summary') return null;
+    if (!entry || !isOpen(entry) || !entry.handoffId || (entry.state !== 'awaiting-chat' && entry.state !== 'claimed')) return null;
     if (entry.destinationSend.state === 'attempted-unresolved') {
       return { allowed: true, checkpoint: { ...entry.destinationSend } };
     }
@@ -1058,7 +1067,7 @@ export async function beginContinuationDestinationSendNow(
 export async function dispatchContinuationDestinationSendNow(token: string): Promise<boolean> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
-    if (!entry || !isOpen(entry) || !entry.handoffId || entry.state === 'awaiting-summary') return false;
+    if (!entry || !isOpen(entry) || !entry.handoffId || (entry.state !== 'awaiting-chat' && entry.state !== 'claimed')) return false;
     if (entry.destinationSend.state !== 'attempted-unresolved') return false;
     await transitionNow(entry, (current) => ({
       ...current,
@@ -1083,7 +1092,7 @@ export function continuationClaimedBy(token: string, claimant: string): boolean 
 export async function releaseContinuationDestinationSendNow(token: string, unattemptedClaimant?: string): Promise<boolean> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
-    if (!entry || !isOpen(entry) || !entry.handoffId || entry.state === 'awaiting-summary') return false;
+    if (!entry || !isOpen(entry) || !entry.handoffId || (entry.state !== 'awaiting-chat' && entry.state !== 'claimed')) return false;
     // Command retirement has no page proof of loss. It can release only its own
     // still-unattempted claim, rechecked inside the same Send checkpoint lock.
     if (unattemptedClaimant !== undefined &&
@@ -1114,6 +1123,8 @@ export async function bindContinuationDestinationMessageNow(
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
     if (!entry || !entry.handoffId || conversationId === entry.from) return false;
+    // Check the destination again inside the checkpoint lock, not just at the journal caller.
+    if ((entry.state === 'committing' || entry.state === 'committed') && entry.to !== conversationId) return false;
     // Exact destination identity remains a proof after the transaction commits. A content
     // script can reload after B was durably attached but before it correlated the first tool
     // request; making `isOpen()` the first gate turned that harmless reload into an identity
@@ -1840,8 +1851,10 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
   const terminal = snapshot.entries.filter(raw => raw && (raw.state === 'committed' || raw.state === 'aborted'))
     .sort((a, b) => (b.touchedAt ?? b.openedAt) - (a.touchedAt ?? a.openedAt)).slice(0, 32);
   const unfinished = snapshot.entries.filter(raw => raw && raw.state !== 'committed' && raw.state !== 'aborted');
-  for (const raw of [...unfinished, ...terminal]) {
-    if (!raw) continue;
+  const retained = new Set([...unfinished, ...terminal]);
+  // Preserve the original journal order for projection replay and per-session ownership.
+  for (const raw of snapshot.entries) {
+    if (!raw || !retained.has(raw)) continue;
     // The retention window scales with the same per-ticket deadline the live sweep uses:
     // a Pro brief still inside its longer writing clock must survive a restart within it
     // rather than vanish silently at twice the ordinary TTL.

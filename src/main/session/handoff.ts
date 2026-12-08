@@ -16,7 +16,7 @@ import { getProject } from '../projects.js';
 import { githubDevelopmentContextLines, matchingGitHubIdentity } from '../github-development-context.js';
 import { continuationMarkerOf, unescapeMarkdown } from '../../shared/session.js';
 import { logInfo } from '../logger.js';
-import { getSession, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
+import { getSession, readSessionPlan, readSessionUserRequests, saveHandoff, sessionHistoryCursor } from './store.js';
 import type { UserRequest } from '../../shared/user-requests.js';
 import { destinationContinuationMarker } from './handoff-prompt.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../../shared/user-prompt.js';
@@ -213,6 +213,7 @@ export function newHandoffId(now: Date = new Date()): string {
 export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handoff> {
   let text = input.text.trim();
   if (!text) throw new Error('A handoff cannot be empty');
+  const sourceSeq = await sessionHistoryCursor(input.sessionId);
   const summary = await getSession(input.sessionId);
   if (!summary) throw new Error('That session no longer exists');
   // Freeze the actual saved plan with the brief. A pointer to the removed session
@@ -288,6 +289,7 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
     text: text + planNotice,
     briefChars: text.length,
     sourceEvents: input.sourceEvents ?? summary.events,
+    ...(sourceSeq !== null ? { sourceSeq } : {}),
     sourceTokens: input.sourceTokens ?? summary.estimatedTokens,
     // The working folder is deliberately not here. It belongs to the durable local session
     // and moves with the session's rebind (see `moveChatWorkspace`), so writing it into the

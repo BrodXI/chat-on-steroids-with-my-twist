@@ -96,13 +96,18 @@ export async function buildAuthoredRequestNotice(sessionId: string, brief: strin
 export async function buildHandoffReplayNotice(sessionId: string, handoffId: string): Promise<string> {
   const events = await readEvents(sessionId, { kinds: ['handoff', 'user_message'] });
   const anchor = events.find(event => event.kind === 'handoff' && event.handoffId === handoffId);
-  if (!anchor) return '\n\nThe saved handoff has no retained timeline anchor. Check history_read for later user requests and activity.';
-  const after = positionOf(anchor);
-  const users = events.filter(event => positionOf(event) > after && authoredRequest(event) !== null)
+  const saved = await readHandoff(sessionId, handoffId).catch(() => null);
+  const cursor = saved?.sourceSeq;
+  if (cursor === undefined && !anchor) return '\n\nThe saved handoff has no retained timeline anchor. Check history_read for later user requests and activity.';
+  // The handoff event can be repaired long after capture. Use the saved durable watermark
+  // (latest seq includes revisions) so even activity before the delayed marker is replayed.
+  const later = (event: SessionEvent): boolean => cursor !== undefined
+    ? event.seq > cursor : positionOf(event) > positionOf(anchor!);
+  const users = events.filter(event => later(event) && authoredRequest(event) !== null)
     .sort((a, b) => positionOf(a) - positionOf(b));
   const recent = await readRecentEvents(sessionId, 32, {
     kinds: KINDS, orderByOrigin: true,
-    acceptEvent: event => positionOf(event) > after && useful(event) && event.kind !== 'handoff' && event.kind !== 'user_message'
+    acceptEvent: event => later(event) && useful(event) && event.kind !== 'handoff' && event.kind !== 'user_message'
   });
   if (!users.length && !recent.length) return '';
   return REPLAY_NOTICE_HEADER + ' (after saved handoff ' + handoffId + '; newer user requirements take precedence. Excerpts, not proof of overall completion.)\n' +
