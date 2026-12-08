@@ -964,6 +964,21 @@ describe('committing', () => {
     expect(await claimContinuationNow(token, 'new-command')).toBeNull();
   });
 
+  it('does not let a legacy ACK override an exact destination receipt before commit', async () => {
+    const { sessionId, token } = await readyContinuation();
+    await claimContinuationNow(token, 'tab-1');
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(token, CHAT_B, 'exact-message-b')).toBe(true);
+    const { commitContinuationResult } = await import('../src/main/session/continuation.js');
+    expect(await commitContinuationResult(token, CHAT_C)).toMatchObject({ status: 'retryable' });
+    expect(await attachedChat(sessionId)).toBe(CHAT_A);
+    expect(continuationByToken(token)).toMatchObject({ state: 'claimed',
+      destinationSend: { state: 'sent', conversationId: CHAT_B, messageId: 'exact-message-b' } });
+    expect(await commitContinuation(token, CHAT_B)).toBe(true);
+    expect(await attachedChat(sessionId)).toBe(CHAT_B);
+  });
+
   it('re-proves the exact destination message after the continuation already committed', async () => {
     const { token } = await readyContinuation();
     await claimContinuationNow(token, 'tab-1');

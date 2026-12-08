@@ -2,7 +2,7 @@ import type { SessionEvent, StoredText } from '../../shared/session.js';
 import { continuationMarkerOf } from '../../shared/session.js';
 import { positionOf } from '../../shared/chronology.js';
 import { userPromptText } from '../../shared/user-prompt.js';
-import { getSession, readEvents, readHandoff, readRecentEvents, readOverflowText } from './store.js';
+import { getSession, readEvents, readHandoff, readRecentEvents, readOverflowText, sessionHistoryCursor } from './store.js';
 
 import { AUTHORED_NOTICE_END, REPLAY_NOTICE_END, REPLAY_NOTICE_HEADER, EMERGENCY_HANDOFF_HEADER, HANDOFF_NOTICE_HEADERS, handoffBriefText } from './handoff-notices.js';
 export { EMERGENCY_HANDOFF_HEADER } from './handoff-notices.js';
@@ -97,7 +97,10 @@ export async function buildHandoffReplayNotice(sessionId: string, handoffId: str
   const events = await readEvents(sessionId, { kinds: ['handoff', 'user_message'] });
   const anchor = events.find(event => event.kind === 'handoff' && event.handoffId === handoffId);
   const saved = await readHandoff(sessionId, handoffId).catch(() => null);
-  const cursor = saved?.sourceSeq;
+  const watermark = await sessionHistoryCursor(sessionId);
+  // A damaged or out-of-range optional hint cannot silently suppress later work.
+  const cursor = saved?.sourceSeq !== undefined && watermark !== null && saved.sourceSeq <= watermark &&
+    (!anchor || saved.sourceSeq < anchor.seq) ? saved.sourceSeq : undefined;
   if (cursor === undefined && !anchor) return '\n\nThe saved handoff has no retained timeline anchor. Check history_read for later user requests and activity.';
   // The handoff event can be repaired long after capture. Use the saved durable watermark
   // (latest seq includes revisions) so even activity before the delayed marker is replayed.

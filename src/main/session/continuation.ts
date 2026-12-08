@@ -1648,6 +1648,13 @@ async function commitContinuationUnlocked(
   if (!toConversationId || toConversationId === entry.from) {
     return { status: 'rejected', reason: 'the replacement chat is not a distinct conversation' };
   }
+  // A legacy ACK without a message ID may race the exact journal receipt. The
+  // durable receipt, once bound, owns the destination even before the rebind starts.
+  // Retryable keeps a competing ACK from aborting the legitimate continuation.
+  if ((entry.state === 'awaiting-chat' || entry.state === 'claimed') &&
+      entry.destinationSend.state === 'sent' && entry.destinationSend.conversationId !== toConversationId) {
+    return { status: 'retryable', reason: 'the exact replacement message belongs to another conversation' };
+  }
   if (entry.state === 'committed') {
     if (entry.to && entry.to !== toConversationId) {
       return { status: 'rejected', reason: 'the continuation already committed to a different chat' };
