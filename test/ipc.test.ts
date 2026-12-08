@@ -4331,7 +4331,10 @@ it('requires the trusted main window and verified CLI identity before persisting
     expect(await invoke(event, { url, accountId: 7 })).toMatchObject({ ok: false, error: 'GitHub account changed' });
     expect(await listProjects()).toEqual(before);
     verified.mockResolvedValueOnce({ repository: { id: 42, name: 'Owner/CLI-Test', url, private: true, defaultBranch: 'main' }, binding: { accountId: 7, repositoryId: 42 } });
-    expect(await invoke(event, { url, accountId: 7 })).toMatchObject({ ok: true, data: { github: url, githubOnly: true, githubCli: { accountId: 7, repositoryId: 42 } } });
+    expect(await invoke(event, { url, accountId: 7, expectedRepositoryId: 43 })).toMatchObject({ ok: false });
+    expect(await listProjects()).toEqual(before);
+    verified.mockResolvedValueOnce({ repository: { id: 42, name: 'Owner/CLI-Test', url, private: true, defaultBranch: 'main' }, binding: { accountId: 7, repositoryId: 42 } });
+    expect(await invoke(event, { url, accountId: 7, expectedRepositoryId: 42 })).toMatchObject({ ok: true, data: { github: url, githubOnly: true, githubCli: { accountId: 7, repositoryId: 42 } } });
   } finally { verified.mockRestore(); await writeDurableNow('projects', before); currentWindow = null; }
 });
 

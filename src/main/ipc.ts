@@ -1618,8 +1618,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     await shell.openExternal(githubDashboardUrl(project.github, section, ref));
   });
   githubUi('projects:github-add', async payload => {
-    const { url, accountId } = z.object({ url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
+    const { url, accountId, expectedRepositoryId } = z.object({
+      url: z.string().min(1).max(300), accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      expectedRepositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()
+    }).strict().parse(payload);
     const { repository, binding } = await githubCli.verifyRepository(url, accountId);
+    if (expectedRepositoryId !== undefined && expectedRepositoryId !== binding.repositoryId)
+      throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
     const project = await addGitHubProject(repository.url, undefined, binding);
     push('session:changed');
     return project;

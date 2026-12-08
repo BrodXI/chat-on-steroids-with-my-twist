@@ -54,6 +54,8 @@ it('watches exact account and repo IDs and refuses replacement repositories', as
   runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success({ status: 'completed', conclusion: 'success' })).mockResolvedValueOnce(success(user));
   expect(await service.inspectRun(repo.html_url, binding, '1234')).toEqual({ status: 'completed', conclusion: 'success' });
   expect(runner.mock.calls[2]?.[0]).toContain('repos/Owner/Private/actions/runs/1234');
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo)).mockResolvedValueOnce(success({ status: 'completed', conclusion: 'success', runAttempt: 2 })).mockResolvedValueOnce(success(user));
+  expect(await service.inspectRun(repo.html_url, binding, '1234')).toEqual({ status: 'completed', conclusion: 'success', runAttempt: 2 });
   runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success({ ...repo, id: 43 }));
   await expect(service.inspectRun(repo.html_url, binding, '1234')).rejects.toThrow(/identity changed/);
 });

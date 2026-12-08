@@ -137,11 +137,10 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
     const id = accountId(), selected = project;
     if (!selected || id === undefined || busy || !canManage() || loadedAccount !== id) return;
     const version = epoch;
-    const operation = kind && ref ? api.githubCliSetContext?.(selected.id, id, kind, ref) : api.githubCliClearContext?.(selected.id, id);
-    if (!operation) return;
+    if (kind && ref ? !api.githubCliSetContext : !api.githubCliClearContext) return;
     busy = true; update();
     try {
-      const result = await operation;
+      const result = kind && ref ? await api.githubCliSetContext!(selected.id, id, kind, ref) : await api.githubCliClearContext!(selected.id, id);
       if (epoch !== version || project?.id !== selected.id || accountId() !== id) return;
       if (!result.ok) { status.textContent = t(result.error); return; }
       project = result.data; renderContext();
@@ -185,7 +184,7 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
           const label = document.createElement('label'); label.textContent = t('Select branch') + ' ';
           branchSelect = document.createElement('select'); branchSelect.dataset.githubManagement = '';
           const branches = new Set([result.data.repository.defaultBranch,
-            ...result.data.sections.find(section => section.section === 'branches')?.rows.map(row => row.ref) ?? []]);
+            ...(result.data.sections.find(section => section.section === 'branches')?.rows.map(row => row.ref) ?? [])]);
           for (const branch of branches) {
             const option = document.createElement('option'); option.value = branch; option.textContent = branch; branchSelect.append(option);
           }

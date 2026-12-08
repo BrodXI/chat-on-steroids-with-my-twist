@@ -354,7 +354,7 @@ const api = {
   listProjects: () => call<LocalProject[]>('projects:list'),
   // `chatgpt: 'later'`: the person picks a new or an existing ChatGPT Project next (#1756).
   addProject: (options?: { chatgpt?: 'later' }) => call<LocalProject | null>('projects:add', options ?? {}),
-  addGitHubProject: (url: string, accountId: number) => call<LocalProject>('projects:github-add', { url, accountId }),
+  addGitHubProject: (url: string, accountId: number, expectedRepositoryId?: number) => call<LocalProject>('projects:github-add', { url, accountId, expectedRepositoryId }),
   githubCliStatus: () => call<GitHubCliStatus>('github-cli:status'),
   githubCliInstallHelp: () => call<void>('github-cli:install-help'),
   githubCliLoginStart: () => call<GitHubCliLogin>('github-cli:login-start'),

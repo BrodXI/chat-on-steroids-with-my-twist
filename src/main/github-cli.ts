@@ -332,7 +332,7 @@ export class GitHubCliService {
     });
   }
   /** Read only the exact run in the repository selected by this account. */
-  inspectRun(input: string, binding: GitHubCliBinding, runId: string): Promise<{ status: string; conclusion: string | null }> {
+  inspectRun(input: string, binding: GitHubCliBinding, runId: string): Promise<{ status: string; conclusion: string | null; runAttempt?: number }> {
     return this.serial(async () => {
       if (!/^[1-9]\d{0,19}$/.test(runId)) throw new Error('Invalid GitHub Actions run ID.');
       const { url } = parseGitHubRepository(input);
@@ -341,7 +341,7 @@ export class GitHubCliService {
       const repository = choice(json(await this.request(endpoint, repoFields), repoSchema));
       if (repository.id !== binding.repositoryId || repository.url.toLowerCase() !== url.toLowerCase())
         throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
-      const data = json(await this.request(endpoint + '/actions/runs/' + runId, '{status,conclusion}'), z.object({ status: z.string(), conclusion: z.string().nullable() }));
+      const data = json(await this.request(endpoint + '/actions/runs/' + runId, '{status,conclusion,runAttempt:.run_attempt}'), z.object({ status: z.string(), conclusion: z.string().nullable(), runAttempt: positive.optional() }));
       await this.assertAccount(binding.accountId);
       return data;
     });
