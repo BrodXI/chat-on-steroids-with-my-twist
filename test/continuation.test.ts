@@ -223,6 +223,83 @@ describe('reopening from a saved summary (#1215)', () => {
   });
 });
 
+describe('handoff context integrity', () => {
+  it('reopens with current saved notices even when there was no saved plan', async () => {
+    const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+    const { saveSchedule } = await import('../src/main/scheduled-runs.js');
+    initDurableStore(dir);
+    try {
+      const session = await createSession({ title: 'retry with changed schedule', conversationId: CHAT_A });
+      await saveSchedule({ sessionId: session.id, text: 'Old schedule text', repeat: { kind: 'daily', at: '21:00' }, until: null });
+      const opened = await openContinuationNow(session.id, CHAT_A);
+      const first = await attachSummary(opened.token, SAMPLE_BRIEF);
+      expect(first?.text).toContain('Old schedule text');
+      expect(first?.briefChars).toBe(SAMPLE_BRIEF.trim().length);
+      await abortContinuationNow(opened.token, 'destination failed');
+      await saveSchedule({ sessionId: session.id, text: 'New schedule text', repeat: { kind: 'daily', at: '21:00' }, until: null });
+      const reopened = await reopenWithHandoffNow(session.id, first!.id);
+      const claim = await claimContinuationNow(reopened!.token, 'new-destination');
+      expect(claim?.summary).toContain('New schedule text');
+      expect(claim?.summary).not.toContain('Old schedule text');
+      expect(claim?.summary.match(/COS scheduled user message at handoff/g)).toHaveLength(1);
+    } finally { resetDurableForTests(); }
+  });
+
+  it('keeps original and intermediate requests even when many app messages preceded them', async () => {
+    const { buildEmergencyHandoff } = await import('../src/main/session/emergency-history.js');
+    const session = await createSession({ title: 'many requests', conversationId: CHAT_A });
+    for (let i = 0; i < 26; i++) {
+      const text = 'Automatic follow-up ' + i;
+      await store.appendEvent(session.id, { time: i + 1, source: 'extension', kind: 'user_message',
+        automatic: true, message: { text, truncated: false, chars: text.length } });
+    }
+    for (let i = 0; i < 80; i++) {
+      const text = 'Requirement ' + i + ': preserve this exact correction.';
+      await store.appendEvent(session.id, { time: i + 100, source: 'extension', kind: 'user_message',
+        message: { text, truncated: false, chars: text.length } });
+    }
+    const packet = await buildEmergencyHandoff(session.id);
+    const requests = packet.split('USER REQUESTS')[1]!.split('PREVIOUS SAVED HANDOFF')[0]!;
+    expect(requests).toContain('Requirement 0:');
+    expect(requests).toContain('Requirement 30:');
+    expect(requests).toContain('Requirement 79:');
+    expect(requests).not.toContain('Automatic follow-up');
+  });
+
+  it('identifies omitted rows rather than cutting through their sequence markers', async () => {
+    const { buildEmergencyHandoff } = await import('../src/main/session/emergency-history.js');
+    const session = await createSession({ title: 'long requests', conversationId: CHAT_A });
+    for (let i = 0; i < 30; i++) {
+      const text = 'Requirement ' + i + ': ' + 'x'.repeat(2400);
+      await store.appendEvent(session.id, { time: i + 1, source: 'extension', kind: 'user_message',
+        message: { text, truncated: false, chars: text.length } });
+    }
+    const packet = await buildEmergencyHandoff(session.id);
+    const requests = packet.split('USER REQUESTS')[1]!.split('PREVIOUS SAVED HANDOFF')[0]!;
+    expect(requests).toContain('Requirement 0:');
+    expect(requests).toContain('Requirement 29:');
+    expect(requests).toMatch(/Omitted \d+ rows between recorded positions/);
+    expect(requests.length).toBeLessThan(21_200);
+  });
+
+  it('retrieves the full saved handoff in exact history chunks', async () => {
+    const { querySessionHistory, buildEmergencyHandoff } = await import('../src/main/session/emergency-history.js');
+    const session = await createSession({ title: 'recover full brief', conversationId: CHAT_A });
+    const opened = await openContinuationNow(session.id, CHAT_A);
+    const handoff = await attachSummary(opened.token, 'TASK\\n' + 'abcdefghij'.repeat(3000) + '\\nNEXT');
+    expect(handoff).not.toBeNull();
+    const events = await store.readEvents(session.id, { kinds: ['handoff'] });
+    const event = events.find(row => row.kind === 'handoff' && row.handoffId === handoff!.id)!;
+    const first = JSON.parse(await querySessionHistory(session.id, { action: 'read', seq: event.seq }));
+    const second = JSON.parse(await querySessionHistory(session.id, { action: 'read', seq: event.seq, offset: first.nextOffset }));
+    expect(first.text).toBe(handoff!.text.slice(0, 12_000));
+    expect(first.retainedChars).toBe(handoff!.text.length);
+    expect(second.text).toBe(handoff!.text.slice(12_000, 24_000));
+    expect(first.incomplete).toBe(false);
+    expect(await buildEmergencyHandoff(session.id)).toContain(handoff!.id);
+  });
+});
+
 describe('capturing the brief', () => {
   it('freezes exact source model intent across selection changes and durable restore', async () => {
     const summary = await createSession({ title: 'model transfer', conversationId: CHAT_A });

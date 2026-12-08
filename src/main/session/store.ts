@@ -5148,6 +5148,8 @@ export async function readHandoff(sessionId: string, handoffId: string): Promise
     const raw = await fs.readFile(path.join(sessionDir(sessionId), 'handoffs', `${handoffId}.json`), 'utf8');
     const parsed = JSON.parse(raw) as Handoff;
     if (typeof parsed?.text !== 'string') return null;
+    if (parsed.briefChars !== undefined && (!Number.isSafeInteger(parsed.briefChars) ||
+        parsed.briefChars < 1 || parsed.briefChars > parsed.text.length)) return null;
     // Legacy files had no version/provenance and remain readable. New files fail closed if
     // identity metadata is malformed; recovery must never repair a transaction from guessed
     // provenance.

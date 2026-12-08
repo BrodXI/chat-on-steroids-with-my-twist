@@ -905,8 +905,10 @@ export interface Handoff {
   id: string;
   sessionId: string;
   createdAt: number;
-  /** The continuation brief itself. */
+  /** The continuation brief plus the saved-state notices sent to the replacement chat. */
   text: string;
+  /** Exact end of the brief before generated notices. Absent in older handoffs. */
+  briefChars?: number;
   /** How the raw session looked when this was made, for honest staleness reporting. */
   sourceEvents: number;
   sourceTokens: number;

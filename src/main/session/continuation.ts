@@ -1201,7 +1201,9 @@ async function usableSummary(sessionId: string, handoffId: string): Promise<{ sa
   const source = saved.provenance?.sourceConversationId;
   const earlier = !!source && source !== session.conversationId;
   if (earlier && !session.chatIds.includes(source)) return null;
-  const cut = saved.text.lastIndexOf(PLAN_NOTICE_HEAD);
+  // New handoffs record the exact boundary. A model can quote a notice heading in its
+  // own brief, and a handoff without a plan can still have schedules or GitHub notices.
+  const cut = saved.briefChars ?? saved.text.lastIndexOf(PLAN_NOTICE_HEAD);
   const written = (cut >= 0 ? saved.text.slice(0, cut) : saved.text).trim();
   if (!written) return null;
   return { saved, brief: earlier ? `${earlierSummaryNote(saved.createdAt)}\n\n${written}` : written };

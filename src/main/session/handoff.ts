@@ -101,10 +101,18 @@ export function resumeBootstrapText(summary: string, token = ''): string {
   );
 }
 
+/** Bound each independent saved-state section so one cannot crowd out the others or the brief. */
+function boundNotice(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const suffix = '\n[Saved-state notice clipped; check the current session state before acting.]';
+  return text.slice(0, maxChars - suffix.length) + suffix;
+}
+
 /** Keep TASK and NEXT / DO NOT when a brief exceeds the replacement message budget. */
 function boundBrief(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   const marker = '\n\n[… the middle of this brief was longer than the app carries across and was left out …]\n\n';
+  if (maxChars <= marker.length) return text.slice(0, Math.max(0, maxChars));
   const room = maxChars - marker.length;
   const headRoom = Math.floor(room * 0.4);
   const head = text.slice(0, headRoom);
@@ -235,11 +243,13 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
         githubDevelopmentContextLines(binding, project.githubContext).map(line => line + '\n').join('') +
         'Use the native ChatGPT GitHub plugin first; use authenticated gh for remote management only, with the exact repo and verified account. No local clone.\n' +
         'Existing active GitHub completion watches remain attached to this CoS session after compaction. Do not recreate or redispatch them. Check prompt_watch action=list and verify current branch, PR, commit and CI state.\n' +
-        active.slice(0, 12).map(row => '- ' + row.id + ': ' + (row.kind === 'github_run' ? row.url : '') + ' (active at handoff)').join('\n');
+        active.slice(0, 12).map(row => '- ' + row.id + ': ' + (row.kind === 'github_run' ? row.url : '') + ' (active at handoff)').join('\n') +
+        (active.length > 12 ? `\n- and ${active.length - 12} more; check prompt_watch action=list.` : '');
     }
   }
-  const planNotice = handoffPlanNotice(await readSessionPlan(input.sessionId)) +
-    handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)) + scheduleNotice + githubNotice;
+  const planNotice = boundNotice(handoffPlanNotice(await readSessionPlan(input.sessionId)), 14_000) +
+    boundNotice(handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)), 7_000) +
+    scheduleNotice + boundNotice(githubNotice, 8_000);
   const overhead = resumeBootstrapText(text, input.continuationToken).length - text.length + planNotice.length;
   text = boundBrief(text, MAX_CHATGPT_MESSAGE_CHARS - overhead);
   // Checked again here, and not only at the bridge route that can word the refusal well,
@@ -257,6 +267,7 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
     sessionId: input.sessionId,
     createdAt: Date.now(),
     text: text + planNotice,
+    briefChars: text.length,
     sourceEvents: input.sourceEvents ?? summary.events,
     sourceTokens: input.sourceTokens ?? summary.estimatedTokens,
     // The working folder is deliberately not here. It belongs to the durable local session
