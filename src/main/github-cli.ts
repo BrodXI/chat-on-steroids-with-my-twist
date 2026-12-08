@@ -230,6 +230,29 @@ export class GitHubCliService {
     if (String(value.id) !== runId || value.repositoryId !== binding.repositoryId) throw new Error(actionUnavailable);
     return value;
   }
+  /** Resolve a meaningful confirmation target in the main process, not from renderer labels. */
+  describeWorkflowAction(input: string, binding: GitHubCliBinding, raw: GitHubWorkflowAction): Promise<{ login: string; path: string; branch: string | null }> {
+    return this.serial(async () => {
+      const action = githubWorkflowActionSchema.parse(raw);
+      const endpoint = await this.boundRepository(input, binding);
+      const safeDisplay = (value: string) => value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '?');
+      let path: string, branch: string | null;
+      if (action.kind === 'dispatch') {
+        const workflow = json(await this.request(endpoint + '/actions/workflows/' + action.workflowId, '{id,state,path}'),
+          z.object({ id: positive, state: z.string(), path: z.string().min(1).max(500) }));
+        if (String(workflow.id) !== action.workflowId || workflow.state !== 'active') throw new Error(actionUnavailable);
+        path = workflow.path; branch = action.branch;
+      } else {
+        const value = json(await this.request(endpoint + '/actions/runs/' + action.runId,
+          '{id,repositoryId:.repository.id,runAttempt:.run_attempt,path,branch:.head_branch}'),
+          z.object({ id: positive, repositoryId: positive, runAttempt: positive, path: z.string().min(1).max(500), branch: z.string().max(300).nullable() }));
+        if (String(value.id) !== action.runId || value.repositoryId !== binding.repositoryId || value.runAttempt !== action.runAttempt) throw new Error(actionUnavailable);
+        path = value.path; branch = value.branch;
+      }
+      const account = await this.assertAccount(binding.accountId);
+      return { login: account.login, path: safeDisplay(path), branch: branch === null ? null : safeDisplay(branch) };
+    });
+  }
   /** Fixed workflow mutations, never a generic CLI proxy. A failed POST may already have reached GitHub. */
   workflowAction(input: string, binding: GitHubCliBinding, raw: GitHubWorkflowAction, revalidate?: () => Promise<void>): Promise<GitHubWorkflowActionResult> {
     return this.serial(async () => {

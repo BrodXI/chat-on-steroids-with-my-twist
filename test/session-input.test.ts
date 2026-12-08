@@ -3084,3 +3084,15 @@ it('withholds an already inspected GitHub completion if local authority changes 
   expect((await listInputs()).find(value => value.id === row.id)?.sendAuthorizedAt).toBeUndefined();
   expect(verify).toHaveBeenLastCalledWith(watch.url, sessionId, watch.scope, 2);
 });
+
+
+it('does not let a paused GitHub completion block an independent scheduled input', async () => {
+  vi.spyOn(promptWatches, 'assertGitHubWatchAuthority').mockRejectedValue(new Error('Account inactive'));
+  const watch = { url: 'https://github.com/owner/repo/actions/runs/123', scope: { projectId: randomUUID(), accountId: 7, repositoryId: 42, provider: 'cli' as const } };
+  const paused = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, githubWatch: watch } }));
+  const next = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false } }));
+  expect(await claimBrowserInput(paused.id, 'page', binding.conversationId, true)).toBeNull();
+  expect(await claimBrowserInput(next.id, 'page', binding.conversationId, true)).not.toBeNull();
+  expect(await authorizeBrowserInput(next.id, 'page', binding.conversationId)).toBe(true);
+  expect((await listInputs()).find(value => value.id === paused.id)?.state).toBe('queued');
+});

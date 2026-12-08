@@ -272,3 +272,13 @@ it('does not send a workflow mutation after the project binding changes during t
   expect(revalidate).toHaveBeenCalledOnce();
   expect(runner.mock.calls.some(([args]) => args.includes('POST'))).toBe(false);
 });
+
+
+it('resolves a workflow confirmation from the authenticated repository rather than renderer labels', async () => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user)).mockResolvedValueOnce(success(repo))
+    .mockResolvedValueOnce(success({ id: 99, state: 'active', path: '.github/workflows/deploy.yml' })).mockResolvedValueOnce(success(user));
+  expect(await service.describeWorkflowAction(repo.html_url, { accountId: 7, repositoryId: 42 }, { kind: 'dispatch', workflowId: '99', branch: 'main' }))
+    .toEqual({ login: 'owner', path: '.github/workflows/deploy.yml', branch: 'main' });
+  expect(runner.mock.calls.some(([args]) => args.includes('POST'))).toBe(false);
+});

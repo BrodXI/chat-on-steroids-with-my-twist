@@ -1574,14 +1574,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       throw new Error('GitHub workflow action is no longer available. Refresh and try again.');
     confirmingWorkflowProjects.add(projectId);
     try {
-      // A native confirmation cannot be fabricated by a renderer IPC caller. Do not trust remote
-      // workflow names or titles in the confirmation; show the canonical repository and exact target.
+      // A native confirmation cannot be fabricated by a renderer IPC caller. Resolve the
+      // workflow path and account in main so the user can distinguish CI from deployment.
+      const preview = await githubCli.describeWorkflowAction(initial.url, initial.binding, action);
       const description = action.kind === 'dispatch'
         ? mainText('Run workflow') + ' #' + action.workflowId + ' · ' + action.branch
         : mainText(action.kind === 'retry_failed' ? 'Retry failed jobs' : 'Cancel run') + ' #' + action.runId + ' · #' + action.runAttempt;
       const { response } = await dialog.showMessageBox(window, {
         type: 'warning', message: mainText('Confirm GitHub workflow action'),
-        detail: initial.url + '\n' + description + '\n' + 'GitHub account #' + accountId,
+        detail: initial.url + '\n' + description + '\n' + preview.path + (preview.branch ? ' · ' + preview.branch : '') + '\n@' + preview.login + ' (#' + accountId + ')',
         buttons: [mainText('Cancel'), mainText('Confirm')], defaultId: 0, cancelId: 0, noLink: true
       });
       if (response !== 1) return { state: 'cancelled' as const };

@@ -4347,6 +4347,7 @@ it('confirms a fixed workflow action in the trusted main window and refuses wron
   const project = await addGitHubProject(url, undefined, binding);
   const action = { kind: 'dispatch' as const, workflowId: '99', branch: 'main' };
   const run = vi.spyOn(githubCli, 'workflowAction').mockResolvedValue({ state: 'accepted' });
+  const preview = vi.spyOn(githubCli, 'describeWorkflowAction').mockResolvedValue({ login: 'owner', path: '.github/workflows/ci.yml', branch: 'main' });
   const frame = {};
   const contents = { send: vi.fn(), mainFrame: frame };
   currentWindow = { isDestroyed: () => false, webContents: contents } as any;
@@ -4364,7 +4365,8 @@ it('confirms a fixed workflow action in the trusted main window and refuses wron
     expect(run).not.toHaveBeenCalled();
     confirm.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
     expect(await invoke(event, input)).toMatchObject({ ok: true, data: { state: 'accepted' } });
-    expect(run).toHaveBeenCalledExactlyOnceWith(url, binding, action);
+    expect(run).toHaveBeenCalledExactlyOnceWith(url, binding, action, expect.any(Function));
+    expect(confirm).toHaveBeenLastCalledWith(currentWindow, expect.objectContaining({ detail: expect.stringContaining('.github/workflows/ci.yml') }));
     run.mockClear();
     confirm.mockImplementationOnce(async () => {
       await addGitHubProject(url, undefined, { ...binding, accountId: 8 });
@@ -4372,5 +4374,5 @@ it('confirms a fixed workflow action in the trusted main window and refuses wron
     });
     expect(await invoke(event, input)).toMatchObject({ ok: false });
     expect(run).not.toHaveBeenCalled();
-  } finally { run.mockRestore(); await writeDurableNow('projects', before); currentWindow = null; }
+  } finally { run.mockRestore(); preview.mockRestore(); await writeDurableNow('projects', before); currentWindow = null; }
 });

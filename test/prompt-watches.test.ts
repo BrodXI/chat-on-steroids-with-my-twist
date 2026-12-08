@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { makeTempDir, removeTempDir } from './helpers.js';
-import type { WatchDeps, WatchInputSnapshot } from '../src/main/prompt-watches.js';
+import type { GitHubWatchStatus, WatchDeps, WatchInputSnapshot } from '../src/main/prompt-watches.js';
 
 const SESSION = '2026-11-11-watch-session';
 const OTHER = '2026-11-11-other-session';
@@ -14,9 +14,9 @@ afterEach(async () => { await removeTempDir(dir); });
 
 async function setup() {
   const watches = await import('../src/main/prompt-watches.js');
-  const queued: Array<{ id: string; sessionId: string; text: string; dueAt: number; scheduled: { scheduleId: string; dueAt: number; late: boolean } }> = [];
+  const queued: Array<Parameters<WatchDeps['enqueue']>[0]> = [];
   const inputs: WatchInputSnapshot[] = [];
-  const inspectGithub = vi.fn(async (): Promise<{ status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }> =>
+  const inspectGithub = vi.fn(async (): Promise<GitHubWatchStatus> =>
     ({ status: 'in_progress', conclusion: null }));
   const deps: WatchDeps = {
     session: async id => ({ id, conversationId: 'this-conversation', activeTurnId: null }),
