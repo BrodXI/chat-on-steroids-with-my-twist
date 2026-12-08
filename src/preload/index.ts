@@ -1,4 +1,4 @@
-import type { GitHubCliStatus, GitHubCliLogin, GitHubCliRepoPage, GitHubProjectDashboard, GitHubDashboardSection, GitHubRunDiagnostics } from '../shared/github-cli.js';
+import type { GitHubCliStatus, GitHubCliLogin, GitHubCliRepoPage, GitHubProjectDashboard, GitHubDashboardSection, GitHubRunDiagnostics, GitHubWorkflowAction, GitHubWorkflowActionResult, GitHubRunArtifacts, GitHubDevelopmentContext } from '../shared/github-cli.js';
 import type { GitHubAccountView, GitHubRepoChoice } from '../shared/github-native.js';
 import type { ChatGroup, ChatGroupsState } from '../shared/chat-groups.js';
 import type { DesktopAskPending } from '../shared/desktop-ask.js';
@@ -366,6 +366,10 @@ const api = {
   githubCliRepositories: (accountId: number, page: number) => call<GitHubCliRepoPage>('github-cli:repositories', { accountId, page }),
   githubCliDashboard: (projectId: string, accountId: number) => call<GitHubProjectDashboard>('github-cli:dashboard', { projectId, accountId }),
   githubCliRunDetails: (projectId: string, accountId: number, runId: string, includeLog = false) => call<GitHubRunDiagnostics>('github-cli:run-details', { projectId, accountId, runId, includeLog }),
+  githubCliWorkflowAction: (projectId: string, accountId: number, action: GitHubWorkflowAction) => call<GitHubWorkflowActionResult>('github-cli:workflow-action', { projectId, accountId, action }),
+  githubCliRunArtifacts: (projectId: string, accountId: number, runId: string) => call<GitHubRunArtifacts>('github-cli:run-artifacts', { projectId, accountId, runId }),
+  githubCliSetContext: (projectId: string, accountId: number, kind: GitHubDevelopmentContext['kind'], ref: string) => call<LocalProject>('github-cli:context', { projectId, accountId, kind, ref }),
+  githubCliClearContext: (projectId: string, accountId: number) => call<LocalProject>('github-cli:context-clear', { projectId, accountId }),
   githubCliDashboardOpen: (projectId: string, section: GitHubDashboardSection | 'repository', ref?: string) => call<void>('github-cli:dashboard-open', { projectId, section, ref }),
   githubStatus: () => call<GitHubAccountView | null>('github:status'),
   githubDeviceStart: (clientId = '') => call<{ userCode: string; expiresAt: number; pollAfterMs: number }>('github:device-start', { clientId }),
