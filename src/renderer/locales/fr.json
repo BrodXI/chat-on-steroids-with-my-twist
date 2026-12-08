@@ -1,4 +1,5 @@
 {
+  "Connect this project to GitHub CLI to enable workflow controls and development context.": "Connectez ce projet à GitHub CLI pour activer les commandes de workflows et le contexte de développement.",
   "Unsent scheduled message cancelled after Compact & Resume.": "Le message planifié non envoyé a été annulé après « Compacter et reprendre ».",
   "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "La reprise automatique n’a pas pu être envoyée dans le délai de récupération de 12 heures. Envoyez Continuer pour poursuivre.",
   "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "Actualisez les projets ChatGPT et sélectionnez uniquement ceux de l’espace de travail actuel",

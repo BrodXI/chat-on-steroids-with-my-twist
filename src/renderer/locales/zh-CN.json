@@ -1,4 +1,5 @@
 {
+  "Connect this project to GitHub CLI to enable workflow controls and development context.": "将此项目连接到 GitHub CLI，即可启用工作流控制和开发上下文。",
   "Unsent scheduled message cancelled after Compact & Resume.": "压缩并继续后，未发送的定时消息已取消。",
   "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "未能在 12 小时恢复期限内发送自动继续消息。请手动发送“继续”以接着处理。",
   "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "刷新 ChatGPT 项目，仅选择当前工作区中列出的项目",
