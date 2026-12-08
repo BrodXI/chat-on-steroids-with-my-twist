@@ -3120,7 +3120,7 @@ it('retains the exact GitHub completion when authority changes during the durabl
 it('preserves the legacy CLI fallback marker in durable completion delivery and rejects invalid combinations', async () => {
   const verify = vi.spyOn(promptWatches, 'assertGitHubWatchAuthority').mockResolvedValue(async () => true);
   const watch = { url: 'https://github.com/owner/repo/actions/runs/123', scope: { projectId: randomUUID(), accountId: 7, repositoryId: 42, provider: 'cli' as const, legacyCliFallback: true as const }, runAttempt: 2 };
-  for (const scope of [{ ...watch.scope, provider: undefined }, { ...watch.scope, urlOnly: true }]) {
+  for (const scope of [{ ...watch.scope, provider: undefined }, { ...watch.scope, urlOnly: true as const }]) {
     expect(inputArgs.safeParse(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, githubWatch: { ...watch, scope } } })).success).toBe(false);
   }
   const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, githubWatch: watch } }));
