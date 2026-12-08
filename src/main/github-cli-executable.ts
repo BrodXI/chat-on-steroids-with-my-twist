@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { statSync } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 
 const executableName = process.platform === 'win32' ? 'gh.exe' : 'gh';
 
@@ -15,11 +15,15 @@ export function ghExecutable(): string | null {
   const listed = (process.env['PATH'] ?? process.env['Path'] ?? '').split(separator).map(entry => entry.trim().replace(/^"|"$/g, ''));
   const usual = process.platform === 'win32'
     ? [path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'GitHub CLI'), path.join(process.env['LOCALAPPDATA'] ?? path.join(home, 'AppData', 'Local'), 'Programs', 'GitHub CLI')]
-    : ['/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin', '/snap/bin', path.join(home, '.local', 'bin'), path.join(home, 'bin')];
+    : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/home/linuxbrew/.linuxbrew/bin', '/snap/bin', path.join(home, '.local', 'bin'), path.join(home, 'bin')];
   for (const directory of [...listed, ...usual]) {
-    if (!directory || !path.isAbsolute(directory)) continue;
+    if (!directory || !path.isAbsolute(directory) || (process.platform === 'win32' && /^(?:\\\\|\/\/)/.test(directory))) continue;
     const candidate = path.join(directory, executableName);
-    try { if (statSync(candidate).isFile()) return candidate; } catch { /* Not here. */ }
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      if (process.platform !== 'win32') accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch { /* Not here or not executable. */ }
   }
   return null;
 }

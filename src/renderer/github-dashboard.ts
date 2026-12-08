@@ -94,10 +94,10 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
           if (group.section === 'runs' && api.githubCliRunDetails) {
             const inspect = document.createElement('button'); inspect.type = 'button'; inspect.className = 'btn'; inspect.textContent = t('Details');
             const logs = document.createElement('button'); logs.type = 'button'; logs.className = 'btn'; logs.textContent = t('Failed logs');
-            const output = document.createElement('div');
+            const output = document.createElement('div'), logOutput = document.createElement('div');
             inspect.addEventListener('click', () => void runDetails(row.ref, output, false, inspect));
-            logs.addEventListener('click', () => void runDetails(row.ref, output, true, logs));
-            details.append(inspect, logs, output);
+            logs.addEventListener('click', () => void runDetails(row.ref, logOutput, true, logs));
+            details.append(inspect, output, logs, logOutput);
           }
         }
         content.append(details);

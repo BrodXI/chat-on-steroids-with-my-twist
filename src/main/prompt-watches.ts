@@ -118,7 +118,7 @@ export async function nativeGitHubWatchScope(sessionId: string, raw: string, leg
   if (project.ungrouped || !target || project.github?.toLowerCase() !== ('https://github.com/' + target.repo).toLowerCase())
     throw new Error('Native GitHub watches must belong to the connected repository.');
   if (project.githubCli && !legacyNative)
-    return { projectId: project.id, ...project.githubCli, provider: 'cli' };
+    return { projectId: project.id, accountId: project.githubCli.accountId, repositoryId: project.githubCli.repositoryId, provider: 'cli' };
   if (project.githubNative)
     return { projectId: project.id, accountId: project.githubNative.accountId, repositoryId: project.githubNative.repositoryId };
   return undefined;
@@ -237,7 +237,7 @@ export function completeExecProcessWatches(processId: number, incarnation: numbe
 /** Read-only snapshot for one project's dashboard; never expose another project's prompt text. */
 export async function listProjectGitHubWatches(projectId: string, url: string): Promise<import('../shared/github-cli.js').GitHubProjectWatch[]> {
   const { getSession } = await import('./session/store.js');
-  const rows = await load();
+  const rows = await serial(load);
   const result: import('../shared/github-cli.js').GitHubProjectWatch[] = [];
   for (const row of rows) {
     if (row.kind !== 'github_run' || ('https://github.com/' + row.repo).toLowerCase() !== url.toLowerCase()) continue;

@@ -90,7 +90,7 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
     if (!api.githubCliStatus) { state = { state: 'unavailable', accounts: [] }; throw new Error('GitHub CLI could not verify your account. Refresh or sign in again.'); }
     const reply = await api.githubCliStatus();
     if (!valid(version)) return;
-    if (!reply.ok) throw new Error(reply.error);
+    if (!reply.ok) { state = { state: 'unavailable', accounts: [] }; repos = []; hasMore = false; throw new Error(reply.error); }
     await accept(reply.data, version);
   });
   const clearLogin = () => {
@@ -186,8 +186,11 @@ export function initGitHubCliPicker(api: Partial<CliApi>, url: HTMLInputElement,
     get busy() { return busy || !!attemptId; },
     setLinking(value: boolean) { linking = value; paint(); },
     open(repository?: string) {
+      const id = attemptId;
       active = true; ++epoch; fixedUrl = repository; state = null; repos = []; page = 0; hasMore = false; busy = false; linking = false;
-      search.value = ''; clearLogin(); showError(null); paint(); check();
+      search.value = ''; clearLogin(); showError(null); paint();
+      if (id) void Promise.resolve(api.githubCliLoginCancel?.(id)).catch(() => undefined).then(check);
+      else check();
     },
     close() {
       active = false; ++epoch; const id = attemptId; clearLogin();

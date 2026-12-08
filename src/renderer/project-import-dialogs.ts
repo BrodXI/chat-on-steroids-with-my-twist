@@ -55,7 +55,7 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
     for (const button of githubCancel) button.disabled = busy;
     githubUrl.disabled = busy || !cli.account || cli.busy;
   };
-  const closePickers = () => { dashboard.show(); cli.close(); native.close(); };
+  const closePickers = () => { existingGithub = undefined; dashboard.show(); cli.close(); native.close(); };
   github.addEventListener('cancel', event => { if (githubBusy) event.preventDefault(); else closePickers(); });
   github.addEventListener('close', closePickers);
   for (const button of githubCancel) button.addEventListener('click', () => { if (!githubBusy) { closePickers(); closeModal(github); } });
@@ -170,9 +170,9 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
       nativePanel.open = false;
       if (project?.githubNative) native.open();
       errorText('githubProjectError', null);
+      cli.open(project?.github);
       githubSetBusy(false);
       showModal(github);
-      cli.open(project?.github);
     },
     async openChatgpt() {
       const version = ++loadSequence;

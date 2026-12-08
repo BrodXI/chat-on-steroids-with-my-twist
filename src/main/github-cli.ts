@@ -120,7 +120,7 @@ export class GitHubCliService {
     let knownAccounts = false;
     try {
       auth = await this.runner(['auth', 'status', '--hostname', host, '--json', 'hosts', '--jq', '.hosts["github.com"] // [] | map({login,active,state})']);
-      if (auth.code === 0) { accounts = accountsSchema.parse(JSON.parse(auth.stdout)).map(({ login, active }) => ({ login, active })); knownAccounts = true; }
+      if (auth.stdout.trim()) { accounts = accountsSchema.parse(JSON.parse(auth.stdout)).map(({ login, active }) => ({ login, active })); knownAccounts = true; }
     } catch { /* Older gh builds lack JSON status; live /user verification still works. */ }
     try {
       const account = await this.current();
@@ -146,6 +146,7 @@ export class GitHubCliService {
   repositories(accountId: number, page: number): Promise<GitHubCliRepoPage> {
     return this.serial(async () => {
       await this.assertAccount(accountId);
+      if (!Number.isInteger(page) || page < 1 || page > 100) throw new Error('Invalid GitHub repository page.');
       const rows = json(await this.request('user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page=' + page,
         'map(' + repoFields + ')'), z.array(repoSchema).max(100));
       await this.assertAccount(accountId);
@@ -233,6 +234,7 @@ export class GitHubCliService {
       if (this.attempt?.state === 'pending') throw new Error('Finish or cancel the current GitHub sign-in first.');
       const saved = await this.status();
       if (!saved.accounts.some(row => row.login.toLowerCase() === login.toLowerCase())) throw new Error('Select an existing GitHub CLI account.');
+      this.attempt = null; // Never return a cached login result after changing the active account.
       const result = await this.runner(['auth', 'switch', '--hostname', host, '--user', loginName.parse(login)]);
       if (result.code !== 0) throw new Error('Could not switch GitHub CLI accounts. Refresh and try again.');
       return this.status();
@@ -243,6 +245,7 @@ export class GitHubCliService {
       if (this.attempt?.state === 'pending') throw new Error('Finish or cancel the current GitHub sign-in first.');
       const saved = await this.status();
       if (!saved.accounts.some(row => row.login.toLowerCase() === login.toLowerCase())) throw new Error('Select an existing GitHub CLI account.');
+      this.attempt = null; // Never return a cached login result after changing the active account.
       const result = await this.runner(['auth', 'logout', '--hostname', host, '--user', loginName.parse(login)]);
       if (result.code !== 0) throw new Error('Could not sign out of GitHub CLI. Refresh and try again.');
       return this.status();

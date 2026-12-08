@@ -867,3 +867,26 @@ it('pins new completion watches to CLI identity and preserves older native watch
   const saved = await createPromptWatch(chat.id, { kind: 'github_run', url: runUrl, prompt: 'Continue', pollMinutes: 1, native: scope });
   expect((await listPromptWatches(chat.id)).find(row => row.id === saved.id)).toMatchObject({ native: scope });
 });
+
+it('preserves pinned GitHub project and pending completion watches through a handoff and conversation rebind', async () => {
+  const url = 'https://github.com/example/repository';
+  const project = await addGitHubProject(url, undefined, { accountId: 7, repositoryId: 42 });
+  const chat = await createSession({ title: 'GitHub compaction', conversationId: 'github-before' });
+  await assignSessionProject(chat.id, project.id);
+  const watches = await import('../src/main/prompt-watches.js');
+  const runUrl = url + '/actions/runs/5678';
+  const native = await watches.nativeGitHubWatchScope(chat.id, runUrl);
+  const watch = await watches.createPromptWatch(chat.id, { kind: 'github_run', url: runUrl, prompt: 'Continue once', pollMinutes: 1, native });
+  const { prepareHandoff } = await import('../src/main/session/handoff.js');
+  const brief = await prepareHandoff({ sessionId: chat.id, text: 'Continue the current GitHub task. '.repeat(30) });
+  expect(brief.text).toContain(url);
+  expect(brief.text).toContain('GitHub CLI account ID 7, repository ID 42');
+  expect(brief.text).toContain(watch.id + ': ' + runUrl);
+  expect(brief.text).toContain('Do not recreate or redispatch them');
+  expect(await rebindSession(chat.id, 'github-before', 'github-after')).toBe(true);
+  resetDurableForTests(); resetSessionStoreForTests();
+  initDurableStore(directory); initSessionStore(directory);
+  expect((await getSession(chat.id))?.conversationId).toBe('github-after');
+  expect(await watches.nativeGitHubWatchScope(chat.id, runUrl)).toEqual(native);
+  expect((await watches.listPromptWatches(chat.id)).find(row => row.id === watch.id)).toMatchObject({ active: true, native });
+});

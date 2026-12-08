@@ -11,6 +11,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Handoff } from '../../shared/session.js';
 import { listSchedules } from '../scheduled-runs.js';
+import { listPromptWatches } from '../prompt-watches.js';
+import { getProject } from '../projects.js';
 import { continuationMarkerOf, unescapeMarkdown } from '../../shared/session.js';
 import { logInfo } from '../logger.js';
 import { getSession, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
@@ -213,8 +215,26 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
       'This schedule will be deleted by CoS only after Compact & Resume commits to the next chat. ' +
       'It is context, not permission to resend or recreate it. Ask the user before scheduling it again.'
     : '';
+  // GitHub context belongs to the durable CoS session, not its replaceable browser conversation.
+  // Include an explicit bounded snapshot so a new chat never re-dispatches a running build.
+  let githubNotice = '';
+  if (summary.projectId) {
+    const project = await getProject(summary.projectId);
+    if (project?.githubOnly && project.github && !project.ungrouped) {
+      const binding = project.githubCli;
+      const watches = (await listPromptWatches(input.sessionId)).filter(row =>
+        row.kind === 'github_run' && ('https://github.com/' + row.repo).toLowerCase() === project.github!.toLowerCase());
+      const active = watches.filter(row => row.active);
+      githubNotice = '\n\nSaved GitHub project context at handoff (verify live state before acting):\n' +
+        project.github + '\n' +
+        (binding ? 'GitHub CLI account ID ' + binding.accountId + ', repository ID ' + binding.repositoryId + '.\n' : '') +
+        'Use the native ChatGPT GitHub plugin first; use authenticated gh for remote management only, with the exact repo and verified account. No local clone.\n' +
+        'Existing active GitHub completion watches remain attached to this CoS session after compaction. Do not recreate or redispatch them. Check prompt_watch action=list and verify current branch, PR, commit and CI state.\n' +
+        active.slice(0, 12).map(row => '- ' + row.id + ': ' + (row.kind === 'github_run' ? row.url : '') + ' (active at handoff)').join('\n');
+    }
+  }
   const planNotice = handoffPlanNotice(await readSessionPlan(input.sessionId)) +
-    handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)) + scheduleNotice;
+    handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)) + scheduleNotice + githubNotice;
   const overhead = resumeBootstrapText(text, input.continuationToken).length - text.length + planNotice.length;
   text = boundBrief(text, MAX_CHATGPT_MESSAGE_CHARS - overhead);
   // Checked again here, and not only at the bridge route that can word the refusal well,

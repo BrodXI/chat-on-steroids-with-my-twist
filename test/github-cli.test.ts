@@ -143,3 +143,10 @@ it('reads failed jobs and optional bounded failed logs only for the verified rep
   await expect(service.runDiagnostics(repo.html_url, 7, 42, '--repo', true)).rejects.toThrow();
   expect(runner.mock.calls.length).toBe(calls);
 });
+
+it('rejects invalid repository pages even when called outside IPC', async () => {
+  const { runner, service } = make();
+  runner.mockResolvedValueOnce(success(user));
+  await expect(service.repositories(7, 0)).rejects.toThrow(/Invalid GitHub repository page/);
+  expect(runner).toHaveBeenCalledTimes(1);
+});
