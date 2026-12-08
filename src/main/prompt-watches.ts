@@ -32,7 +32,7 @@ const intervalSchema = z.object({ ...common,
   kind: z.literal('interval'), everyMinutes: z.number().int().min(MIN_MINUTES).max(MAX_MINUTES),
   nextDueAt: time
 }).strict();
-const nativeWatchScope = z.object({ projectId: identifier, accountId: z.number().int().positive(), repositoryId: z.number().int().positive(), provider: z.literal('cli').optional() }).strict();
+const nativeWatchScope = z.object({ projectId: identifier, accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional() }).strict();
 export type NativeGitHubWatchScope = z.infer<typeof nativeWatchScope>;
 const githubSchema = z.object({ ...common,
   native: nativeWatchScope.optional(),
@@ -64,7 +64,7 @@ export interface WatchInputSnapshot {
 export interface WatchDeps {
   session(id: string): Promise<{ id: string; conversationId: string | null; activeTurnId: string | null } | null>;
   enqueue(input: { id: string; sessionId: string; text: string; mode: 'auto' | 'after-turn'; dueAt: number;
-    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean } },
+    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; githubWatch?: { url: string; scope: NativeGitHubWatchScope } } },
     options?: { notify?: boolean }): Promise<unknown>;
   inputs(): Promise<WatchInputSnapshot[]>;
   inspectGithub(url: string, sessionId?: string, native?: NativeGitHubWatchScope): Promise<{ status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }>;
@@ -107,8 +107,8 @@ export function githubRunTarget(raw: string): { url: string; repo: string; runId
   } catch { return null; }
 }
 
-/** Resolve the current project without broadening the saved chat's authority. */
-export async function nativeGitHubWatchScope(sessionId: string, raw: string, legacyNative = false): Promise<NativeGitHubWatchScope | undefined> {
+/** A session may be rebound to another conversation, but never silently to another repository. */
+async function githubWatchProject(sessionId: string, raw: string) {
   const { getSession } = await import('./session/store.js');
   const { getProject } = await import('./projects.js');
   const session = await getSession(sessionId);
@@ -117,20 +117,54 @@ export async function nativeGitHubWatchScope(sessionId: string, raw: string, leg
   const target = githubRunTarget(raw);
   if (project.ungrouped || !target || project.github?.toLowerCase() !== ('https://github.com/' + target.repo).toLowerCase())
     throw new Error('Native GitHub watches must belong to the connected repository.');
-  if (project.githubCli && !legacyNative)
-    return { projectId: project.id, accountId: project.githubCli.accountId, repositoryId: project.githubCli.repositoryId, provider: 'cli' };
+  return project;
+}
+
+type WatchBinding = Pick<NativeGitHubWatchScope, 'accountId' | 'repositoryId'>;
+function sameBinding(left: WatchBinding, right: WatchBinding): boolean {
+  return left.accountId === right.accountId && left.repositoryId === right.repositoryId;
+}
+
+/** Capture verified authority at registration, including older URL-only projects. */
+export async function nativeGitHubWatchScope(sessionId: string, raw: string): Promise<NativeGitHubWatchScope | undefined> {
+  const project = await githubWatchProject(sessionId, raw);
+  if (!project) return undefined;
+  if (project.githubCli)
+    return { projectId: project.id, ...project.githubCli, provider: 'cli' };
   if (project.githubNative)
     return { projectId: project.id, accountId: project.githubNative.accountId, repositoryId: project.githubNative.repositoryId };
-  return undefined;
+  const { githubCli } = await import('./github-cli.js');
+  const status = await githubCli.status();
+  if (status.state !== 'ready') throw new Error('GitHub CLI account unavailable.');
+  const verified = await githubCli.verifyRepository(project.github!, status.account.accountId);
+  return { projectId: project.id, ...verified.binding, provider: 'cli', urlOnly: true };
+}
+
+/** Saved scopes are immutable. An old unscoped record cannot inherit a new account binding. */
+async function resolveSavedWatchScope(sessionId: string, raw: string, saved?: NativeGitHubWatchScope): Promise<NativeGitHubWatchScope | undefined> {
+  const project = await githubWatchProject(sessionId, raw);
+  if (!saved) {
+    if (project?.githubCli || project?.githubNative) throw new Error('Legacy GitHub watch is not bound to this account. Recreate the watch explicitly.');
+    return undefined;
+  }
+  if (!project || project.id !== saved.projectId) throw new Error('Native GitHub watch authority changed.');
+  const binding = saved.provider === 'cli' ? project.githubCli : project.githubNative;
+  if (binding ? !sameBinding(binding, saved) : !(saved.provider === 'cli' && saved.urlOnly && !project.githubNative))
+    throw new Error('Native GitHub watch authority changed.');
+  return saved;
+}
+
+/** Check scope and live credential/repository authority before a delayed browser send. */
+export async function assertGitHubWatchAuthority(raw: string, sessionId: string, scope: NativeGitHubWatchScope): Promise<void> {
+  await inspectGithubRun(raw, sessionId, scope);
 }
 
 /** Native watches use the saved account/repository and never fall back to another credential. Legacy watches retain gh support. */
 export async function inspectGithubRun(raw: string, sessionId?: string, native?: NativeGitHubWatchScope): Promise<{ status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }> {
   const target = githubRunTarget(raw);
   if (!target) throw new Error('Invalid GitHub Actions run URL');
-  const current = sessionId ? await nativeGitHubWatchScope(sessionId, raw, !!native && !native.provider) : undefined;
-  if (native && (!current || current.projectId !== native.projectId || current.accountId !== native.accountId || current.repositoryId !== native.repositoryId || current.provider !== native.provider))
-    throw new Error('Native GitHub watch authority changed.');
+  if (native && !sessionId) throw new Error('Native GitHub watch requires its owning session.');
+  const current = sessionId ? await resolveSavedWatchScope(sessionId, raw, native) : undefined;
   let data: { status?: unknown; conclusion?: unknown };
   if (current?.provider === 'cli') {
     const { githubCli } = await import('./github-cli.js');
@@ -140,8 +174,12 @@ export async function inspectGithubRun(raw: string, sessionId?: string, native?:
     const repository = await nativeGitHubRepository('https://github.com/' + target.repo, { ...current, write: false, actions: false });
     data = await repository.get('/actions/runs/' + target.runId, z.object({ status: z.string(), conclusion: z.string().nullable() }));
   } else {
-    const { stdout } = await execFileAsync('gh', ['run', 'view', target.runId, '--repo', 'github.com/' + target.repo,
-      '--json', 'status,conclusion'], { timeout: 15_000, maxBuffer: 16_384, windowsHide: true });
+    const { githubCliEnvironment } = await import('./github-cli.js');
+    const { ghExecutable } = await import('./github-cli-executable.js');
+    const executable = ghExecutable();
+    if (!executable) throw new Error('GitHub CLI is not installed.');
+    const { stdout } = await execFileAsync(executable, ['run', 'view', target.runId, '--repo', 'github.com/' + target.repo,
+      '--json', 'status,conclusion'], { env: githubCliEnvironment(), timeout: 15_000, maxBuffer: 16_384, windowsHide: true });
     data = JSON.parse(stdout) as { status?: unknown; conclusion?: unknown };
   }
   if (!['queued', 'in_progress', 'completed', 'waiting', 'pending', 'requested'].includes(String(data.status)))
@@ -234,14 +272,19 @@ export function completeExecProcessWatches(processId: number, incarnation: numbe
   });
 }
 
-/** Read-only snapshot for one project's dashboard; never expose another project's prompt text. */
-export async function listProjectGitHubWatches(projectId: string, url: string): Promise<import('../shared/github-cli.js').GitHubProjectWatch[]> {
+/** A dashboard/handoff only projects watches with a proven matching account and repository. */
+export function githubWatchMatchesBinding(row: PromptWatch, projectId: string, url: string, binding: WatchBinding): boolean {
+  return row.kind === 'github_run' && row.native !== undefined && row.native.projectId === projectId &&
+    sameBinding(row.native, binding) && ('https://github.com/' + row.repo).toLowerCase() === url.toLowerCase();
+}
+
+/** Read-only snapshot for one project's verified dashboard; unscoped legacy records stay in their chat. */
+export async function listProjectGitHubWatches(projectId: string, url: string, binding: WatchBinding): Promise<import('../shared/github-cli.js').GitHubProjectWatch[]> {
   const { getSession } = await import('./session/store.js');
   const rows = await serial(load);
   const result: import('../shared/github-cli.js').GitHubProjectWatch[] = [];
   for (const row of rows) {
-    if (row.kind !== 'github_run' || ('https://github.com/' + row.repo).toLowerCase() !== url.toLowerCase()) continue;
-    if (row.native && row.native.projectId !== projectId) continue;
+    if (row.kind !== 'github_run' || !githubWatchMatchesBinding(row, projectId, url, binding)) continue;
     if ((await getSession(row.sessionId))?.projectId !== projectId) continue;
     result.push({ runId: row.runId, sessionId: row.sessionId, active: row.active, nextDueAt: row.nextDueAt,
       outcome: row.outcome ?? null, unavailable: row.lastError === 'unavailable' });
@@ -296,10 +339,12 @@ export function runDuePromptWatches(now: number, deps: WatchDeps): Promise<void>
       }
       if (row.kind === 'signal' && row.pendingDueAt === undefined) continue;
       if (row.kind === 'interval' && row.nextDueAt > now && row.pendingDueAt === undefined) continue;
-      if (row.kind === 'github_run' && row.nextDueAt > now && row.pendingDueAt === undefined) continue;
+      if (row.kind === 'github_run' && row.nextDueAt > now) continue;
+      let polledThisPass = false;
       if (row.kind === 'github_run' && row.pendingDueAt === undefined) {
         try {
           const result = await deps.inspectGithub(row.url, row.sessionId, row.native);
+          polledThisPass = true;
           if (result.status !== 'completed') {
             await replace({ ...row, nextDueAt: now + row.pollMinutes * minute, lastError: undefined });
             continue;
@@ -321,6 +366,21 @@ export function runDuePromptWatches(now: number, deps: WatchDeps): Promise<void>
       const id = inputId(row, dueAt);
       const known = inputs.find(input => input.id === id);
       if (!known) {
+        // A durable completion may outlive an account switch, project move, or restart.
+        // Keep the original occurrence, but do not enqueue it under changed authority.
+        if (row.kind === 'github_run' && row.native && !polledThisPass) {
+          try {
+            await deps.inspectGithub(row.url, row.sessionId, row.native);
+            if (row.lastError) {
+              row = { ...row, lastError: undefined };
+              await replace(row);
+            }
+          } catch {
+            await replace({ ...row, lastError: 'unavailable', nextDueAt: now + row.pollMinutes * minute });
+            deps.log('prompt watch: saved GitHub completion authority unavailable; retrying later');
+            continue;
+          }
+        }
         const text = row.kind === 'interval' ? row.prompt : row.kind === 'github_run' ?
           `GitHub Actions run ${row.url} finished with conclusion: ${row.outcome ?? 'other'}.\n\n${row.prompt}` :
           row.kind === 'exec_process' ?
@@ -329,7 +389,8 @@ export function runDuePromptWatches(now: number, deps: WatchDeps): Promise<void>
         if (text.length > MAX_CHATGPT_MESSAGE_CHARS) continue;
         try {
           await deps.enqueue({ id, sessionId: row.sessionId, text, mode: session.activeTurnId ? 'after-turn' : 'auto',
-            dueAt, model: null, reasoningEffort: null, scheduled: { scheduleId: row.id, dueAt, late: now - dueAt > 120_000 } });
+            dueAt, model: null, reasoningEffort: null, scheduled: { scheduleId: row.id, dueAt, late: now - dueAt > 120_000,
+              ...(row.kind === 'github_run' && row.native ? { githubWatch: { url: row.url, scope: row.native } } : {}) } });
         } catch {
           // An unknown enqueue result may already be persisted. Keep this exact ID and
           // dueAt until the next run can consult the durable outbox again.
