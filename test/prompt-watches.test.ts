@@ -315,3 +315,51 @@ it('keeps cancellation responsive during an external GitHub check and coalesces 
   expect(inspectGithub).toHaveBeenCalledTimes(1);
   expect(queued).toHaveLength(0);
 });
+
+
+it('deduplicates a completed workflow attempt across a restart and treats a rerun as a new event', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_600_000_000;
+  const spec = { kind: 'github_run' as const, url: WATCH_URL, native: SCOPE,
+    runAttempt: 1, pollMinutes: 1, prompt: 'Review attempt 1' };
+  const first = await watches.createPromptWatch(SESSION, spec, start);
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'failure' });
+  await watches.runDuePromptWatches(start, deps);
+  expect(inspectGithub).toHaveBeenCalledWith(WATCH_URL, SESSION, SCOPE, 1);
+  expect(queued).toHaveLength(1);
+  expect(queued[0]!.text).toContain('(attempt 1)');
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  const duplicate = await restarted.createPromptWatch(SESSION, { ...spec, prompt: 'Continue after compaction' }, start + 1000);
+  expect(duplicate.id).toBe(first.id);
+  expect(duplicate.active).toBe(false);
+  const next = await restarted.createPromptWatch(SESSION, { ...spec, runAttempt: 2 }, start + 2000);
+  expect(next.id).not.toBe(first.id);
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success' });
+  await restarted.runDuePromptWatches(start + 2000, deps);
+  expect(inspectGithub).toHaveBeenLastCalledWith(WATCH_URL, SESSION, SCOPE, 2);
+  expect(queued).toHaveLength(2);
+  expect(queued[1]!.text).toContain('(attempt 2)');
+  expect(queued[1]!.id).not.toBe(queued[0]!.id);
+});
+
+it('rejects a mismatched attempt rather than reporting another attempt as the watched completion', async () => {
+  const project = { id: PROJECT, githubOnly: true, github: 'https://github.com/example/repo',
+    githubCli: { accountId: 7, repositoryId: 42 } };
+  const inspectRun = vi.fn(async () => ({ status: 'completed', conclusion: 'success', runAttempt: 2 }));
+  vi.doMock('../src/main/session/store.js', () => ({ getSession: async () => ({ projectId: PROJECT }) }));
+  vi.doMock('../src/main/projects.js', () => ({ getProject: async () => project }));
+  vi.doMock('../src/main/github-cli.js', () => ({ githubCli: { inspectRun } }));
+  try {
+    const { watches } = await setup();
+    await expect(watches.inspectGithubRun(WATCH_URL, SESSION, SCOPE, 1)).rejects.toThrow(/attempt identity changed/);
+    await expect(watches.inspectGithubRun(WATCH_URL, SESSION, SCOPE, 2)).resolves.toMatchObject({ runAttempt: 2, status: 'completed' });
+    expect(inspectRun).toHaveBeenNthCalledWith(1, project.github, SCOPE, '12345', 1);
+    expect(inspectRun).toHaveBeenNthCalledWith(2, project.github, SCOPE, '12345', 2);
+  } finally {
+    vi.doUnmock('../src/main/session/store.js');
+    vi.doUnmock('../src/main/projects.js');
+    vi.doUnmock('../src/main/github-cli.js');
+  }
+});
