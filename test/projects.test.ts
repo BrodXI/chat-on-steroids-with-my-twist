@@ -7,7 +7,7 @@ import { bindBrowserInputProject, claimBrowserInput, enqueueInput, listInputs, p
 import { defaultConfig, initConfigPath, saveConfig } from '../src/main/config.js';
 import { flushDurable, initDurableStore, resetDurableForTests, writeDurableNow } from '../src/main/durable.js';
 import { createSession, getSession, initSessionStore, moveSessionProject, rebindSession, resetSessionStoreForTests, setSessionOrigin } from '../src/main/session/store.js';
-import { addGitHubProject, addProject, armProjectCreate, assignSessionProject, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, getSessionProject, inheritSessionProject, listProjects, markProjectGone, moveChatToProject, moveChatWithGroup, pendingProjectCreates, PROJECT_CREATE_ARMED_MS, PROJECT_CREATE_CLAIM_MS, projectWorkspace, removeProject, renameGitHubProject, retryProjectCreate, sessionSecretsShieldOff, setProjectColor, setProjectSecretsShieldOff } from '../src/main/projects.js';
+import { addGitHubProject, addProject, armProjectCreate, assignSessionProject, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, getSessionProject, inheritSessionProject, listProjects, markProjectGone, moveChatToProject, moveChatWithGroup, pendingProjectCreates, PROJECT_CREATE_ARMED_MS, PROJECT_CREATE_CLAIM_MS, projectWorkspace, removeProject, renameGitHubProject, setGitHubDevelopmentContext, retryProjectCreate, sessionSecretsShieldOff, setProjectColor, setProjectSecretsShieldOff } from '../src/main/projects.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
 import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
 import { onLog } from '../src/main/logger.js';
@@ -889,4 +889,38 @@ it('preserves pinned GitHub project and pending completion watches through a han
   expect((await getSession(chat.id))?.conversationId).toBe('github-after');
   expect(await watches.nativeGitHubWatchScope(chat.id, runUrl)).toEqual(native);
   expect((await watches.listPromptWatches(chat.id)).find(row => row.id === watch.id)).toMatchObject({ active: true, native });
+});
+
+
+it('persists an explicitly verified development target across restart and handoff without carrying it into a different account', async () => {
+  const url = 'https://github.com/example/repository';
+  const binding = { accountId: 7, repositoryId: 42 };
+  const project = await addGitHubProject(url, undefined, binding);
+  const chat = await createSession({ title: 'Development target', conversationId: 'context-before' });
+  await assignSessionProject(chat.id, project.id);
+  const target = { ...binding, kind: 'branch' as const, ref: 'feature/next', branch: 'feature/next', headSha: 'a'.repeat(40), verifiedAt: 1000 };
+  expect((await setGitHubDevelopmentContext(project.id, target)).githubContext).toEqual(target);
+  await expect(setGitHubDevelopmentContext(project.id, { ...target, accountId: 8 })).rejects.toThrow(/identity changed/);
+  await expect(setGitHubDevelopmentContext(project.id, { ...target, ref: 'bad\nref', branch: 'bad\nref' })).rejects.toThrow();
+  resetDurableForTests(); initDurableStore(directory);
+  expect((await getProject(project.id))?.githubContext).toEqual(target);
+  const { prepareHandoff } = await import('../src/main/session/handoff.js');
+  const brief = await prepareHandoff({ sessionId: chat.id, text: 'Continue the current task. '.repeat(30) });
+  expect(brief.text).toContain('feature/next');
+  expect(brief.text).toContain(target.headSha);
+  expect(await rebindSession(chat.id, 'context-before', 'context-after')).toBe(true);
+  const { nativeGitHubWatchScope, createPromptWatch } = await import('../src/main/prompt-watches.js');
+  const runUrl = url + '/actions/runs/4242';
+  const scope = await nativeGitHubWatchScope(chat.id, runUrl);
+  const watch = await createPromptWatch(chat.id, { kind: 'github_run', url: runUrl, prompt: 'Continue', pollMinutes: 1, native: scope });
+  const other = { ...binding, accountId: 8 };
+  const rebound = await addGitHubProject(url, undefined, other);
+  expect(rebound.id).toBe(project.id);
+  expect(rebound.githubContext).toBeUndefined();
+  expect((await getSession(chat.id))?.projectId).toBe(project.id);
+  const next = await prepareHandoff({ sessionId: chat.id, text: 'Continue after reconnect. '.repeat(30) });
+  expect(next.text).not.toContain('feature/next');
+  expect(next.text).not.toContain(watch.id);
+  await expect(setGitHubDevelopmentContext(project.id, undefined, binding)).rejects.toThrow(/identity changed/);
+  expect((await setGitHubDevelopmentContext(project.id, undefined, other)).githubContext).toBeUndefined();
 });
