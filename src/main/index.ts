@@ -1,3 +1,4 @@
+import { githubCli } from './github-cli.js';
 import { appBrand, refreshNativeBrand } from './app-brand.js';
 import { closeRemoteSessions } from './remote/ssh.js';
 import { sendDesktopInput, stopInputStartup } from './session/start-input.js';
@@ -254,6 +255,10 @@ function createWindow(): void {
   // A renderer that fails to load leaves a blank window with no other clue, so
   // record it where the diagnostics panel can show it.
   window.webContents.on('did-finish-load', () => { logInfo('window loaded'); markStartup('window'); });
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) githubCli.cancelLogin();
+  });
+  window.webContents.on('render-process-gone', () => githubCli.cancelLogin());
   window.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown' || input.key !== 'F11' || input.isAutoRepeat) return;
     event.preventDefault();
@@ -306,6 +311,7 @@ function createWindow(): void {
   // the rest of the process, so the renderer pushes and the tray's Open both aimed at a
   // corpse. Dropping it is what makes those paths take their existing null branch.
   window.on('closed', () => {
+    githubCli.cancelLogin();
     window = null;
     if (!quitting && process.platform !== 'darwin' && !getConfig().ui.minimizeToTray) void shutdownPetOverlay();
   });
@@ -960,6 +966,7 @@ void app.whenReady().then(async () => {
 app.on('before-quit', () => {
   if (!ownsAppRuntime(hasSingleInstanceLock)) return;
   quitting = true;
+  githubCli.cancelLogin();
   // From this point `will-quit` owns a bounded teardown. A Dock click/relaunch arriving while
   // that sequence drains must not recreate or reveal a window after the tray has disappeared.
   windowActivation.disable();

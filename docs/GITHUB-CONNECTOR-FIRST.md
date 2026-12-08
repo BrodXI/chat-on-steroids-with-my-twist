@@ -1,6 +1,6 @@
 # GitHub connector-first development
 
-GitHub-only projects store a repository URL and use ChatGPT's connected GitHub tool by default. No clone, local workspace, or CoS native account is required. In the repository dialog, the ordinary Create cloud project button stores the URL; the optional Native GitHub panel's Connect button explicitly verifies and binds the same repository for native automation. Existing native links and chats are preserved.
+GitHub-only projects store a repository URL and use ChatGPT's connected GitHub tool by default. No clone, local workspace, or CoS native account is required. In the repository dialog, new projects require verified GitHub CLI authentication; select a repository or enter its exact URL. CoS stores its numeric account and repository identity, not a credential. The optional legacy Native GitHub panel is available only for previously linked projects. Existing native links and chats are preserved.
 
 Native automation retains the existing scoped workflow dispatch, retry, cancellation, and completion watches. The ChatGPT connector is independently authorized and may support additional GitHub operations. A GitHub Actions watch for a URL-only project still uses the authenticated GitHub CLI, and a previously bound watch retains its saved account and repository identity.
 
@@ -32,3 +32,21 @@ Unconfigured development builds can still use a self-registered GitHub App: open
 ## Validation
 
 Verify GitHub-only projects still open and generate connector-first instructions without a native account. Test private repository access through the ChatGPT connector independently. For the installed app, authorize a private repository with the dedicated app, verify its identity and Actions permissions, dispatch a harmless workflow, and confirm the completion watch fires exactly once. Do not claim private native access or successful sign-in based only on mock tests.
+
+## Account-first project creation
+
+CoS uses the installed official GitHub CLI and its credential store; it does not extract OAuth tokens. The account status is checked live. If CLI is missing, the picker provides installation commands and the official installation website. Existing CLI login is reused. Sign in launches the official browser authorization page automatically when the device code appears. CoS does not change the user's Git protocol or clipboard preference. Cancel or close the dialog to stop the pending attempt; account switching and sign-out affect other apps sharing the local CLI login.
+
+New projects store the verified numeric account and repository IDs. Existing native and URL-only projects retain their data and conversations. Reconnecting an existing project requires verifying the same repository identity. Repository listing is paged and includes private repositories available to the active account; an exact URL can also be verified directly. GitHub CLI completion watches for CLI-bound projects check the pinned account and repository before reading run status. Previously saved native watches preserve their original authority. The account-wide CLI credential is independent of the native ChatGPT GitHub connector; CoS does not grant ChatGPT new permissions.
+
+## Roadmap
+
+Account login and repository selection are the first integrated milestone. The existing project's GitHub repository menu now includes a bounded read-only dashboard for branches, commits, pull requests, issues, workflows, workflow runs and releases. It fetches only on Refresh, shows individual unavailable sections, and opens official repository pages; it does not dispatch workflows or download assets silently. The full management dashboard, deeper task context tracking and inline workflow controls remain subsequent phases. Live fresh-account browser authorization still needs manual acceptance testing; mock tests do not prove a successful OAuth login on every platform.
+
+The project dashboard also shows durable completion watches across the project's chats. Run details expose recent jobs and failed step names, and an explicit Failed logs button reads a bounded log tail locally. Raw logs are not inserted into GPT prompts. Refresh is on demand; existing persisted completion watches independently check run completion while CoS is running and catch up after restart.
+
+### Acceptance and boundaries
+
+The new account picker uses CLI login; existing browser credentials are not imported or read by CoS. GitHub CLI normally uses an OS credential store, but can fall back to a plaintext configuration file when the keyring is unavailable. CoS does not request insecure storage. Account switching and sign-out apply to the shared CLI, including ordinary local-project GitHub commands; those retain their existing active-account behavior. Explicit CLI project reconnect changes the saved account only after repository identity verification. Account pinning is enforced for dashboard reads, diagnostics and completion watches. Ad hoc terminal commands use the existing command policy and model guidance, not a new sandbox.
+
+Compact & Resume preserves the CoS session ID and its durable watches, and includes a bounded snapshot of the exact repository, verified account/repository identity and active run URLs in the handoff. The replacement conversation should inspect existing watches and current branch/PR/commit state rather than dispatching a duplicate build. Full new-user consent, OS-specific credential-store behavior and packaged UI acceptance still require interactive checks; live device initiation and existing private repository access are separate verification results.

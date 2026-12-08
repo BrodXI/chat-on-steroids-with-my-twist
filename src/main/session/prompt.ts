@@ -22,6 +22,7 @@ export type PromptLimits = { maxChars: number; maxBytes: number };
 type ProjectInstructions = { directory: string; text: string; truncated: boolean;
   /** GitHub-only Project with no workspace or AGENTS.md. Its repo is accessed through a tool. */
   github?: string;
+  githubCli?: import('../../shared/github-cli.js').GitHubCliBinding;
   /** Related folders (#1689): available ones only, by their approved names. Context, not a working directory. */
   related?: string[];
   /** A next-turn project note (#1919): an empty list is said, so a folder named earlier no longer applies. */
@@ -52,7 +53,10 @@ async function projectInstructions(scope: PromptScope): Promise<ProjectInstructi
   const selectedId = await scopeProject(scope);
   if (selectedId) {
     const selected = await getProject(selectedId);
-    if (selected?.githubOnly && selected.github) return { directory: '', text: '', truncated: false, github: selected.github };
+    if (selected?.githubOnly && selected.github) {
+      if (await scopeProject(scope) !== selectedId) throw new Error('The selected project changed during Skill preparation');
+      return { directory: '', text: '', truncated: false, github: selected.github, githubCli: selected.githubCli };
+    }
   }
   // Existing sessions own their project; a caller-provided project cannot replace that binding.
   const folder = scope.sessionId ? await getSessionProject(scope.sessionId)
@@ -98,19 +102,20 @@ async function projectInstructions(scope: PromptScope): Promise<ProjectInstructi
   }
 }
 
-function githubProjectHeader(input: string): string {
+function githubProjectHeader(input: string, binding?: ProjectInstructions['githubCli']): string {
   const { url } = parseGitHubRepository(input);
   const repo = url.slice('https://github.com/'.length);
   return [
     `This project is on this repo: ${url}`,
     `GitHub-only CoS project: ${url}`,
     `GitHub repository identity: ${repo}. This project does not have a local checkout or an approved filesystem workspace.`,
-    'Use the connected GitHub tool/plugin in ChatGPT as the default for this exact repository: verify identity and branch, read commit-pinned source and AGENTS.md (including nested instructions), search, edit, commit and manage pull requests. A separate CoS native GitHub binding is optional. Core github_read/github_write may be used for supported native operations (including workflow dispatch) when explicitly connected. A missing native account or binding does not prevent using the ChatGPT connector.',
+    ...(binding ? [`Verified project binding: GitHub account ID ${binding.accountId}, repository ID ${binding.repositoryId}. Before using CLI for project operations, verify gh api --hostname github.com user --jq .id and gh api --hostname github.com repos/${repo} --jq .id match these IDs; stop and ask the user to switch or explicitly reconnect if either differs. Never use an ambient credential to work around the binding.`] : []),
+    'Use the connected GitHub tool/plugin in ChatGPT as the default for this exact repository: verify identity and branch, read commit-pinned source and AGENTS.md (including nested instructions), search, edit, commit and manage pull requests. GitHub CLI account sign-in is required for new projects; legacy projects remain usable if signed out. A separate CoS native GitHub binding is optional. Core github_read/github_write may be used for supported native operations (including workflow dispatch) when explicitly connected. A missing native account or binding does not prevent using the ChatGPT connector.',
     'GitHub CLI (gh) supplements the ChatGPT connector for remote API operations, workflow dispatch, CI logs, retries, artifacts and releases. On the first GitHub task in this chat, when Core exec_command is available and allowed, run gh --version and gh auth status --hostname github.com. Check installation, active account and credential source; environment credentials may override saved login. Reuse verified results within this chat unless access changes. If commands are unavailable or denied, report that limitation rather than claiming gh is missing or bypassing it. Never run gh auth token, gh auth status --show-token, or print GH_TOKEN/GITHUB_TOKEN.',
     `If gh is installed and authenticated, run gh repo view github.com/${repo} --json nameWithOwner,isPrivate,defaultBranchRef. Verify the intended account and that the returned name matches ${repo} (case-insensitively). If it differs, stop, report both names and obtain authorization before any mutation. Use --repo github.com/${repo} for every remote command supporting it, for example gh workflow list --repo github.com/${repo} or gh run list --repo github.com/${repo}. For gh api specify --hostname github.com and the exact repos/${repo}/... endpoint or explicitly scoped GraphQL variables. Pin source reads to commits and use expected-head or non-force updates. Never infer the repository from the working directory or ambient GH_REPO. Verify the run, branch or commit after mutations. Use gh help for syntax.`,
     'If gh is missing, give the user these beginner-friendly steps for their OS: (1) Open PowerShell or Windows Terminal on Windows and run winget install --id GitHub.cli --exact; on macOS with Homebrew run brew install gh; otherwise follow the official installer at https://cli.github.com/ (Linux: choose the distribution instructions). (2) Reopen the terminal, run gh --version, and restart CoS if it still cannot see gh on PATH. (3) If signed out, run gh auth login --hostname github.com --web --git-protocol https in the terminal, follow the prompts, enter the one-time code on the GitHub browser page if shown, sign in to the intended account and authorize GitHub CLI. Decline Git credential-helper setup if offered and not needed. No manual PAT or custom GitHub App is required. (4) Run gh auth status --hostname github.com and verify the exact project repository as above. If gh is installed but signed out, skip installation. Explain each step plainly and recheck after setup. Never ask the user to paste credentials or device codes into chat.',
     'If repository access fails, check the active account, repository permission and organization SSO; do not suggest making a private repository public. Continue authorized work through the connected ChatGPT GitHub tool or remote CLI when available. If neither can access the repo, ask the user to connect or authorize one; do not claim access without verification.',
-    'For CI completion, use Core prompt_watch with the exact GitHub Actions run URL (native account when linked, authenticated GitHub CLI for URL-only projects). Confirm acceptance and report any failure instead of claiming automatic follow-up.',
+    'For CI completion, use Core prompt_watch with the exact GitHub Actions run URL (pinned GitHub CLI account for CLI-bound projects, legacy native account when linked, authenticated GitHub CLI for URL-only projects). Confirm acceptance and report any failure instead of claiming automatic follow-up.',
     'Respect CoS Read-only mode, command rules, repository authorization and user refusals with every connector and CLI; never switch connectors to circumvent a policy denial. No local clone or checkout, and never use local source copies as a substitute for remote access. Download build/release artifacts only when explicitly requested, to an approved location. Do not blindly retry ambiguous mutations or switch repositories without user authorization.'
   ].join('\n');
 }
@@ -120,7 +125,7 @@ export function fitSessionPrompt(text: string, core: string, agents: ProjectInst
   const fits = (value: string): boolean => value.length <= Math.min(MAX_CHATGPT_MESSAGE_CHARS, budget.maxChars) &&
     Buffer.byteLength(value, 'utf8') <= budget.maxBytes;
   const projectHeader = agents?.github
-    ? githubProjectHeader(agents.github)
+    ? githubProjectHeader(agents.github, agents.githubCli)
     : workingDirectory
     ? `Worker working directory (allocated Git worktree): ${workingDirectory}\nUse this directory as your default working directory and keep worker task changes in this allocated worktree. The source project's AGENTS.md supplies instructions only; never use the source project as your working directory. This worktree grants no additional filesystem permissions.`
     : agents ? `Selected project directory: ${agents.directory}\nUse this directory as your default working directory and keep task work there unless the user or task requires another approved location. This project association grants no additional filesystem permissions.${agents.relatedNote && !agents.related?.length

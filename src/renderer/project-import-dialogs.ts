@@ -2,6 +2,8 @@ import type { AppApi } from '../preload/index.js';
 import type { ChatgptProjectChoice, ChatgptProjectSyncResult, LocalProject } from '../shared/projects.js';
 import { t } from './i18n.js';
 import { initNativeGitHubPicker } from './github-native-picker.js';
+import { initGitHubCliPicker } from './github-cli-picker.js';
+import { initGitHubDashboard } from './github-dashboard.js';
 
 type ImportApi = Pick<AppApi, 'addGitHubProject' | 'chatgptProjectChoices' | 'syncChatgptProjects'> & Partial<AppApi>;
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -30,34 +32,45 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
   const githubSubmit = element<HTMLButtonElement>('githubProjectSubmit');
   const githubCancel = [element<HTMLButtonElement>('githubProjectCancel'), element<HTMLButtonElement>('githubProjectClose')];
   let githubBusy = false;
+  let existingGithub: LocalProject | undefined;
   const native = initNativeGitHubPicker(api, githubUrl);
   const nativeLinkSubmit = element<HTMLButtonElement>('githubNativeLinkSubmit');
   const nativePanel = element<HTMLDetailsElement>('githubNativePanel');
+  const urlRow = element('githubCliUrlRow');
+  const cli = initGitHubCliPicker(api, githubUrl, () => {
+    const ready = !!cli.account && !cli.busy && !githubBusy;
+    githubSubmit.disabled = !ready;
+    githubUrl.disabled = !ready;
+    urlRow.hidden = !cli.account && !existingGithub;
+    githubUrl.readOnly = !!existingGithub;
+    dashboard.update();
+  });
+  const dashboard = initGitHubDashboard(api, () => cli.account?.accountId);
 
   const githubSetBusy = (busy: boolean) => {
     githubBusy = busy;
     native.setLinking(busy);
-    githubSubmit.disabled = busy;
-    githubSubmit.textContent = busy ? t('Creating project…') : t('Create cloud project');
+    cli.setLinking(busy);
+    githubSubmit.textContent = busy ? t('Creating project…') : existingGithub ? t('Connect') : t('Create cloud project');
     for (const button of githubCancel) button.disabled = busy;
-    githubUrl.disabled = busy;
+    githubUrl.disabled = busy || !cli.account || cli.busy;
   };
-  github.addEventListener('cancel', event => { if (githubBusy) event.preventDefault(); else native.close(); });
-  github.addEventListener('close', () => native.close());
-  for (const button of githubCancel) button.addEventListener('click', () => { if (!githubBusy) { native.close(); closeModal(github); } });
-  // A cloud project is usable through ChatGPT even if native account discovery fails.
-  // Only the explicit native Connect button may create or upgrade a native binding.
+  const closePickers = () => { existingGithub = undefined; dashboard.show(); cli.close(); native.close(); };
+  github.addEventListener('cancel', event => { if (githubBusy) event.preventDefault(); else closePickers(); });
+  github.addEventListener('close', closePickers);
+  for (const button of githubCancel) button.addEventListener('click', () => { if (!githubBusy) { closePickers(); closeModal(github); } });
+  // New projects require a verified CLI account; existing legacy bindings can still be re-linked.
   const saveGithub = async (withNative: boolean) => {
-    if (githubBusy || (withNative && native.busy) || !githubForm.reportValidity()) return;
+    if (githubBusy || (withNative ? !existingGithub?.githubNative || native.busy : !cli.account || cli.busy) || !githubForm.reportValidity()) return;
     errorText('githubProjectError', null);
     githubSetBusy(true);
     try {
-      const value = githubUrl.value.trim();
-      const pending = withNative ? native.link(value) : api.addGitHubProject(value);
+      const value = existingGithub?.github ?? githubUrl.value.trim();
+      const pending = withNative ? native.link(value) : api.addGitHubProject(value, cli.account!.accountId);
       if (!pending) { errorText('githubProjectError', t('Sign in needed')); return; }
       const reply = await pending;
       if (!reply.ok) { errorText('githubProjectError', reply.error); return; }
-      if (reply.data) { native.close(); closeModal(github); callbacks.githubAdded(reply.data); }
+      if (reply.data) { closePickers(); closeModal(github); callbacks.githubAdded(reply.data); }
     } catch (error) {
       errorText('githubProjectError', error instanceof Error ? error.message : String(error));
     } finally { githubSetBusy(false); }
@@ -149,14 +162,17 @@ export function initProjectImportDialogs(api: ImportApi, callbacks: {
 
   return {
     openGithub(project?: LocalProject) {
+      existingGithub = project;
+      dashboard.show(project);
       githubForm.reset();
       githubUrl.value = project?.github ?? '';
-      nativePanel.open = Boolean(project);
-      native.open();
+      nativePanel.hidden = !project?.githubNative;
+      nativePanel.open = false;
+      if (project?.githubNative) native.open();
       errorText('githubProjectError', null);
+      cli.open(project?.github);
       githubSetBusy(false);
       showModal(github);
-      githubUrl.focus();
     },
     async openChatgpt() {
       const version = ++loadSequence;

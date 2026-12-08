@@ -183,3 +183,14 @@ it('restores an ungrouped GitHub project without creating a second record', asyn
   expect(await listProjects()).toHaveLength(1);
   expect(await fs.readdir(approved)).toEqual([]);
 });
+
+it('injects verified account and repository identity into cloud opening and changed-project prompts', async () => {
+  await setup();
+  const project = await addGitHubProject('https://github.com/Owner/Repo', undefined, { accountId: 7, repositoryId: 42 });
+  const session = await createSession({ title: 'Cloud' });
+  await assignSessionProject(session.id, project.id);
+  for (const prompt of [await prepareSessionPrompt('Read', { sessionId: session.id }), await prepareSkillFollowup('Continue', 'Continue', undefined, { sessionId: session.id }, true)]) {
+    expect(prompt).toContain('GitHub account ID 7, repository ID 42');
+    expect(prompt).toContain('gh api --hostname github.com repos/Owner/Repo --jq .id');
+  }
+});

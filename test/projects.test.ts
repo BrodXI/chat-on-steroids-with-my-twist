@@ -835,3 +835,58 @@ it('upgrades a URL-only or legacy restricted GitHub project in place without los
   expect(await getProject(original.id)).toEqual(updated);
   await expect(projectWorkspace(original.id)).rejects.toThrow(/no local folder/);
 });
+
+it('persists CLI account and repository IDs without dropping existing chats or native links', async () => {
+  const url = 'https://github.com/example/repository';
+  const native = { accountId: 7, repositoryId: 42, write: true, actions: true };
+  const original = await addGitHubProject(url, native);
+  const chat = await createSession({ title: 'Existing chat' });
+  await assignSessionProject(chat.id, original.id);
+  const cli = { accountId: 8, repositoryId: 42 };
+  const updated = await addGitHubProject(url, undefined, cli);
+  expect(updated).toEqual({ ...original, githubCli: cli });
+  await expect(addGitHubProject(url, undefined, { ...cli, repositoryId: 43 })).rejects.toThrow(/identity changed/);
+  resetDurableForTests(); initDurableStore(directory);
+  expect(await getProject(original.id)).toEqual(updated);
+  expect((await getSession(chat.id))?.projectId).toBe(original.id);
+});
+
+it('pins new completion watches to CLI identity and preserves older native watches', async () => {
+  const url = 'https://github.com/example/repository';
+  const native = { accountId: 7, repositoryId: 42, write: true, actions: true };
+  const cli = { accountId: 8, repositoryId: 42 };
+  const project = await addGitHubProject(url, native, cli);
+  const chat = await createSession({ title: 'Watch' });
+  await assignSessionProject(chat.id, project.id);
+  const { nativeGitHubWatchScope, createPromptWatch, listPromptWatches } = await import('../src/main/prompt-watches.js');
+  const runUrl = url + '/actions/runs/1234';
+  const scope = await nativeGitHubWatchScope(chat.id, runUrl);
+  expect(scope).toEqual({ projectId: project.id, ...cli, provider: 'cli' });
+  expect(await nativeGitHubWatchScope(chat.id, runUrl, true)).toEqual({ projectId: project.id, accountId: 7, repositoryId: 42 });
+  await expect(nativeGitHubWatchScope(chat.id, 'https://github.com/other/repo/actions/runs/1234')).rejects.toThrow(/connected repository/);
+  const saved = await createPromptWatch(chat.id, { kind: 'github_run', url: runUrl, prompt: 'Continue', pollMinutes: 1, native: scope });
+  expect((await listPromptWatches(chat.id)).find(row => row.id === saved.id)).toMatchObject({ native: scope });
+});
+
+it('preserves pinned GitHub project and pending completion watches through a handoff and conversation rebind', async () => {
+  const url = 'https://github.com/example/repository';
+  const project = await addGitHubProject(url, undefined, { accountId: 7, repositoryId: 42 });
+  const chat = await createSession({ title: 'GitHub compaction', conversationId: 'github-before' });
+  await assignSessionProject(chat.id, project.id);
+  const watches = await import('../src/main/prompt-watches.js');
+  const runUrl = url + '/actions/runs/5678';
+  const native = await watches.nativeGitHubWatchScope(chat.id, runUrl);
+  const watch = await watches.createPromptWatch(chat.id, { kind: 'github_run', url: runUrl, prompt: 'Continue once', pollMinutes: 1, native });
+  const { prepareHandoff } = await import('../src/main/session/handoff.js');
+  const brief = await prepareHandoff({ sessionId: chat.id, text: 'Continue the current GitHub task. '.repeat(30) });
+  expect(brief.text).toContain(url);
+  expect(brief.text).toContain('GitHub CLI account ID 7, repository ID 42');
+  expect(brief.text).toContain(watch.id + ': ' + runUrl);
+  expect(brief.text).toContain('Do not recreate or redispatch them');
+  expect(await rebindSession(chat.id, 'github-before', 'github-after')).toBe(true);
+  resetDurableForTests(); resetSessionStoreForTests();
+  initDurableStore(directory); initSessionStore(directory);
+  expect((await getSession(chat.id))?.conversationId).toBe('github-after');
+  expect(await watches.nativeGitHubWatchScope(chat.id, runUrl)).toEqual(native);
+  expect((await watches.listPromptWatches(chat.id)).find(row => row.id === watch.id)).toMatchObject({ active: true, native });
+});

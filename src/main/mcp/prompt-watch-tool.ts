@@ -61,7 +61,7 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
       try {
         native = await nativeGitHubWatchScope(caller.sessionId, input.url);
         await inspectGithubRun(input.url, caller.sessionId, native);
-      } catch { return fail('GitHub run could not be checked. Confirm the native repository connection, or authenticate GitHub CLI for legacy projects. No watch was created.'); }
+      } catch { return fail('GitHub run could not be checked. Confirm the GitHub CLI account and repository access, or verify the legacy native connection. No watch was created.'); }
     }
     let process: ReturnType<typeof runningExecProcesses>[number] | undefined;
     if (input.action === 'exec_process') {

@@ -4312,3 +4312,25 @@ it('checks a group assignment against the project after a queued chat move compl
     expect((await groups.chatGroupsState()).members[chat.id]).toBe(newGroup.id);
   } finally { release(); await moving; await assigning; pause.mockRestore(); }
 });
+
+it('requires the trusted main window and verified CLI identity before persisting a new GitHub project', async () => {
+  const { githubCli } = await import('../src/main/github-cli.js');
+  const { listProjects } = await import('../src/main/projects.js');
+  const url = 'https://github.com/Owner/CLI-Test';
+  const before = await listProjects();
+  const verified = vi.spyOn(githubCli, 'verifyRepository').mockRejectedValueOnce(new Error('GitHub account changed'));
+  const frame = {};
+  const contents = { send: vi.fn(), mainFrame: frame };
+  currentWindow = { isDestroyed: () => false, webContents: contents } as any;
+  const invoke = (event: unknown, payload: unknown) => handlers.get('projects:github-add')!(event, payload);
+  try {
+    expect(await invoke({ sender: {}, senderFrame: frame }, { url, accountId: 7 })).toMatchObject({ ok: false });
+    const event = { sender: contents, senderFrame: frame };
+    expect(await invoke(event, { url })).toMatchObject({ ok: false });
+    expect(verified).not.toHaveBeenCalled();
+    expect(await invoke(event, { url, accountId: 7 })).toMatchObject({ ok: false, error: 'GitHub account changed' });
+    expect(await listProjects()).toEqual(before);
+    verified.mockResolvedValueOnce({ repository: { id: 42, name: 'Owner/CLI-Test', url, private: true, defaultBranch: 'main' }, binding: { accountId: 7, repositoryId: 42 } });
+    expect(await invoke(event, { url, accountId: 7 })).toMatchObject({ ok: true, data: { github: url, githubOnly: true, githubCli: { accountId: 7, repositoryId: 42 } } });
+  } finally { verified.mockRestore(); await writeDurableNow('projects', before); currentWindow = null; }
+});

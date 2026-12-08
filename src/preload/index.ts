@@ -1,3 +1,4 @@
+import type { GitHubCliStatus, GitHubCliLogin, GitHubCliRepoPage, GitHubProjectDashboard, GitHubDashboardSection, GitHubRunDiagnostics } from '../shared/github-cli.js';
 import type { GitHubAccountView, GitHubRepoChoice } from '../shared/github-native.js';
 import type { ChatGroup, ChatGroupsState } from '../shared/chat-groups.js';
 import type { DesktopAskPending } from '../shared/desktop-ask.js';
@@ -353,7 +354,19 @@ const api = {
   listProjects: () => call<LocalProject[]>('projects:list'),
   // `chatgpt: 'later'`: the person picks a new or an existing ChatGPT Project next (#1756).
   addProject: (options?: { chatgpt?: 'later' }) => call<LocalProject | null>('projects:add', options ?? {}),
-  addGitHubProject: (url: string) => call<LocalProject>('projects:github-add', { url }),
+  addGitHubProject: (url: string, accountId: number) => call<LocalProject>('projects:github-add', { url, accountId }),
+  githubCliStatus: () => call<GitHubCliStatus>('github-cli:status'),
+  githubCliInstallHelp: () => call<void>('github-cli:install-help'),
+  githubCliLoginStart: () => call<GitHubCliLogin>('github-cli:login-start'),
+  githubCliLoginPoll: (attemptId: string) => call<GitHubCliLogin>('github-cli:login-poll', { attemptId }),
+  githubCliLoginCancel: (attemptId: string) => call<void>('github-cli:login-cancel', { attemptId }),
+  githubCliLoginBrowser: () => call<void>('github-cli:login-browser'),
+  githubCliSwitch: (login: string) => call<GitHubCliStatus>('github-cli:switch', { login }),
+  githubCliLogout: (login: string) => call<GitHubCliStatus>('github-cli:logout', { login }),
+  githubCliRepositories: (accountId: number, page: number) => call<GitHubCliRepoPage>('github-cli:repositories', { accountId, page }),
+  githubCliDashboard: (projectId: string, accountId: number) => call<GitHubProjectDashboard>('github-cli:dashboard', { projectId, accountId }),
+  githubCliRunDetails: (projectId: string, accountId: number, runId: string, includeLog = false) => call<GitHubRunDiagnostics>('github-cli:run-details', { projectId, accountId, runId, includeLog }),
+  githubCliDashboardOpen: (projectId: string, section: GitHubDashboardSection | 'repository', ref?: string) => call<void>('github-cli:dashboard-open', { projectId, section, ref }),
   githubStatus: () => call<GitHubAccountView | null>('github:status'),
   githubDeviceStart: (clientId = '') => call<{ userCode: string; expiresAt: number; pollAfterMs: number }>('github:device-start', { clientId }),
   githubDevicePoll: () => call<{ state: 'pending'; pollAfterMs: number } | { state: 'connected'; account: GitHubAccountView }>('github:device-poll'),
