@@ -3096,3 +3096,22 @@ it('does not let a paused GitHub completion block an independent scheduled input
   expect(await authorizeBrowserInput(next.id, 'page', binding.conversationId)).toBe(true);
   expect((await listInputs()).find(value => value.id === paused.id)?.state).toBe('queued');
 });
+
+
+it('retains the exact GitHub completion when authority changes during the durable Send authorization write', async () => {
+  const stillCurrent = vi.fn(async () => true);
+  vi.spyOn(promptWatches, 'assertGitHubWatchAuthority').mockResolvedValue(stillCurrent);
+  const watch = { url: 'https://github.com/owner/repo/actions/runs/123', scope: { projectId: randomUUID(), accountId: 7, repositoryId: 42, provider: 'cli' as const }, runAttempt: 2 };
+  const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, githubWatch: watch } }));
+  expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).not.toBeNull();
+  stillCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(false);
+  resetInputForTests();
+  const retained = (await listInputs()).find(value => value.id === row.id);
+  expect(retained).toMatchObject({ id: row.id, state: 'queued', owner: null, scheduled: row.scheduled });
+  expect(retained?.sendAuthorizedAt).toBeUndefined();
+  expect(retained?.completedTurnId).toBeUndefined();
+  expect(await claimBrowserInput(row.id, 'new-page', binding.conversationId, true)).not.toBeNull();
+  expect(await authorizeBrowserInput(row.id, 'new-page', binding.conversationId)).toBe(true);
+  expect(await authorizeBrowserInput(row.id, 'new-page', binding.conversationId)).toBe(false);
+});

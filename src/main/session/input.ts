@@ -1738,6 +1738,22 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
       return false;
     }
     await commit(current.map(entry => sameDelivery(row, entry) ? { ...entry, sendAuthorizedAt: Date.now() } : entry));
+    // No Send permission has left this transaction yet. If the account or project
+    // changed during the durable write, the explicit false reply proves no click
+    // can occur. Restore the same occurrence instead of awaiting a withdrawal
+    // receipt the browser does not send for an app-refused authorization.
+    if (row.scheduled?.githubWatch) {
+      if (!await matchesGitHubWatchProof(row, githubProof)) {
+        await commit(current.map(entry => sameDelivery(row, entry) ? { ...entry, state: 'queued', owner: null,
+          offeredAt: undefined, sendAuthorizedAt: undefined, requiresAuthorization: undefined,
+          completedTurnId: undefined, deliveryText: undefined, error: undefined, scheduledPickupSince: undefined } : entry));
+        logInfo(`input ${row.id}: GitHub authority changed during Send preparation; completion retained`);
+        return false;
+      }
+      // The exclusive browser claim holds the boundary. The existing exact
+      // acknowledgement consumes Goal only after the scoped message is sent.
+      return true;
+    }
     // Recorder work is serialized independently and can arrive during the durable
     // claim write. Keep the spent claim, but never publish stale Send permission.
     if (row.recovery && !await recoveryCurrent(row)) return false;
@@ -1745,7 +1761,7 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
     // holds Goal until either the exact send receipt or a known pre-click abort.
     if (!row.recovery && row.completedTurnId && row.sessionId && conversationId)
       await consumeGoalReplyForInputNow(conversationId, row.sessionId, row.completedTurnId);
-    return (!row.recovery || await recoveryCurrent(row)) && await matchesGitHubWatchProof(row, githubProof);
+    return !row.recovery || await recoveryCurrent(row);
   });
 }
 /** The same outbox serialization owns mode changes and browser ACK. A late ACK
