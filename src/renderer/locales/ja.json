@@ -4117,7 +4117,7 @@
   "Load more": "さらに読み込む",
   "Enter the one-time code on GitHub to finish signing in.": "GitHub でワンタイムコードを入力してサインインを完了してください。",
   "Install GitHub CLI, then refresh. Restart CoS if it cannot find the installation.": "GitHub CLI をインストールして更新してください。検出できない場合は CoS を再起動してください。",
-  "GitHub CLI sign-in is required for new projects. ChatGPT's GitHub connector is connected separately.": "新規プロジェクトには GitHub CLI のサインインが必要です。ChatGPT の GitHub コネクタは別途接続します。",
+  "GitHub CLI sign-in is required for new projects. ChatGPT's GitHub plugin is connected separately.": "新規プロジェクトには GitHub CLI のサインインが必要です。ChatGPT の GitHub プラグインは別途接続します。",
   "Switching accounts or disconnecting changes GitHub CLI for other apps on this computer.": "アカウントの切り替えや接続解除は、このコンピューター上の他のアプリにも影響します。",
   "GitHub account management requires the main CoS window.": "GitHub アカウント管理には CoS のメインウィンドウが必要です。",
   "Sign out of GitHub CLI": "GitHub CLI からサインアウト",
