@@ -383,3 +383,68 @@ it('pins the first observed attempt of an older scoped watch and preserves it ac
   expect(queued[0]?.scheduled.githubWatch).toEqual({ url: WATCH_URL, scope: SCOPE, runAttempt: 2 });
   expect(queued[0]?.text).toContain('(attempt 2)');
 });
+
+
+it('deduplicates an active native watch after CLI connection without replacing its saved credential provider', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_900_000_000;
+  const native = { projectId: PROJECT, accountId: 7, repositoryId: 42 };
+  const spec = { kind: 'github_run' as const, url: WATCH_URL, runAttempt: 1, pollMinutes: 1, prompt: 'Review native run' };
+  const original = await watches.createPromptWatch(SESSION, { ...spec, native }, start);
+  const duplicate = await watches.createPromptWatch(SESSION, { ...spec, native: SCOPE, prompt: 'Review through CLI' }, start + 1);
+  expect(duplicate).toEqual(original);
+  expect(await watches.listPromptWatches(SESSION)).toEqual([original]);
+
+  // A stale saved provider must not be silently replaced with CLI credentials.
+  inspectGithub.mockRejectedValueOnce(new Error('Legacy native credential unavailable'));
+  await watches.runDuePromptWatches(start + 1, deps);
+  expect(queued).toHaveLength(0);
+  expect(inspectGithub).toHaveBeenCalledWith(WATCH_URL, SESSION, native, 1);
+  expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({
+    id: original.id, native, active: true, lastError: 'unavailable'
+  });
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success', runAttempt: 1 });
+  await watches.runDuePromptWatches(start + 60_001, deps);
+  expect(inspectGithub).toHaveBeenLastCalledWith(WATCH_URL, SESSION, native, 1);
+  expect(queued).toHaveLength(1);
+});
+
+it('deduplicates a completed CLI watch when a native watch is registered after restart but keeps distinct identities independent', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_701_000_000_000;
+  const native = { projectId: PROJECT, accountId: 7, repositoryId: 42 };
+  const spec = { kind: 'github_run' as const, url: WATCH_URL, runAttempt: 1, pollMinutes: 1, prompt: 'Review CLI run' };
+  const first = await watches.createPromptWatch(SESSION, { ...spec, native: SCOPE }, start);
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success', runAttempt: 1 });
+  await watches.runDuePromptWatches(start, deps);
+  expect(queued).toHaveLength(1);
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  const duplicate = await restarted.createPromptWatch(SESSION, { ...spec, native, prompt: 'Review native run' }, start + 1);
+  expect(duplicate).toMatchObject({ id: first.id, active: false, native: SCOPE });
+  await restarted.runDuePromptWatches(start + 2, deps);
+  expect(queued).toHaveLength(1);
+
+  const distinct = [
+    await restarted.createPromptWatch(SESSION, { ...spec, native, runAttempt: 2 }, start + 3),
+    await restarted.createPromptWatch(SESSION, { ...spec, native: { ...native, accountId: 8 } }, start + 3),
+    await restarted.createPromptWatch(SESSION, { ...spec, native: { ...native, repositoryId: 43 } }, start + 3),
+    await restarted.createPromptWatch(SESSION, { ...spec, native: { ...native, projectId: 'd28c2d7f-dd23-418b-9c43-e2af1d13e84d' } }, start + 3),
+    await restarted.createPromptWatch(SESSION, { ...spec, native, url: WATCH_URL.replace('12345', '12346') }, start + 3),
+    await restarted.createPromptWatch(OTHER, { ...spec, native }, start + 3)
+  ];
+  expect(new Set([first.id, ...distinct.map(watch => watch.id)]).size).toBe(7);
+  expect(distinct.every(watch => watch.active)).toBe(true);
+});
+
+it('does not infer cross-provider attempt identity for older unpinned records', async () => {
+  const { watches } = await setup();
+  const start = 1_701_100_000_000;
+  const native = { projectId: PROJECT, accountId: 7, repositoryId: 42 };
+  const spec = { kind: 'github_run' as const, url: WATCH_URL, pollMinutes: 1, prompt: 'Review old run' };
+  const original = await watches.createPromptWatch(SESSION, { ...spec, native }, start);
+  const other = await watches.createPromptWatch(SESSION, { ...spec, native: SCOPE, runAttempt: 1 }, start);
+  expect(other.id).not.toBe(original.id);
+  expect(await watches.listPromptWatches(SESSION)).toHaveLength(2);
+});
