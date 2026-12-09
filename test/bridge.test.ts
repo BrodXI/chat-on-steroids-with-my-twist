@@ -251,6 +251,14 @@ async function compactedSession(from: string, brief: string): Promise<{ sessionI
   return { sessionId, token: await readyContinuation(sessionId, brief, from) };
 }
 
+/** The bootstrap the page types. This fork's stored handoff also carries the exact user-request record. */
+async function storedBootstrap(sessionId: string, token: string): Promise<string> {
+  const handoffId = continuationByToken(token)?.handoffId;
+  const handoff = handoffId ? await sessionStoreModule.readHandoff(sessionId, handoffId) : null;
+  expect(handoff?.text).toBeTruthy();
+  return resumeBootstrapText(handoff!.text, token);
+}
+
 /**
  * The same, but the ticket the app files for itself rather than one the user asked for.
  *
@@ -6102,7 +6110,7 @@ describe('delivering a bootstrap', () => {
             body: { token, conversationId: destination, destinationMessageId: 'native-journal-recovery' }
           })).body).toMatchObject({ committed: true, conversationId: destination });
         }
-        const text = resumeBootstrapText(brief + '\n\n' + SAMPLE_BRIEF, token);
+        const text = await storedBootstrap(sessionId, token);
         const events = [{ kind: 'user_message', time: Date.now(), parentId: 'root',
           messageId: failWrites ? 'alternate-journal-recovery' : 'native-journal-recovery', text }];
         const deliver = () => request('POST', '/events', { body: { conversationId: destination, events } });
@@ -6160,7 +6168,7 @@ describe('delivering a bootstrap', () => {
     expect(goalObjectiveFor(destination)).toBe('Keep working on the goal');
     for (const worker of workers) finishAgent({ conversationId: worker.conversationId }, 'Finished.');
     const turnId = 'g-resumed-answer';
-    const text = resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, token);
+    const text = await storedBootstrap(sessionId, token);
     const at = Date.now();
     const events = [
       { kind: 'user_message', time: at, messageId: 'journal-bootstrap', parentId: 'root', text },
@@ -6295,7 +6303,7 @@ describe('delivering a bootstrap', () => {
     // The command ACK never arrives. Only the exact bootstrap and later events are replayed.
     const events = [
       { kind: 'user_message', time: Date.now(), messageId: 'journal-partial-resume', parentId: 'root',
-        text: resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, token) },
+        text: await storedBootstrap(sessionId, token) },
       { kind: 'user_message', time: Date.now() + 1, messageId: 'next-resumed-question', text: 'Keep going.' }
     ];
     const replay = (conversationId: string) => request('POST', '/events', { body: { conversationId, events } });
