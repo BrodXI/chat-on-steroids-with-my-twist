@@ -215,6 +215,18 @@ function inputId(watch: PromptWatch, dueAt: number): string {
   const hash = createHash('sha256').update(`prompt-watch:${watch.id}:${dueAt}`).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-${((parseInt(hash[16]!, 16) & 3) | 8).toString(16)}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
+/** Atomic read for outbox startup migration. Do not acquire the watch runner's
+ * lock: it may already be waiting for outbox admission. Only known one-shot
+ * occurrence IDs are promoted, not arbitrary scheduled rows or old failures. */
+export async function pendingCompletionOccurrences(): Promise<Map<string, { sessionId: string; watchId: string }>> {
+  const result = new Map<string, { sessionId: string; watchId: string }>();
+  for (const watch of await load()) {
+    if (watch.kind === 'interval') continue;
+    const id = watch.lastInputId ?? (watch.pendingDueAt !== undefined ? inputId(watch, watch.pendingDueAt) : undefined);
+    if (id) result.set(id, { sessionId: watch.sessionId, watchId: watch.id });
+  }
+  return result;
+}
 function blocking(input: WatchInputSnapshot | undefined): boolean {
   if (!input) return false;
   return ['queued', 'browser', 'tool'].includes(input.state) || input.deliveryProof === 'unconfirmed' ||

@@ -163,7 +163,8 @@ const entrySchema = inputArgs.extend({
   scheduledPickupSince: z.number().int().nonnegative().optional(),
   /** Durable retry cooldown and the last exact native Stop permission. */
   completionRetryAt: z.number().nonnegative().optional(),
-  completionInterrupt: z.object({ turnId: z.string().min(1).max(256), at: z.number().nonnegative() }).optional(),
+  completionInterrupt: z.object({ turnId: z.string().min(1).max(256), at: z.number().nonnegative(),
+    conversationId: z.string().optional(), clicked: z.literal(true).optional() }).optional(),
   /** Browser reload budget for this exact queued input; survives app restart. */
   pickupRecovery: z.object({ attempts: z.number().int().min(0).max(BROWSER_PICKUP_ATTEMPT_LIMIT),
     nextAt: z.number().int().positive().optional(), stoppedAt: z.number().int().positive().optional() }).optional(),
@@ -410,17 +411,23 @@ async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   if (entry.silenceBoundary) return await eligibleStageEnd(entry) === entry.silenceBoundary.turnId;
   const policy = await sessionInputPolicy(entry.sessionId);
   if (entry.scheduled?.completionWatch) {
-    if (!session?.conversationId || isChatBlocked(session.conversationId)) return false;
+    if (!session?.conversationId || isChatBlocked(session.conversationId) || inFlightToolCalls(session.conversationId) > 0 ||
+        deliveryHooks?.callsHoldRecovery?.(session.conversationId)) return false;
     if (entry.state === 'browser' && entry.conversationId !== session.conversationId) return false;
     if (session.activeTurnId) {
       const turn = await completionTurnFor(entry);
       return !!turn && (entry.state === 'queued' || entry.directTurn?.id === turn.id);
     }
-    if (entry.state === 'browser' && entry.directTurn) {
-      const [end] = await readRecentEvents(entry.sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
-      if (end?.kind !== 'turn_end' || end.turnId !== entry.directTurn.id) return false;
+    const [end] = await readRecentEvents(entry.sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
+    if (entry.state === 'browser' && entry.directTurn && (end?.kind !== 'turn_end' || end.turnId !== entry.directTurn.id)) return false;
+    if (end?.kind === 'turn_end' && end.outcome === 'stopped') {
+      // A permit alone does not prove our click. A user's Stop, even after the
+      // permit was issued, must not silently restart their conversation.
+      const stop = entry.completionInterrupt;
+      if (!stop?.clicked || stop.conversationId !== session.conversationId || stop.turnId !== end.turnId || end.time < stop.at) return false;
+      return policy.browserAllowed || policy.stoppedIdle === true;
     }
-    return policy.browserAllowed || policy.stoppedIdle === true;
+    return policy.browserAllowed;
   }
   if (entry.completedTurnId && await eligibleStageEnd(entry) !== entry.completedTurnId) return false;
   if (entry.directTurn) {
@@ -600,12 +607,22 @@ async function load(): Promise<InputEntry[]> {
   const raw = await readDurable<unknown>(STATE, { strict: true });
   const parsed = z.array(entrySchema).safeParse(raw ?? []);
   if (!parsed.success) throw new Error('The message outbox could not be read safely');
-  let scheduledRoutingChanged = false, scheduledRepaired = 0;
+  let scheduledRoutingChanged = false, scheduledRepaired = 0, completionRepaired = 0;
+  // Read the atomic watch snapshot before any old pickup clock can expire.
+  // This is a read-only lookup, not the watch runner's serial lock.
+  const legacyCompletions = parsed.data.some(row => row.scheduled && !row.scheduled.completionWatch && row.state === 'queued')
+    ? await import('../prompt-watches.js').then(module => module.pendingCompletionOccurrences()).catch(() => new Map<string, { sessionId: string; watchId: string }>())
+    : new Map<string, { sessionId: string; watchId: string }>();
   const routed = parsed.data.map((row): InputEntry => {
     // A live eligibility window cannot include time while the app was closed.
     // Keep only checkpointed eligible milliseconds across restart.
     if (row.scheduled && row.scheduledPickupSince !== undefined) row = { ...row, scheduledPickupSince: undefined };
     if (!row.scheduled || row.scheduled.completionWatch) return row;
+    const occurrence = legacyCompletions.get(row.id);
+    if (occurrence?.sessionId === row.sessionId && occurrence.watchId === row.scheduled.scheduleId && canPromoteCompletion(row)) {
+      scheduledRoutingChanged = true; completionRepaired++;
+      return promoteCompletion(row);
+    }
     const activeTurnRoute = !!row.directTurn || row.transportIntent === 'tool' || row.delivery === 'tool' ||
       row.attachmentDelivery === 'tool' || row.toolTurnId !== undefined;
     const legacyAfterTurn = row.mode === 'finish' || row.requestedMode === 'after-turn';
@@ -633,7 +650,8 @@ async function load(): Promise<InputEntry[]> {
   });
   if (scheduledRoutingChanged) {
     await writeDurableNow(STATE, routed, { onPersisted: () => deliveryHooks?.changed() });
-    logInfo(`input: ${scheduledRepaired} scheduled message(s) moved to browser-only custody on load (legacy routing repaired)`);
+    if (scheduledRepaired) logInfo(`input: ${scheduledRepaired} scheduled message(s) moved to browser-only custody on load (legacy routing repaired)`);
+    if (completionRepaired) logInfo(`input: ${completionRepaired} pending completion watch message(s) upgraded before pickup expiry`);
   }
   entries = routed;
   const legacyOpeningRepair = await migrateLegacyOpeningOwners(entries);
@@ -766,16 +784,22 @@ function releaseCompletionClaim(row: InputEntry, error?: string): InputEntry {
     error: error ? ('Message queued. Completion delivery will retry: ' + error).slice(0, 200) : undefined };
 }
 
+function canPromoteCompletion(row: InputEntry): boolean {
+  return !!row.scheduled && !row.scheduled.completionWatch && row.state === 'queued' && row.sendAuthorizedAt === undefined &&
+    row.offeredAt === undefined && row.owner === null && !row.cancelledByUser && row.deliveredAt === undefined;
+}
+function promoteCompletion(row: InputEntry): InputEntry {
+  return { ...releaseCompletionClaim({ ...row, scheduled: { ...row.scheduled!, completionWatch: true },
+    delivery: undefined, attachmentDelivery: undefined, toolTurnId: undefined }), completionRetryAt: undefined };
+}
+
 /** Convert pending legacy completion rows using their verified durable watch identity. */
 export function promoteCompletionWatchInput(id: string, sessionId: string, watchId: string): Promise<boolean> {
   return serial(async () => {
     const rows = await load();
     const row = rows.find(entry => entry.id === id && entry.sessionId === sessionId && entry.scheduled?.scheduleId === watchId);
-    if (!row?.scheduled || row.scheduled.completionWatch || row.state !== 'queued' || row.sendAuthorizedAt !== undefined ||
-        row.offeredAt !== undefined || row.owner !== null || row.cancelledByUser || row.deliveredAt !== undefined) return false;
-    const next = releaseCompletionClaim({ ...row, scheduled: { ...row.scheduled, completionWatch: true },
-      delivery: undefined, attachmentDelivery: undefined, toolTurnId: undefined });
-    await commit(rows.map(entry => entry === row ? { ...next, completionRetryAt: undefined } : entry));
+    if (!row || !canPromoteCompletion(row)) return false;
+    await commit(rows.map(entry => entry === row ? promoteCompletion(row) : entry));
     return true;
   });
 }
@@ -1743,7 +1767,7 @@ async function matchesGitHubWatchProof(row: InputEntry, proof: GitHubWatchProof 
 /** Authorize a native Stop of the exact active turn, not a Send. A completion
  * may steer while tools run, but may not cancel a running tool or approval. */
 export async function authorizeCompletionInterrupt(id: string, owner: string, conversationId: string, turnId: string,
-  bridgeCurrent: () => boolean): Promise<boolean> {
+  bridgeCurrent: () => boolean, recheck = false): Promise<boolean> {
   const githubProof = await githubWatchProof(id);
   return serial(async () => {
     const rows = await load();
@@ -1751,24 +1775,51 @@ export async function authorizeCompletionInterrupt(id: string, owner: string, co
     if (!row?.scheduled?.completionWatch || !row.sessionId || !row.requiresAuthorization || row.sendAuthorizedAt !== undefined ||
         row.conversationId !== conversationId || row.directTurn?.id !== turnId || hasPendingUserInput(rows, row.sessionId)) return false;
     const now = Date.now();
-    if (row.completionInterrupt?.turnId === turnId && now - row.completionInterrupt.at < 30_000) return false;
-    const safe = async () => bridgeCurrent() && inFlightToolCalls(conversationId) === 0 &&
+    const permit = row.completionInterrupt;
+    const samePermit = permit?.turnId === turnId && permit.conversationId === conversationId;
+    if (recheck ? (!samePermit || permit?.clicked || now - permit!.at >= 30_000)
+      : (samePermit && (permit?.clicked || now - permit!.at < 30_000))) return false;
+    const safe = async () => bridgeCurrent() && !automaticPauseRefusal() && inFlightToolCalls(conversationId) === 0 &&
       !deliveryHooks?.callsHoldRecovery?.(conversationId) && await matchesGitHubWatchProof(row, githubProof) &&
       await browserInputAllowed(row) && (await completionTurnFor(row))?.id === turnId && bridgeCurrent() &&
       inFlightToolCalls(conversationId) === 0 && !deliveryHooks?.callsHoldRecovery?.(conversationId);
     if (!await safe()) return false;
-    await commit(rows.map(entry => entry === row ? { ...row, completionInterrupt: { turnId, at: now } } : entry));
-    return await safe();
+    if (recheck) return true;
+    await commit(rows.map(entry => entry === row ? { ...row, completionInterrupt: { turnId, at: now, conversationId } } : entry));
+    if (await safe()) return true;
+    // A refused permit never left this transaction; clear it rather than granting
+    // the row authority to resume a user's later Stop.
+    await commit(rows);
+    return false;
+  });
+}
+
+/** The page reports a click only after the native Stop control accepted it.
+ * No new permission is granted here; the exact permit and document still own it. */
+export function confirmCompletionInterrupt(id: string, owner: string, conversationId: string, turnId: string): Promise<boolean> {
+  return serial(async () => {
+    const rows = await load();
+    const row = rows.find(entry => entry.id === id && entry.owner === owner && entry.state === 'browser');
+    const permit = row?.completionInterrupt;
+    if (!row?.scheduled?.completionWatch || !row.sessionId || !row.requiresAuthorization || row.sendAuthorizedAt !== undefined ||
+        row.conversationId !== conversationId || row.directTurn?.id !== turnId || permit?.conversationId !== conversationId || permit.turnId !== turnId ||
+        (await getSession(row.sessionId))?.conversationId !== conversationId) return false;
+    if (permit.clicked) return true;
+    if (Date.now() - permit.at >= 30_000) return false;
+    await commit(rows.map(entry => entry === row ? { ...row, completionInterrupt: { ...permit, clicked: true } } : entry));
+    return true;
   });
 }
 
 /** Revalidate the same durable claim immediately before sending; never hand out text again. */
-export async function authorizeBrowserInput(id: string, owner: string, conversationId: string | null): Promise<boolean> {
+export async function authorizeBrowserInput(id: string, owner: string, conversationId: string | null,
+  completionCurrent: () => boolean = () => true): Promise<boolean> {
   const githubProof = await githubWatchProof(id);
   return serial(async () => {
     const current = await load();
     const row = current.find(row => row.id === id && row.owner === owner && row.state === 'browser' && row.conversationId === conversationId);
     if (!row || row.sendAuthorizedAt !== undefined || companionOf(current, row)) return false;
+    if (row.scheduled?.completionWatch && !completionCurrent()) return false;
     if (row.scheduled && row.sessionId && hasPendingUserInput(current, row.sessionId)) {
       // Authored work can arrive after this scheduled row was claimed. The claim
       // has no Send authority yet, so release the same UUID and let user work go first.
@@ -1821,8 +1872,8 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
     // can occur. Restore the same occurrence instead of awaiting a withdrawal
     // receipt the browser does not send for an app-refused authorization.
     if (row.scheduled?.completionWatch) {
-      if (!await matchesGitHubWatchProof(row, githubProof) || !await browserInputAllowed(row) ||
-          await target(row).catch(() => null) !== conversationId) {
+      if (!completionCurrent() || !await matchesGitHubWatchProof(row, githubProof) || !await browserInputAllowed(row) ||
+          await target(row).catch(() => null) !== conversationId || !completionCurrent()) {
         await commit(current.map(entry => sameDelivery(row, entry) ? releaseCompletionClaim(entry, 'Chat or delivery authority changed before Send.') : entry));
         return false;
       }
@@ -2326,8 +2377,8 @@ export function revokeSilenceInputs(sessionId: string): Promise<void> {
 /** Completion watches have independent authority. A paused watch must not block an unrelated
  * schedule; the existing exclusive browser/tool claim still prevents simultaneous delivery. */
 function sameBrowserQueueLane(entry: InputEntry, row: InputEntry): boolean {
-  return entry.scheduled?.githubWatch ? row.id === entry.id : !!row.scheduled === !!entry.scheduled && !row.scheduled?.githubWatch &&
-    !!row.scheduled?.completionWatch === !!entry.scheduled?.completionWatch;
+  return entry.scheduled?.githubWatch || entry.scheduled?.completionWatch ? row.id === entry.id
+    : !!row.scheduled === !!entry.scheduled && !row.scheduled?.githubWatch && !row.scheduled?.completionWatch;
 }
 
 /** Metadata only. Text is disclosed to one document only after an exclusive durable claim. */

@@ -14397,6 +14397,9 @@
       // One-shot completion watches may steer the current response. When ChatGPT
       // exposes only Stop, request permission on this exact durable input claim
       // and native turn. Never use this path for recurring schedules or drafts.
+      let completionStopped = false;
+      const completionPageReady = () => input.scheduled?.completionWatch !== true ||
+        (pendingTools === 0 && !approvalHolding() && !nativeBusy && !job?.busy && (!stopRequestedAt || completionStopped));
       const stopForCompletion = async () => {
         if (input.scheduled?.completionWatch !== true || !message.directTurn || !sourceUser) return false;
         const safe = (ownStop = false) => onTarget() && (ownStop || !stopRequestedAt) && turnId === sourceTurn &&
@@ -14409,7 +14412,7 @@
         if (!CLF_DOM.generating()) return onTarget();
         if (!live() || !await refreshFiber() || !live()) return false;
         const native = fiberTurnFor(currentAssistantTurn());
-        if (native?.endMessageId || native?.terminalWithoutFinal || native?.calls?.some(call => !call.answered)) return false;
+        if (!native || native.endMessageId || native.terminalWithoutFinal || native.calls?.some(call => !call.answered)) return false;
         await flush();
         if (!live()) return false;
         const permission = await ask({ type: 'desktop_input', id: input.id, owner: input.owner,
@@ -14418,10 +14421,27 @@
         // A final or approval can arrive while the app writes the Stop permit.
         if (!await refreshFiber() || !live()) return false;
         const latest = fiberTurnFor(currentAssistantTurn());
-        if (latest?.endMessageId || latest?.terminalWithoutFinal || latest?.calls?.some(call => !call.answered)) return false;
+        if (!latest || latest.endMessageId || latest.terminalWithoutFinal || latest.calls?.some(call => !call.answered)) return false;
+        // Recheck app-side call custody after the asynchronous native scan, as
+        // close to the actual click as possible. The DOM fence remains synchronous.
+        const checked = await ask({ type: 'desktop_input', id: input.id, owner: input.owner,
+          conversationId: target, completionInterrupt: sourceTurn, completionInterruptPhase: 'check' });
+        if (checked?.data?.ok !== true || !live()) return false;
+        const currentNative = fiberTurnFor(currentAssistantTurn());
+        if (!currentNative || currentNative.endMessageId || currentNative.terminalWithoutFinal || currentNative.calls?.some(call => !call.answered)) return false;
         // requestNativeStop stamps its own Stop before checking/clicking the native control.
         // The callback must permit that stamp, not an earlier user Stop.
         if (!live() || !requestNativeStop(() => safe(true) && generating && CLF_DOM.generating())) return false;
+        // A user's Stop is not proof of our click. Record our own exact click,
+        // independently from Send authorization. Repeat only this receipt if lost.
+        let confirmed = null;
+        for (let attempt = 0; attempt < 3 && onTarget(); attempt++) {
+          confirmed = await ask({ type: 'desktop_input', id: input.id, owner: input.owner,
+            conversationId: target, completionInterrupt: sourceTurn, completionInterruptPhase: 'clicked' }).catch(() => null);
+          if (confirmed?.data?.ok === true) break;
+        }
+        if (confirmed?.data?.ok !== true) return false;
+        completionStopped = true;
         if (!await waitPageView(() => !CLF_DOM.generating(), onTarget, INTERRUPT_WAIT_MS)) return false;
         observe();
         await flush();
@@ -14581,13 +14601,14 @@
       const nativeSend = () => sendSubmittedText(sendingTarget, false, async sendCurrent => {
         // Preserve the outbox's revocable claim until the actual native Send is ready.
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
+        if (!completionPageReady()) return false;
         authorizing = true;
         authorization = ask({ type: 'desktop_input', id: input.id, owner: input.owner, conversationId: target, authorize: true,
           ...(collectSelectionCatalog && catalogPageCurrent() && sendCurrent() && draft.current()
             ? selectionCatalog ? { selectionCatalog } : { selectionCatalogStatus } : {}) });
         const authorized = await authorization;
         if (authorized?.data?.ok !== true) noteWithdraw('app-refused');
-        if (!sendCurrent() || authorized?.data?.ok !== true || !onTarget() || !draft.current()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
+        if (!sendCurrent() || authorized?.data?.ok !== true || !onTarget() || !draft.current() || !completionPageReady()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
         sendAttempted = true;
         return true;

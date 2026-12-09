@@ -42,7 +42,7 @@ import { pendingBrowserPreferenceRequest, acknowledgeBrowserPreferences } from '
 import { acceptWebChatTitle, offerWebChatTitleCheck } from './web-chat-title.js';
 import { sessionFinishHeld, releaseSessionFinish, getSessionFinishDraft, sessionFinishWaiting } from './session/finish.js';
 import { observeUsage } from './session/usage.js';
-import { inBrowserDelivery, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, authorizeCompletionInterrupt, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferBlocker, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
+import { inBrowserDelivery, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, authorizeCompletionInterrupt, confirmCompletionInterrupt, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferBlocker, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
 /**
  * The local bridge between the Chrome extension and this app.
  *
@@ -4011,11 +4011,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     const target = body.conversationId === null ? null : conversationId(body.conversationId);
     if (body.conversationId !== null && !target) return json(res, 400, { error: 'bad_conversation_id' }, origin);
+    const completionCurrent = () => !!target && !staleCompanion(req) && !notChosenBrowser(req) && !extensionReloading(req) &&
+      !stopRequestedFor(target) && !isChatBlocked(target) && !recoveryHeldByCalls(target) && runningToolCalls(target) === 0 &&
+      !pendingContinuations().some(entry => entry.from === target) && observationWritesInFlight === 0;
     if (typeof body.completionInterrupt === 'string') {
-      const current = () => !!target && !staleCompanion(req) && !notChosenBrowser(req) && !extensionReloading(req) &&
-        !stopRequestedFor(target) && !isChatBlocked(target) && !recoveryHeldByCalls(target) &&
-        !pendingContinuations().some(entry => entry.from === target) && observationWritesInFlight === 0;
-      const ok = !!target && current() && await authorizeCompletionInterrupt(body.id, body.owner, target, body.completionInterrupt, current);
+      const ok = !!target && completionCurrent() && (body.completionInterruptPhase === 'clicked'
+        ? await confirmCompletionInterrupt(body.id, body.owner, target, body.completionInterrupt)
+        : await authorizeCompletionInterrupt(body.id, body.owner, target, body.completionInterrupt, completionCurrent, body.completionInterruptPhase === 'check'));
       return json(res, 200, { ok }, origin);
     }
     if (body.recoveryAction === 'stop' || body.recoveryAction === 'stopped' || body.recoveryAction === 'reloaded') {
@@ -4047,7 +4049,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         ? (await listInputs()).find(row => row.id === body.id && row.owner === body.owner && row.state === 'browser' &&
           row.conversationId === null && row.sendAuthorizedAt === undefined && row.requiresAuthorization === true &&
           !row.branch && !row.lifetime && row.purpose !== 'decision' && !row.recovery) : undefined;
-      const ok = await authorizeBrowserInput(body.id, body.owner, target);
+      const ok = await authorizeBrowserInput(body.id, body.owner, target, completionCurrent);
       if (ok && candidate && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog);
       else if (ok && candidate && catalogStatus) logInfo(`model discovery selection observation skipped reason=${catalogStatus}`);
       else if (body.selectionCatalog !== undefined) logInfo('model discovery selection observation skipped reason=input_not_owned_or_ineligible');

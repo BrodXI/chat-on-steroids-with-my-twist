@@ -785,6 +785,7 @@ describe('desktop input delivery and helper ownership', () => {
     live = await nonProHarness(`https://chatgpt.com/c/${chatA}`, {
       desktop_input: message => {
         if (message.completionInterrupt) {
+          if (message.completionInterruptPhase) return { ok: true, data: { ok: true } };
           if (scenario === 'approval') {
             const card = live!.document.createElement('div');
             card.setAttribute('data-codex-approval-surface', 'true');
@@ -843,7 +844,7 @@ describe('desktop input delivery and helper ownership', () => {
     if (scenario === 'stop') {
       const events = live.sent.filter(message => message.type === 'desktop_input');
       expect(events.findIndex(message => message.completionInterrupt)).toBeLessThan(events.findIndex(message => message.authorize));
-      expect(events.filter(message => message.completionInterrupt)).toHaveLength(1);
+      expect(events.filter(message => message.completionInterrupt).map(message => message.completionInterruptPhase ?? 'permit')).toEqual(['permit', 'check', 'clicked']);
     }
   });
 

@@ -656,7 +656,7 @@ describe('durable user input ownership', () => {
     expect((await listInputs()).find(entry => entry.id === row.id)?.state).toBe('cancelled');
   });
   it('offers a completion watch into the exact active turn, authorizes Stop once, and sends after Stop', async () => {
-    const { authorizeCompletionInterrupt } = await import('../src/main/session/input.js');
+    const { authorizeCompletionInterrupt, confirmCompletionInterrupt } = await import('../src/main/session/input.js');
     binding.activeTurnId = 'completion-active';
     binding.end = { kind: 'turn_start', outcome: '', turnId: 'completion-active', time: now };
     const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
@@ -670,6 +670,9 @@ describe('durable user input ownership', () => {
     });
     expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true)).toBe(true);
     expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true)).toBe(false);
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true, true)).toBe(true);
+    expect(await confirmCompletionInterrupt(row.id, 'other-page', binding.conversationId, 'completion-active')).toBe(false);
+    expect(await confirmCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active')).toBe(true);
     binding.activeTurnId = null;
     binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'completion-active', time: ++now };
     expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(true);
