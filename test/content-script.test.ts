@@ -10921,8 +10921,13 @@ describe('a stop button that goes missing while the turn is still running', () =
     const section = assistantTurn(live.document, 'exact-stall-answer', []);
     live.hook.observe(); await settle();
     const local = emitted(live.sent, 'turn_start').at(-1)!.event.turnId;
+    // The native reader discards empty descriptors: a visible assistant shell alone
+    // cannot prove which provider turn owns it. Supply an actual interim message.
     const descriptor = { turnId: 'exact-stall-answer', conversationId,
-      endMessageId: null, calls: [], activities: [], messages: [] };
+      endMessageId: null, calls: [], activities: [], messages: [{
+        role: 'assistant', messageId: 'stall-interim', rawMessageId: 'stall-interim',
+        stable: true, rawText: 'Checking the outstanding work.'
+      }] };
     await bindFiberTurns([{ section, turn: descriptor }]);
     const win = live.window as any;
     let terminal = false;
