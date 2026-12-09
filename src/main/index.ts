@@ -52,7 +52,7 @@ import { setStuckNotifier } from './stuck-notice.js';
 import { flushSessions, getSession, getSessionOrNullIfMissing, initSessionStore, listSessions, readRecentEvents, setRecordingStorageLimit } from './session/store.js';
 import { runDueSchedules, safeFailureReason, type RunnerDeps } from './scheduled-runs.js';
 import { completeExecProcessWatches, inspectGithubRun, runDuePromptWatches, setPromptWatchWake, type WatchDeps } from './prompt-watches.js';
-import { deliveryProof, enqueueInput, listInputs } from './session/input.js';
+import { deliveryProof, enqueueInput, listInputs, promoteCompletionWatchInput } from './session/input.js';
 import { createTurnNotifier } from './turn-notifications.js';
 import { clickFinishedChatNotification, finishedNoticeRetention } from './finished-notification-click.js';
 import { DEFAULT_RECORDING_STORAGE_GIB } from '../shared/session.js';
@@ -719,7 +719,7 @@ void app.whenReady().then(async () => {
   checkSchedules();
   // Agent-created watches use exactly the same browser-only outbox and Send guards as
   // Scheduled Messages. A GitHub watch checks the run quietly; only completion wakes GPT.
-  const watchDeps: WatchDeps = { ...scheduleDeps, inspectGithub: inspectGithubRun,
+  const watchDeps: WatchDeps = { ...scheduleDeps, inspectGithub: inspectGithubRun, promoteCompletion: promoteCompletionWatchInput,
     inspectExecProcess: (id, incarnation) => unifiedExecManager.inspectProcess(id, incarnation) };
   const checkWatches = () => void runDuePromptWatches(Date.now(), watchDeps)
     .catch(error => logWarn(`prompt watches: check failed (${safeFailureReason(error)})`));

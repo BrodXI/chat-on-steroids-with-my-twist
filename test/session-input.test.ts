@@ -635,6 +635,47 @@ describe('durable user input ownership', () => {
     expect((await pendingBrowserInputs()).some(row => row.id === id)).toBe(true);
     expect(await claimBrowserInput(id, 'native-page', binding.conversationId, true)).toMatchObject({ id, state: 'browser' });
   });
+  it('retains a completion watch across pickup timeout, restart and proven pre-Send failures', async () => {
+    const scheduled = { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true as const };
+    const row = await enqueueInput(input({ scheduled }));
+    expect(await pendingBrowserInputs()).toContainEqual(expect.objectContaining({ id: row.id }));
+    now += 180_000;
+    resetInputForTests();
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'queued' });
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).not.toBeNull();
+    expect(await failBrowserInput(row.id, 'page', 'Existing user draft')).toBe(true);
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'queued', owner: null });
+    expect(await pendingBrowserInputs()).toEqual([]);
+    now += 30_001;
+    expect(await claimBrowserInput(row.id, 'new-page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(row.id, 'new-page', binding.conversationId)).toBe(true);
+    expect(await failBrowserInput(row.id, 'new-page', 'Native Send receipt was not confirmed.')).toBe(true);
+    resetInputForTests();
+    now += 180_000;
+    expect(await claimBrowserInput(row.id, 'third-page', binding.conversationId, true)).toBeNull();
+    expect((await listInputs()).find(entry => entry.id === row.id)?.state).toBe('cancelled');
+  });
+  it('offers a completion watch into the exact active turn, authorizes Stop once, and sends after Stop', async () => {
+    const { authorizeCompletionInterrupt } = await import('../src/main/session/input.js');
+    binding.activeTurnId = 'completion-active';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'completion-active', time: now };
+    const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    expect(row.mode).toBe('auto');
+    expect(await pendingBrowserInputs()).toContainEqual(expect.objectContaining({ id: row.id, directTurn: { id: 'completion-active', startedAt: now } }));
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).toMatchObject({ directTurn: { id: 'completion-active' } });
+    expect(await authorizeCompletionInterrupt(row.id, 'other-page', binding.conversationId, 'completion-active', () => true)).toBe(false);
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'wrong-turn', () => true)).toBe(false);
+    await trackInFlight({ startedAt: now, transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(), caller: { conversationId: binding.conversationId, requestId: 'tool', transportKey: null } }, async () => {
+      expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true)).toBe(false);
+    });
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true)).toBe(true);
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true)).toBe(false);
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'completion-active', time: ++now };
+    expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(true);
+    expect(await acknowledgeBrowserInput(row.id, 'page', binding.conversationId, 'completion-receipt')).toBe(true);
+    expect(await claimBrowserInput(row.id, 'another-page', binding.conversationId, true)).toBeNull();
+  });
   it('keeps a scheduled row behind pending user input and releases it after that input is acknowledged', async () => {
     const user = await enqueueInput(input({ text: 'User instruction first', dueAt: 0 }));
     const scheduled = { scheduleId: randomUUID(), dueAt: now, late: false };

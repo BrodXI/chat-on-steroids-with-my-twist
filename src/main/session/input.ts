@@ -81,6 +81,8 @@ export const inputArgs = z.object({
   edit: z.object({ messageId: z.string().regex(NATIVE_ID) }).strict().optional(),
   /** Scheduled runs (#1826): this message is a run of the chat's schedule, due at `dueAt`; `late` when it went out after a missed time. */
   scheduled: z.object({ scheduleId: z.string().uuid(), dueAt: z.number().int().nonnegative(), late: z.boolean(),
+    /** One-shot completion, not a recurring scheduled message. */
+    completionWatch: z.literal(true).optional(),
     githubWatch: z.object({ url: z.string().max(260), runAttempt: z.number().int().positive().safe().optional(), scope: z.object({
       projectId: z.string().uuid(), accountId: z.number().int().positive().safe(), repositoryId: z.number().int().positive().safe(),
       provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional()
@@ -159,6 +161,9 @@ const entrySchema = inputArgs.extend({
   scheduledPickupMs: z.number().int().min(0).max(60_000).optional(),
   /** Start of the current continuously eligible scheduled browser-pickup window. */
   scheduledPickupSince: z.number().int().nonnegative().optional(),
+  /** Durable retry cooldown and the last exact native Stop permission. */
+  completionRetryAt: z.number().nonnegative().optional(),
+  completionInterrupt: z.object({ turnId: z.string().min(1).max(256), at: z.number().nonnegative() }).optional(),
   /** Browser reload budget for this exact queued input; survives app restart. */
   pickupRecovery: z.object({ attempts: z.number().int().min(0).max(BROWSER_PICKUP_ATTEMPT_LIMIT),
     nextAt: z.number().int().positive().optional(), stoppedAt: z.number().int().positive().optional() }).optional(),
@@ -355,13 +360,26 @@ export async function sessionInputPolicy(sessionId: string, observedActivity?: I
     // comparison would leave the composer unsettled after the activity clock stopped.
     settled: settled && !executing && (!!completed || (session.lastToolCallAt ?? 0) <= (end?.time ?? 0)) };
 }
+/** A completion can join the current recorded turn even on a model that only
+ * offers native Stop. This is not a tool-injection route. */
+async function completionTurnFor(entry: InputEntry): Promise<InputEntry['directTurn'] | undefined> {
+  if (!entry.scheduled?.completionWatch || !entry.sessionId) return undefined;
+  const session = await getSession(entry.sessionId);
+  if (!session?.conversationId || !session.activeTurnId || session.finishTurn?.released || isChatBlocked(session.conversationId)) return undefined;
+  const [start] = await readRecentEvents(entry.sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
+  const latest = await getSession(entry.sessionId);
+  return start?.kind === 'turn_start' && start.turnId === session.activeTurnId &&
+    latest?.conversationId === session.conversationId && latest.activeTurnId === session.activeTurnId && !latest.finishTurn?.released
+    ? { id: start.turnId, startedAt: start.time } : undefined;
+}
+
 /** How late a page may report a deliberate tab close after the person closed it. */
 const CLOSE_REPORT_GRACE_MS = 5_000;
 async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   if (entry.error?.startsWith('Local chat setup failed:')) return false;
   // Scheduled messages are always browser sends after the chat is idle. Refuse any
   // legacy or malformed row that still carries active-turn/tool custody.
-  if (entry.scheduled && (entry.directTurn || entry.transportIntent === 'tool' ||
+  if (entry.scheduled && ((entry.directTurn && !entry.scheduled.completionWatch) || entry.transportIntent === 'tool' ||
       entry.delivery === 'tool' || entry.attachmentDelivery === 'tool')) return false;
   // Authored Inject-now custody never changes transports. Its exact turn either
   // offers it from an MCP response or expires it visibly below.
@@ -391,6 +409,19 @@ async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   // proves the exact unchanged work; the native page must still be idle for Send.
   if (entry.silenceBoundary) return await eligibleStageEnd(entry) === entry.silenceBoundary.turnId;
   const policy = await sessionInputPolicy(entry.sessionId);
+  if (entry.scheduled?.completionWatch) {
+    if (!session?.conversationId || isChatBlocked(session.conversationId)) return false;
+    if (entry.state === 'browser' && entry.conversationId !== session.conversationId) return false;
+    if (session.activeTurnId) {
+      const turn = await completionTurnFor(entry);
+      return !!turn && (entry.state === 'queued' || entry.directTurn?.id === turn.id);
+    }
+    if (entry.state === 'browser' && entry.directTurn) {
+      const [end] = await readRecentEvents(entry.sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
+      if (end?.kind !== 'turn_end' || end.turnId !== entry.directTurn.id) return false;
+    }
+    return policy.browserAllowed || policy.stoppedIdle === true;
+  }
   if (entry.completedTurnId && await eligibleStageEnd(entry) !== entry.completedTurnId) return false;
   if (entry.directTurn) {
     const session = await getSession(entry.sessionId);
@@ -476,7 +507,7 @@ export function deliveryProof(row: Readonly<InputEntry>): DeliveryProof {
   if (terminal(row)) return neverAuthorized(row) ? 'not_sent' : 'unconfirmed';
   return row.state === 'queued' || (row.state === 'browser' && neverAuthorized(row)) ? 'pending' : 'unconfirmed';
 }
-const preparable = (row: InputEntry): boolean => row.state === 'queued' ||
+const preparable = (row: InputEntry): boolean => (row.state === 'queued' && (row.completionRetryAt ?? 0) <= Date.now()) ||
   (row.state === 'browser' && row.requiresAuthorization === true && row.sendAuthorizedAt === undefined);
 /** A schedule is appended behind authored work and may not jump its delivery custody. */
 function hasPendingUserInput(rows: InputEntry[], sessionId: string, now = Date.now()): boolean {
@@ -574,7 +605,7 @@ async function load(): Promise<InputEntry[]> {
     // A live eligibility window cannot include time while the app was closed.
     // Keep only checkpointed eligible milliseconds across restart.
     if (row.scheduled && row.scheduledPickupSince !== undefined) row = { ...row, scheduledPickupSince: undefined };
-    if (!row.scheduled) return row;
+    if (!row.scheduled || row.scheduled.completionWatch) return row;
     const activeTurnRoute = !!row.directTurn || row.transportIntent === 'tool' || row.delivery === 'tool' ||
       row.attachmentDelivery === 'tool' || row.toolTurnId !== undefined;
     const legacyAfterTurn = row.mode === 'finish' || row.requestedMode === 'after-turn';
@@ -706,7 +737,7 @@ async function heldUntil(row: InputEntry): Promise<number> {
 async function scheduledPickupEligible(row: InputEntry, current: InputEntry[]): Promise<boolean> {
   // A GitHub account can be inactive indefinitely. Keep its completion durable until the
   // bound account returns; the browser claim and final Send both prove authority live.
-  if (!row.scheduled || row.scheduled.githubWatch || row.state !== 'queued' || row.dueAt > Date.now() || heldBySendCheck(row) || companionOf(current, row)) return false;
+  if (!row.scheduled || row.scheduled.githubWatch || row.scheduled.completionWatch || row.state !== 'queued' || row.dueAt > Date.now() || heldBySendCheck(row) || companionOf(current, row)) return false;
   try {
     if (row.sessionId && hasPendingUserInput(current, row.sessionId)) return false;
     if (queuedFollowup(row) && !await completedStageBoundary(row, current)) return false;
@@ -723,6 +754,30 @@ async function scheduledPickupEligible(row: InputEntry, current: InputEntry[]): 
   } catch {
     return false;
   }
+}
+
+/** Reuse the exact outbox identity only when no native Send can have happened. */
+function releaseCompletionClaim(row: InputEntry, error?: string): InputEntry {
+  return { ...row, mode: 'auto', state: 'queued', owner: null, transportIntent: 'browser',
+    directTurn: undefined, queuedTurn: undefined, completedTurnId: undefined, requestedMode: undefined,
+    offeredAt: undefined, requiresAuthorization: undefined, sendAuthorizedAt: undefined, deliveryText: undefined,
+    scheduledPickupMs: undefined, scheduledPickupSince: undefined,
+    completionRetryAt: Date.now() + 30_000,
+    error: error ? ('Message queued. Completion delivery will retry: ' + error).slice(0, 200) : undefined };
+}
+
+/** Convert pending legacy completion rows using their verified durable watch identity. */
+export function promoteCompletionWatchInput(id: string, sessionId: string, watchId: string): Promise<boolean> {
+  return serial(async () => {
+    const rows = await load();
+    const row = rows.find(entry => entry.id === id && entry.sessionId === sessionId && entry.scheduled?.scheduleId === watchId);
+    if (!row?.scheduled || row.scheduled.completionWatch || row.state !== 'queued' || row.sendAuthorizedAt !== undefined ||
+        row.offeredAt !== undefined || row.owner !== null || row.cancelledByUser || row.deliveredAt !== undefined) return false;
+    const next = releaseCompletionClaim({ ...row, scheduled: { ...row.scheduled, completionWatch: true },
+      delivery: undefined, attachmentDelivery: undefined, toolTurnId: undefined });
+    await commit(rows.map(entry => entry === row ? { ...next, completionRetryAt: undefined } : entry));
+    return true;
+  });
 }
 
 async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
@@ -772,7 +827,7 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
         error: 'Not injected: the selected turn ended before an eligible tool call.' };
     }
     if (row.state === 'tool') return settleToolInputFromFinal(row);
-    if (row.state === 'queued' && row.scheduled) {
+    if (row.state === 'queued' && row.scheduled && !row.scheduled.completionWatch) {
       const now = Date.now();
       const eligible = scheduledEligibility.get(row.id) === true;
       const since = row.scheduledPickupSince;
@@ -815,6 +870,7 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
       // A never-authorized Continue still owes delivery. Retain its ticket and
       // pickup budget, but never replay a possibly consumed Stop after losing a page.
       if (row.recovery) return releaseRecoveryClaim(row);
+      if (row.scheduled?.completionWatch) return releaseCompletionClaim(row, 'Browser preparation expired before Send.');
       if (row.scheduled) {
         // A browser claim that never obtained Send permission is provably
         // unsent. Preserve the same id, but discard any legacy tool/finish route
@@ -1247,7 +1303,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     let policy = input.sessionId ? await sessionInputPolicy(input.sessionId) : null;
     // An unrecorded browser-only activity has no durable completion boundary;
     // leave it browser-only auto and wait for the idle transport fence.
-    if (scheduled) input.mode = requestedSession?.activeTurnId ? 'after-turn' : 'auto';
+    if (scheduled) input.mode = !input.scheduled?.completionWatch && requestedSession?.activeTurnId ? 'after-turn' : 'auto';
     const previousOpening = [...current].reverse().find(row => row.opening && row.sessionId === input.sessionId);
     // An explicit reviewed resend may replace a proven pre-send failure in the same
     // local chat. An ambiguous native Send still owns its receipt; never replay it.
@@ -1336,9 +1392,9 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       // Browser activity without a recorded turn has no completion boundary;
       // its scheduled send remains 'auto' and the idle browser gate waits.
       const latestTurnId = latestSession?.activeTurnId ?? null;
-      entry.mode = latestTurnId ? 'after-turn' : 'auto';
+      entry.mode = latestTurnId && !entry.scheduled?.completionWatch ? 'after-turn' : 'auto';
       delete entry.requestedMode;
-      if (latestTurnId && latestSession?.conversationId)
+      if (latestTurnId && latestSession?.conversationId && !entry.scheduled?.completionWatch)
         entry.queuedTurn = { conversationId: latestSession.conversationId, turnId: latestTurnId };
       else delete entry.queuedTurn;
       delete entry.directTurn;
@@ -1684,6 +1740,28 @@ async function matchesGitHubWatchProof(row: InputEntry, proof: GitHubWatchProof 
   return !row.scheduled?.githubWatch || (proof !== null && proof.identity === JSON.stringify([row.sessionId, row.scheduled.githubWatch]) && await proof.stillCurrent());
 }
 
+/** Authorize a native Stop of the exact active turn, not a Send. A completion
+ * may steer while tools run, but may not cancel a running tool or approval. */
+export async function authorizeCompletionInterrupt(id: string, owner: string, conversationId: string, turnId: string,
+  bridgeCurrent: () => boolean): Promise<boolean> {
+  const githubProof = await githubWatchProof(id);
+  return serial(async () => {
+    const rows = await load();
+    const row = rows.find(entry => entry.id === id && entry.owner === owner && entry.state === 'browser');
+    if (!row?.scheduled?.completionWatch || !row.sessionId || !row.requiresAuthorization || row.sendAuthorizedAt !== undefined ||
+        row.conversationId !== conversationId || row.directTurn?.id !== turnId || hasPendingUserInput(rows, row.sessionId)) return false;
+    const now = Date.now();
+    if (row.completionInterrupt?.turnId === turnId && now - row.completionInterrupt.at < 30_000) return false;
+    const safe = async () => bridgeCurrent() && inFlightToolCalls(conversationId) === 0 &&
+      !deliveryHooks?.callsHoldRecovery?.(conversationId) && await matchesGitHubWatchProof(row, githubProof) &&
+      await browserInputAllowed(row) && (await completionTurnFor(row))?.id === turnId && bridgeCurrent() &&
+      inFlightToolCalls(conversationId) === 0 && !deliveryHooks?.callsHoldRecovery?.(conversationId);
+    if (!await safe()) return false;
+    await commit(rows.map(entry => entry === row ? { ...row, completionInterrupt: { turnId, at: now } } : entry));
+    return await safe();
+  });
+}
+
 /** Revalidate the same durable claim immediately before sending; never hand out text again. */
 export async function authorizeBrowserInput(id: string, owner: string, conversationId: string | null): Promise<boolean> {
   const githubProof = await githubWatchProof(id);
@@ -1742,6 +1820,14 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
     // changed during the durable write, the explicit false reply proves no click
     // can occur. Restore the same occurrence instead of awaiting a withdrawal
     // receipt the browser does not send for an app-refused authorization.
+    if (row.scheduled?.completionWatch) {
+      if (!await matchesGitHubWatchProof(row, githubProof) || !await browserInputAllowed(row) ||
+          await target(row).catch(() => null) !== conversationId) {
+        await commit(current.map(entry => sameDelivery(row, entry) ? releaseCompletionClaim(entry, 'Chat or delivery authority changed before Send.') : entry));
+        return false;
+      }
+      return true;
+    }
     if (row.scheduled?.githubWatch) {
       if (!await matchesGitHubWatchProof(row, githubProof)) {
         await commit(current.map(entry => sameDelivery(row, entry) ? { ...entry, state: 'queued', owner: null,
@@ -2240,7 +2326,8 @@ export function revokeSilenceInputs(sessionId: string): Promise<void> {
 /** Completion watches have independent authority. A paused watch must not block an unrelated
  * schedule; the existing exclusive browser/tool claim still prevents simultaneous delivery. */
 function sameBrowserQueueLane(entry: InputEntry, row: InputEntry): boolean {
-  return entry.scheduled?.githubWatch ? row.id === entry.id : !!row.scheduled === !!entry.scheduled && !row.scheduled?.githubWatch;
+  return entry.scheduled?.githubWatch ? row.id === entry.id : !!row.scheduled === !!entry.scheduled && !row.scheduled?.githubWatch &&
+    !!row.scheduled?.completionWatch === !!entry.scheduled?.completionWatch;
 }
 
 /** Metadata only. Text is disclosed to one document only after an exclusive durable claim. */
@@ -2304,14 +2391,15 @@ export function pendingBrowserInputs(): Promise<Array<{ id: string; conversation
         result.push({ id: entry.id, conversationId,
           ...(entry.recovery ? { recovery: { questionId: entry.recovery.questionId, stop: entry.silenceBoundary?.nativeBusy === true && entry.recovery.phase === 'ready' } } : {}),
           ...(silenceTurnId ? { silenceTurnId } : {}),
-          ...(entry.directTurn ? { directTurn: entry.directTurn } : {}),
+          ...((entry.scheduled?.completionWatch && entry.state === 'queued' ? await completionTurnFor(entry) : entry.directTurn)
+            ? { directTurn: entry.scheduled?.completionWatch && entry.state === 'queued' ? await completionTurnFor(entry) : entry.directTurn } : {}),
           ...(entry.state === 'queued' && entry.purpose !== 'decision' && entry.sessionId && entry.conversationId && entry.conversationId !== conversationId
             ? { supersededConversationId: entry.conversationId } : {}),
           ...(entry.lifetime ? { lifetime: entry.lifetime } : {}),
           ...(chatgptProject?.state === 'linked' ? { project: chatgptProject.id } : {}),
           ...(entry.branch && !conversationId ? { branch: { conversationId: entry.branch.conversationId, messageId: entry.branch.messageId } } : {}),
           ...(entry.edit && conversationId ? { edit: { messageId: entry.edit.messageId } } : {}) });
-        if (entry.scheduled && !entry.scheduled.githubWatch && entry.state === 'queued' && entry.scheduledPickupSince === undefined)
+        if (entry.scheduled && !entry.scheduled.githubWatch && !entry.scheduled.completionWatch && entry.state === 'queued' && entry.scheduledPickupSince === undefined)
           scheduledPickupStarts.set(entry.id, Date.now());
       } catch { pauseScheduledPickup(); /* blocked/deleted stays user-visible */ }
     }
@@ -2703,14 +2791,16 @@ export async function claimBrowserInput(id: string, owner: string, conversationI
     const current = await load();
     const entry = current.find((row) => row.id === id);
     if (!entry || !preparable(entry) || (entry.state === 'browser' && !requiresAuthorization) || entry.dueAt > Date.now() || !owner) return null;
+    if (entry.scheduled?.completionWatch && !requiresAuthorization) return null;
     if (entry.scheduled?.githubWatch && (!requiresAuthorization || !await matchesGitHubWatchProof(entry, githubProof))) return null;
+    if (entry.scheduled?.completionWatch && entry.state === 'browser' && entry.owner !== owner) return null;
     if (entry.recovery && entry.state === 'browser' && entry.owner !== owner) return null;
     if (entry.recovery?.reloadOwner === owner) return null;
     if (companionOf(current, entry)) return null;
     if (entry.scheduled && entry.sessionId && hasPendingUserInput(current, entry.sessionId)) return null;
     if (await continuedInvalidReason(entry)) return null;
     const completedTurnId = entry.state === 'browser' ? entry.completedTurnId : queuedFollowup(entry)
-      ? await completedStageBoundary(entry, current) : manualInput(entry) ? await eligibleStageEnd(entry) : undefined;
+      ? await completedStageBoundary(entry, current) : manualInput(entry) && !entry.scheduled?.completionWatch ? await eligibleStageEnd(entry) : undefined;
     if (queuedFollowup(entry) && !completedTurnId) return null;
     if (await target(entry) !== conversationId) return null;
     if (!(await browserInputAllowed(entry))) return null;
@@ -2736,6 +2826,8 @@ export async function claimBrowserInput(id: string, owner: string, conversationI
     // The completion appendix is mandatory text too: budget it before optional AGENTS.md,
     // then freeze the complete message once. A repeated claim keeps those exact bytes.
     const session = entry.sessionId ? await getSession(entry.sessionId) : null;
+    const completionTurn = entry.scheduled?.completionWatch && entry.state === 'queued' ? await completionTurnFor(entry) : entry.directTurn;
+    if (entry.scheduled?.completionWatch && session?.activeTurnId && completionTurn?.id !== session.activeTurnId) return null;
     // Freeze at most the visible next checkpoint into the same exclusive browser
     // claim. Both authored rows remain intact and share one acceptance receipt.
     const queueHead = session && manualInput(entry) && entry.silenceBoundary && (entry.silenceBoundary.listenUntil ?? 0) <= Date.now() && entry.state === 'queued' &&
@@ -2757,7 +2849,8 @@ export async function claimBrowserInput(id: string, owner: string, conversationI
       ? finishInstruction(settings.finishLeadMinutes) : '';
     const suffix = instruction && !entry.text.includes(instruction) ? '\n\n' + instruction : '';
     let claimed: InputEntry;
-    const prepareClaim = (checkpoint?: InputEntry) => prepare({ ...combinedInput(entry, checkpoint), ...(checkpoint ? { companionInputId: checkpoint.id } : {}), ...(completedTurnId ? { completedTurnId } : {}),
+    const prepareClaim = (checkpoint?: InputEntry) => prepare({ ...combinedInput(entry, checkpoint),
+      ...(entry.scheduled?.completionWatch ? { directTurn: completionTurn } : {}), ...(checkpoint ? { companionInputId: checkpoint.id } : {}), ...(completedTurnId ? { completedTurnId } : {}),
       ...(entry.transportIntent === 'tool' ? { transportIntent: 'browser' } : {}),
       state: 'browser', owner, conversationId, offeredAt: entry.offeredAt ?? Date.now(), requiresAuthorization }, suffix);
     try {
@@ -2778,7 +2871,7 @@ export async function claimBrowserInput(id: string, owner: string, conversationI
     }
     // Preparation may await project and prompt reads. Recheck scheduled custody
     // immediately before the durable browser claim so a newly active turn holds it.
-    if (entry.scheduled && !(await browserInputAllowed(entry))) return null;
+    if (entry.scheduled && !(await browserInputAllowed(entry.scheduled.completionWatch ? claimed : entry))) return null;
     if (!await matchesGitHubWatchProof(entry, githubProof)) return null;
     await transition(current, current.map((row) => row === entry ? claimed : row === companion ? { ...row,
       state: 'browser', owner, conversationId, offeredAt: claimed.offeredAt, requiresAuthorization, completedTurnId: claimed.completedTurnId } : row),
@@ -3160,6 +3253,13 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
     if (error === SEND_WITHDRAWN && entry.sendAuthorizedAt === undefined) {
       logInfo(`input ${entry.id}: ignored the page's withdrawn-Send report: this app never authorized that Send`);
       return false;
+    }
+    if (entry.scheduled?.completionWatch && entry.requiresAuthorization === true && error !== CONVERSATION_DELETED &&
+        (entry.sendAuthorizedAt === undefined || error === SEND_NOT_TAKEN || error === SEND_WITHDRAWN)) {
+      // Only a pre-Send claim or the established positive no-click/no-send receipt
+      // can retry. A lost receipt remains ambiguous forever, even for a completion.
+      await commit(current.map(row => row === entry ? releaseCompletionClaim(row, error) : row));
+      return true;
     }
     if (entry.sendAuthorizedAt !== undefined && (error === SEND_NOT_TAKEN || error === SEND_WITHDRAWN)) {
       // A scheduled browser message can be withdrawn by the page when a new

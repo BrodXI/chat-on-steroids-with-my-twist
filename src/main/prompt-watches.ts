@@ -59,6 +59,7 @@ export interface WatchInputSnapshot {
   deliveryProof?: 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
   deliveredAt?: number;
   sendAuthorizedAt?: number;
+  scheduled?: { completionWatch?: true };
 }
 
 export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null; runAttempt?: number };
@@ -66,9 +67,10 @@ export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'
 export interface WatchDeps {
   session(id: string): Promise<{ id: string; conversationId: string | null; activeTurnId: string | null } | null>;
   enqueue(input: { id: string; sessionId: string; text: string; mode: 'auto' | 'after-turn'; dueAt: number;
-    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
+    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
     options?: { notify?: boolean }): Promise<unknown>;
   inputs(): Promise<WatchInputSnapshot[]>;
+  promoteCompletion?(inputId: string, sessionId: string, watchId: string): Promise<boolean>;
   inspectGithub(url: string, sessionId?: string, native?: NativeGitHubWatchScope, runAttempt?: number): Promise<GitHubWatchStatus>;
   inspectExecProcess?(processId: number, incarnation: number):
     { state: 'running' } | { state: 'completed'; exitCode: number | null } | { state: 'lost' };
@@ -376,7 +378,14 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
   let inputs: WatchInputSnapshot[];
   try { inputs = await deps.inputs(); } catch { deps.log('prompt watch: outbox unavailable; retrying'); return; }
   for (const original of originals) {
-    if (!original.active) continue;
+    if (!original.active) {
+      const existing = inputs.find(input => input.id === original.lastInputId);
+      // Upgrade only pending, provably unsent old watch occurrences. Never replay
+      // completed, cancelled or ambiguous historical deliveries on upgrade.
+      if (original.kind !== 'interval' && existing?.state === 'queued' && !existing.scheduled?.completionWatch)
+        await deps.promoteCompletion?.(existing.id, original.sessionId, original.id);
+      continue;
+    }
     const poll = await pollGitHubWatch(original, now, deps, inputs);
     await serial(async () => {
       let rows = await load();
@@ -451,8 +460,9 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
             `Monitored task "${row.label}" reported ${row.outcome ?? 'unknown'}.\n\n${row.prompt}`;
         if (text.length > MAX_CHATGPT_MESSAGE_CHARS) return;
         try {
-          await deps.enqueue({ id, sessionId: row.sessionId, text, mode: session.activeTurnId ? 'after-turn' : 'auto',
+          await deps.enqueue({ id, sessionId: row.sessionId, text, mode: row.kind === 'interval' && session.activeTurnId ? 'after-turn' : 'auto',
             dueAt, model: null, reasoningEffort: null, scheduled: { scheduleId: row.id, dueAt, late: now - dueAt > 120_000,
+              ...(row.kind !== 'interval' ? { completionWatch: true as const } : {}),
               ...(row.kind === 'github_run' && row.native ? { githubWatch: { url: row.url, scope: row.native, ...(row.runAttempt !== undefined ? { runAttempt: row.runAttempt } : {}) } } : {}) } });
         } catch {
           // An unknown enqueue result may already be persisted. Keep this exact ID and
@@ -463,6 +473,8 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
         inputs.push({ id, state: 'queued' });
       }
       if (row.kind !== 'interval') {
+        if (known?.state === 'queued' && !known.scheduled?.completionWatch)
+          await deps.promoteCompletion?.(known.id, row.sessionId, row.id);
         await replace({ ...row, active: false, lastInputId: id, pendingDueAt: undefined });
         deps.log('prompt watch: completion prompt queued');
       } else {

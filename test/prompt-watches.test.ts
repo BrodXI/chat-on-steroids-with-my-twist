@@ -62,6 +62,7 @@ it('polls GitHub silently, prompts the exact chat once on completed, and survive
   expect(queued[0]).toMatchObject({ sessionId: SESSION, text: expect.stringContaining('failure'), scheduled: { scheduleId: watch.id,
     dueAt: start + 120_000, late: false } });
   expect(queued[0]!.text).toContain('Review the results');
+  expect(queued[0]).toMatchObject({ mode: 'auto', scheduled: { completionWatch: true } });
   expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({ active: false, outcome: 'failure' });
   vi.resetModules();
   (await import('../src/main/durable.js')).initDurableStore(dir);
@@ -129,6 +130,7 @@ it('completes a local terminal watch only for the exact process incarnation, wit
   const now = 1_700_100_000_000;
   const first = await watches.createPromptWatch(SESSION, { kind: 'exec_process', prompt: 'Review this test output',
     processId: 1234, incarnation: 77 }, now);
+  deps.session = async id => ({ id, conversationId: 'this-conversation', activeTurnId: 'running-turn' });
   deps.inspectExecProcess = () => ({ state: 'running' });
   await watches.runDuePromptWatches(now + 30_000, deps);
   expect(queued).toHaveLength(0);
@@ -140,6 +142,7 @@ it('completes a local terminal watch only for the exact process incarnation, wit
   expect(queued[0]).toMatchObject({ scheduled: { scheduleId: first.id, dueAt: now + 31_000, late: false },
     text: expect.stringContaining('exited with code 1') });
   expect(queued[0]!.text).toContain('Review this test output');
+  expect(queued[0]).toMatchObject({ mode: 'auto', scheduled: { completionWatch: true } });
   expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({ active: false, outcome: 'failure', exitCode: 1 });
   await watches.runDuePromptWatches(now + 600_000, deps);
   expect(queued).toHaveLength(1);
