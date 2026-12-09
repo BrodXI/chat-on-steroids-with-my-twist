@@ -2290,6 +2290,7 @@ function parseObservations(input: unknown): ChatObservation[] {
       observation.reason = 'thinking_failed';
     }
     if (kind === 'chat_error' && item['reason'] === 'stream_gone') observation.reason = 'stream_gone';
+    if (kind === 'chat_error' && item['reason'] === 'recorder_stalled') observation.reason = 'recorder_stalled';
     if (kind === 'chat_error' && item['reason'] === 'conversation_length' && isConversationLengthLimit(observation.text)) observation.reason = 'conversation_length';
     if (
       item['goalEligible'] === true &&
@@ -4138,7 +4139,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       !(repair.reason !== 'compaction' && !session.activeTurnId && session.lastTurnOutcome === 'stopped') && !isChatBlocked(conversationId) &&
       !stopRequestedFor(conversationId) && await attributionRepairAllowed(repair, session) &&
       await assistantRepairCurrent(conversationId, repair) && await silenceRepairCurrent(conversationId, repair) &&
-      compactionRepairCurrent(conversationId, repair);
+      compactionRepairCurrent(conversationId, repair) &&
+      (!repair.assistantSource?.recorderStall || !recoveryHeldByCalls(conversationId));
     // An observation still publishing can revoke this handout. Refuse this
     // claim transiently; the same unclaimed token remains eligible to be checked.
     const allowed = current && observationWritesInFlight === 0 && repairsInFlight.get(conversationId) === repair && repair.state === 'handed' && !repair.claimed;
@@ -9373,7 +9375,7 @@ interface Repair {
   /** Reference to the existing work owner, invalidated when genuine activity replaces it. */
   silenceGrant?: ActivityGrant;
   /** The authored question owns transport recovery across document-local generation changes. */
-  assistantSource?: { key: string; turnId: string | null; completed: boolean; deliveryTimeout?: true };
+  assistantSource?: { key: string; turnId: string | null; completed: boolean; deliveryTimeout?: true; recorderStall?: true };
   attribution?: { incident: UnattributedIncident; candidate: UnattributedCandidate };
   claimed?: boolean;
   /**
@@ -9386,6 +9388,8 @@ interface Repair {
   offers?: number;
   /** Browser-reported non-progress action failures on this exact repair episode. */
   foregroundFailures?: number;
+  /** Failed fresh proofs, distinct from attempted navigation failures. */
+  stallProofFailures?: number;
   /**
    * When a page last asked to claim this repair (#1922). A claim refused for the moment still proves
    * a page is there, so offers made while one asked recently are not counted toward the no-page
@@ -9817,6 +9821,25 @@ async function assistantRepairCurrent(conversationId: string, repair: Repair): P
   const [start] = question ? [] : await readRecentEvents(repair.sessionId, 1, { kinds: ['turn_start'] });
   const key = question ? `user:${question.messageId}` : `turn:${start?.turnId ?? 'page'}`;
   if (key !== source.key) return false;
+  // A durable Continue row proves a confirmed reload, including after restart.
+  // Never replay an authorized (possibly delivered) Send for its old question.
+  // A never-authorized receipt can be superseded by newer exact attributed work.
+  if (source.recorderStall && repair.state !== 'done' && question) {
+    const receipts = (await listInputs()).filter(row => row.sessionId === repair.sessionId &&
+      row.recovery?.questionId === question.messageId && row.recovery?.postReloadError === true &&
+      row.recovery?.episode?.startsWith('assistant-error:'));
+    if (receipts.length) {
+      const [durableWork] = await readRecentEvents(repair.sessionId, 1, { kinds: ['tool_call'], maxBytes: 256 * 1024,
+        acceptEvent: event => event.kind === 'tool_call' && event.call.conversationId === conversationId &&
+          event.call.attributionMethod === 'request_id' && !event.call.endsActivity &&
+          event.seq > (question.origin ?? question.seq) });
+      const progressedAt = Math.max(lastAttributedCallAt.get(conversationId) ?? 0, durableWork?.time ?? 0);
+      if (receipts.some(row => row.sendAuthorizedAt !== undefined || progressedAt <= row.createdAt)) {
+        logInfo(`bridge: recorder stall reload already confirmed for ${conversationId}; retaining durable Continue receipt`);
+        return false;
+      }
+    }
+  }
   // A full answer first revealed after the failure retires the repair immediately.
   // An error originally filed for an already-completed stuck composer still owns its reload.
   if (!source.completed && await readCompletedFinal(repair.sessionId, conversationId, source.turnId)) return false;
@@ -10539,6 +10562,10 @@ async function noteRecoveryObservations(
     // An explicit delivery timeout needs a recovery prompt after the browser confirms a reload,
     // including when the interrupted answer had not yet called a local tool.
     if (source && /\bmessage delivery timed out\b/i.test(item.text ?? '')) source.deliveryTimeout = true;
+    if (item.reason === 'recorder_stalled') {
+      if (!source || !item.turnId || source.turnId !== item.turnId || source.completed || !source.key.startsWith('user:')) continue;
+      source.recorderStall = true;
+    }
     // The reads above yield: the chat may have moved on since, so the report is checked again
     // against the session as it is now, before any recovery is queued (CodeRabbit on #1927).
     if (sessionId && item.turnId && staleReport(await getSession(sessionId))) continue;
@@ -12272,6 +12299,7 @@ async function takePendingRepairs(
     requiresClaim?: boolean;
     /** A silence repair whose confirmation files an automatic Continue, so an error page may be kept. */
     continueFollows?: boolean;
+    stallQuestionId?: string;
   }> = [];
   for (const [conversationId, repair] of repairsInFlight) {
     // Another browser holds this chat. Offered here, a reload finds no tab and opens a copy. Not for
@@ -12371,6 +12399,7 @@ async function takePendingRepairs(
         ready.push({ conversationId, token: repair.token, reason: repair.reason, focus: repair.reason === 'compaction',
           ...(ownSent.length ? { ownSent } : {}),
           ...(repairNeedsClaim(repair) ? { requiresClaim: true } : {}),
+          ...(repair.assistantSource?.recorderStall ? { stallQuestionId: repair.assistantSource.key.slice(5) } : {}),
           ...(repair.reason === 'silence' && recoveryInputAllowed(repair.sessionId, conversationId) ? { continueFollows: true } : {}) });
       }
   }
@@ -12649,12 +12678,16 @@ async function failRepairAttempt(
     // ChatGPT recovered by itself and is answering: the page keeps the reload for after the answer
     // instead of ending it. Nothing failed, so it is neither a warning nor a "Reload failed" row.
     const streaming = why === 'streaming';
-    const heldByApproval = repair.reason === 'unattributed' && streaming && approval;
+    const stallUnverified = why === 'stall-unverified' && repair.assistantSource?.recorderStall === true;
+    const stallHeld = why === 'stall-held' && repair.assistantSource?.recorderStall === true;
+    const heldByApproval = (repair.reason === 'unattributed' || repair.assistantSource?.recorderStall === true) && streaming && approval;
     if (heldByApproval) {
       // The pre-navigation page check can see the card before the next activity poll.
       await noteApprovalCard(conversationId, true, repair.sessionId, approvalWaitDeps);
       if (repairsInFlight.get(conversationId) !== repair) return;
-      logInfo(`bridge: holding the unattributed refresh for ${conversationId}: ChatGPT's tool approval card is waiting for the user`);
+      logInfo(`bridge: holding the ${repair.reason === 'unattributed' ? 'unattributed refresh' : 'recorder stall recovery'} for ${conversationId}: ChatGPT's tool approval card is waiting for the user`);
+    } else if (stallUnverified || stallHeld) {
+      if (!repair.awaitingStream) logInfo(`bridge: recorder stall recovery for ${conversationId} waits for fresh safe page proof`);
     } else if (streaming) {
       if (!repair.awaitingStream)
         logInfo(`bridge: ChatGPT is answering again in ${conversationId}; the ${repair.reason} repair waits until it finishes`);
@@ -12668,10 +12701,12 @@ async function failRepairAttempt(
       const detail = why && Object.hasOwn(REPAIR_FAIL_REASONS, why) ? `: ${REPAIR_FAIL_REASONS[why]}${exact ? ` — ${exact}` : ''}` : '';
       logWarn(`bridge: the browser reported failed ${repair.reason} recovery for ${conversationId} (${action ?? 'action unspecified'}${detail})`);
     }
-    repair.awaitingStream = streaming && !heldByApproval;
+    repair.awaitingStream = (streaming && !heldByApproval) || stallUnverified || stallHeld;
     await updateRepairProgress(
       conversationId,
       repair,
+      stallUnverified ? 'Stall recovery waits for a readable, unchanged page; nothing was reloaded.' :
+      stallHeld ? 'Stall recovery waits for active work or a draft to clear; nothing was reloaded.' :
       heldByApproval ? APPROVAL_REPAIR_DEFERRED_TEXT : streaming
         ? repair.attribution ? 'Not reloaded: ChatGPT is answering.' : 'ChatGPT is answering again; recovery waits until it finishes.'
         : `${action === 'reopened' ? 'Reopen' : action === 'resumed' ? 'Resume' : 'Reload'} failed while ${repairPurpose(repair).during}${repair.attribution ? '.' : '; will retry.'}`
@@ -12686,6 +12721,18 @@ async function failRepairAttempt(
     // Two real browser action failures (or the single terminal attribution attempt)
     // make this a recovery that cannot presently be carried out. Bring the exact tab
     // forward, but never turn that presentation into another reload or automatic Send.
+    if (stallHeld || heldByApproval || streaming) repair.stallProofFailures = 0;
+    if (stallUnverified || stallHeld) {
+      const tries = stallUnverified ? (repair.stallProofFailures = (repair.stallProofFailures ?? 0) + 1) : 0;
+      repair.notBefore = Math.max(repair.notBefore, Date.now() + (tries > 2 ? browserPickupDelay(tries - 3) : NAVIGATION_RECOVERY_COOLDOWN_MS));
+      if (tries >= 2) forceOpenStalledWorkTabOnce(conversationId, repair.sessionId,
+        `repair:${repair.sessionId}:${repair.episode}`, 'recovery-failed', () => repairsInFlight.get(conversationId) === repair);
+      if (tries >= BROWSER_PICKUP_ATTEMPT_LIMIT) {
+        repair.state = 'done'; repair.claimed = false;
+        await updateRepairProgress(conversationId, repair, 'Stopped trying to recover this chat: the browser could not prove the stalled source was safe to reload. Open ChatGPT to inspect it.');
+        return;
+      }
+    }
     if (why === 'error') {
       repair.foregroundFailures = (repair.foregroundFailures ?? 0) + 1;
       if (repair.foregroundFailures >= (repair.reason === 'unattributed' ? 1 : 2)) {

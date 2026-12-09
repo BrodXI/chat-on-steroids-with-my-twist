@@ -3901,6 +3901,7 @@ async function maintainOnce() {
       reason: typeof entry?.reason === 'string' ? entry.reason : '',
       requiresClaim: entry?.requiresClaim === true,
       continueFollows: entry?.continueFollows === true,
+      stallQuestionId: typeof entry?.stallQuestionId === 'string' ? entry.stallQuestionId : null,
       suspended: entry?.reason === 'stalled',
       focus: Boolean(entry && entry.focus === true),
       // The app's own automatic sends in this chat, with their message ids (#2074): bounded, well-formed only.
@@ -4032,7 +4033,7 @@ function repairChangeDetail(latest) {
 }
 
 async function performBrowserRepairs(repairs, policy) {
-  for (const { conversationId, token, reason, focus, requiresClaim, continueFollows, suspended, ownSent } of repairs) {
+  for (const { conversationId, token, reason, focus, requiresClaim, continueFollows, suspended, ownSent, stallQuestionId } of repairs) {
     // Re-scanned per repair rather than reused from above. Earlier entries in this same batch
     // may have created a tab, and the scan has to be the state immediately before the action or
     // the duplicate rule below is deciding on a tab list that no longer exists.
@@ -4073,6 +4074,7 @@ async function performBrowserRepairs(repairs, policy) {
       }
       // The tab scan can yield while attribution recovers or a final/new question
       // retires an interrupted-response repair. Claim only at the action boundary.
+      let checkedSource = null;
       if (requiresClaim) {
         // A responsive document flushes native progress and manual Stop before
         // main revalidates its original grant. An unresponsive page contributes
@@ -4098,6 +4100,7 @@ async function performBrowserRepairs(repairs, policy) {
           const latest = inspectTurn ? await tabReply(target.id, { type: 'clf-repair-check', conversationId, draftOnly, ...own,
             ...(check?.safe === true ? { expected: { revision: check.revision, turnId: check.turnId, questionId: check.questionId } } : {}) },
             documentId ? { documentId } : undefined) : null;
+          if (latest?.safe === true) checkedSource = { revision: latest.revision, turnId: latest.turnId, questionId: latest.questionId };
           const tab = await chrome.tabs.get(target.id);
           // What exactly stopped the action, so the app's log can say it (#1086): the second
           // check's own reason, a first check the page never answered, or the tab itself.
@@ -4162,13 +4165,38 @@ async function performBrowserRepairs(repairs, policy) {
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=other-chat`);
           continue;
         }
-        if (status?.ok === true && status.streaming === true &&
-            (reason !== 'assistant-error' || status.assistantError === false)) {
-          // Not a failure: ChatGPT is answering, and the app says so instead of "Reload failed".
+        // A quiet recorder is not authority to interrupt a native stream.
+        if (status?.ok === true && (status.approval === true ||
+            (status.streaming === true &&
+              (reason !== 'assistant-error' || status.assistantError === false || Boolean(stallQuestionId))))) {
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=streaming${status.approval === true ? '&approval=1' : ''}`);
           continue;
         }
-        if (reason === 'assistant-error' && status?.ok === true && status.assistantError === false) {
+        if (reason === 'assistant-error' && stallQuestionId) {
+          const defer = why => call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=${why}`);
+          const preserve = () => call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
+          if (!status?.ok || !checkedSource || !checkedSource.questionId) { await defer('stall-unverified'); continue; }
+          if (checkedSource.questionId !== stallQuestionId) { await preserve(); continue; }
+          // Unknown or busy proof is not successful recovery. Recheck the exact
+          // question, native final, progress and draft immediately before reload.
+          const proof = await tabReply(target.id, { type: 'clf-repair-check', conversationId,
+            expected: checkedSource, verifyRecorderStall: true,
+            ...(Array.isArray(ownSent) ? { ownSent } : {}) }, documentId ? { documentId } : undefined);
+          if (!proof || proof.safe !== true) {
+            if (proof?.why === 'changed' && ['question', 'turn', 'progress'].includes(proof.changed)) await preserve();
+            else await defer(proof && ['draft', 'tool-running', 'sending', 'page-busy', 'compaction'].includes(proof.why)
+              ? 'stall-held' : 'stall-unverified');
+            continue;
+          }
+          if (proof.questionId !== checkedSource.questionId || proof.turnId !== checkedSource.turnId ||
+              proof.revision !== checkedSource.revision || proof.recorderStallState === 'resolved') {
+            await preserve(); continue;
+          }
+          if (proof.recorderStallState !== 'stalled' && proof.recorderStallState !== 'transport-error') {
+            await defer(proof.recorderStallState === 'held' ? 'stall-held' : 'stall-unverified');
+            continue;
+          }
+        } else if (reason === 'assistant-error' && status?.ok === true && status.assistantError === false) {
           await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
           continue;
         }
@@ -4207,6 +4235,10 @@ async function performBrowserRepairs(repairs, policy) {
       // for the reload and for the temporary-chat rule, so neither acts on where the tab used to be.
       // A tab that cannot be read now is gone or unreadable: the scan's view stands, as the reload will say.
       const fresh = target ? await chrome.tabs.get(target.id).catch(() => null) : null;
+      if (target && stallQuestionId && !fresh) {
+        await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=stall-unverified`);
+        continue;
+      }
       const seen = fresh ?? target;
       if (seen && [seen.pendingUrl, seen.url].some(url => /[?&]temporary-chat=true(?:[&#]|$)/.test(url || ''))) {
         await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved&preservedFor=temporary-chat`);

@@ -49,6 +49,8 @@ jobs:
             files: test/continuation.test.ts test/handoff-answer-recovery.test.ts test/recorded-handoff-recovery.test.ts test/prompt-watches.test.ts
           - group: updater
             files: test/fork-releases.test.ts test/update.test.ts
+          - group: recorder
+            files: test/content-script.test.ts
           - group: browser
             files: test/chatgpt-dom-input.test.ts test/extension.test.ts test/firefox-extension-package.test.ts test/project-compact-send.test.ts
     steps:
@@ -79,3 +81,5 @@ jobs:
       - run: npm ci
       - name: Execute isolated restart acceptance (no provider credentials)
         run: node scripts/verify-handoff-restart.mjs
+      - name: Execute isolated stall and durable Continue acceptance (synthetic provider)
+        run: node scripts/verify-handoff-restart.mjs --stall

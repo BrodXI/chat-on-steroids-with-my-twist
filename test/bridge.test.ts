@@ -14007,6 +14007,74 @@ describe('unattributed activity recovery', () => {
     expect(getLog().at(-1)!.message).toMatch(/\(reloaded: the page changed before the action\)$/);
   });
 
+  it.each(['stall-unverified', 'stall-held'] as const)('keeps a recorder repair pending without navigation or a Continue when page proof is %s', async why => {
+    vi.useFakeTimers();
+    try {
+      await pair();
+      const chat = randomUUID(), turnId = 'stall-proof-turn';
+      await events(chat, [{ kind: 'user_message', time: Date.now(), messageId: 'stall-proof-question',
+        text: 'Continue the original task.' }, openTurn(turnId), {
+        kind: 'chat_error', time: Date.now(), turnId, reason: 'recorder_stalled',
+        text: 'No visible progress for ten minutes.', recoverable: true
+      }, endTurn(turnId, 'stalled')]);
+      const first = await maintenance();
+      expect(first).toMatchObject({ conversationId: chat, reason: 'assistant-error', stallQuestionId: 'stall-proof-question' });
+      expect((await request('POST', '/repairs/claim', { body: { token: first!.token } })).body.allowed).toBe(true);
+      const held = await request('GET', `/status?repairFailed=${first!.token}&repairAction=reloaded&why=${why}`);
+      expect(held.status).toBe(200);
+      expect(held.body.repairs).toEqual([]);
+      const session = (await findSessionByConversation(chat))!;
+      const { listInputs } = await import('../src/main/session/input.js');
+      expect((await listInputs()).filter(row => row.sessionId === session.id && row.recovery)).toHaveLength(0);
+      const expected = why === 'stall-unverified' ? 'Stall recovery waits for a readable, unchanged page; nothing was reloaded.'
+        : 'Stall recovery waits for active work or a draft to clear; nothing was reloaded.';
+      expect((await readEvents(session.id, { kinds: ['progress'] })).some(event =>
+        event.kind === 'progress' && event.message.text === expected)).toBe(true);
+      await vi.advanceTimersByTimeAsync(NAVIGATION_RECOVERY_COOLDOWN_MS);
+      const retry = await maintenance();
+      expect(retry).toMatchObject({ conversationId: chat, reason: 'assistant-error', stallQuestionId: 'stall-proof-question' });
+      expect((await request('POST', '/repairs/claim', { body: { token: retry!.token } })).body.allowed).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('binds a recorder stall to its exact unfinished question and files one durable recovery after reload', async () => {
+    const input = await import('../src/main/session/input.js');
+    const { recoveryHeldByCalls, recoveryInputAllowed, sessionInputActivity } = await import('../src/main/bridge.js');
+    input.configureInputDelivery({ recoveryAllowed: recoveryInputAllowed, callsHoldRecovery: recoveryHeldByCalls,
+      activity: sessionInputActivity, applyAutomation: async () => {}, changed: () => {} });
+    const previous = getConfig();
+    await saveConfig({ ...previous, ui: { ...previous.ui, autoContinue: true } });
+    try {
+      await pair();
+      const chat = randomUUID(), turnId = 'recorder-stall-turn';
+      const notice = { kind: 'chat_error', time: Date.now(), turnId, reason: 'recorder_stalled',
+        text: 'No visible progress for ten minutes.', recoverable: true };
+      await events(chat, [{ kind: 'user_message', time: Date.now(), messageId: 'corrected-question',
+        text: 'Preserve existing work and use the new correction.' }, openTurn(turnId), notice, endTurn(turnId, 'stalled')]);
+      const repair = await maintenance();
+      expect(repair).toMatchObject({ conversationId: chat, reason: 'assistant-error', stallQuestionId: 'corrected-question' });
+      const { trackInFlight, emptyEvidence } = await import('../src/main/mcp/call-context.js');
+      await trackInFlight({ startedAt: Date.now(), transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+        caller: { conversationId: chat, requestId: 'active-stall-source-call', transportKey: null } }, async () => {
+        expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(false);
+      });
+      expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(true);
+      expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(false);
+      await maintenance(repair!.token, 'reloaded');
+      await maintenance(repair!.token, 'reloaded');
+      const session = (await findSessionByConversation(chat))!;
+      const rows = (await input.listInputs()).filter(row => row.sessionId === session.id && row.recovery);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.recovery).toMatchObject({ questionId: 'corrected-question', postReloadError: true });
+      expect(rows[0]?.silenceBoundary?.turnId).toBe(turnId);
+      await events(chat, [notice]);
+      expect((await maintenance())?.reason).not.toBe('assistant-error');
+    } finally {
+      input.configureInputDelivery(null as never);
+      await writeDurableNow('session-input', []); input.resetInputForTests(); await saveConfig(previous);
+    }
+  });
+
   it('preserves a recovered assistant-error page without spending a later reload on the same question', async () => {
     await pair();
     await events(PRIME, [

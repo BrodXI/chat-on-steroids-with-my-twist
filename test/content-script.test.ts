@@ -10913,6 +10913,55 @@ describe('a stop button that goes missing while the turn is still running', () =
     expect(live.sent.some((message) => message.type === 'reload_owned_chat')).toBe(false);
   });
 
+  it('proves the same recorder stall through the repair handler after the generation settles', async () => {
+    const conversationId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    live = await harness();
+    userTurn(live.document, 'exact-stall-question', 'Finish the outstanding task.');
+    startGenerating(live.document, { send: false });
+    const section = assistantTurn(live.document, 'exact-stall-answer', []);
+    live.hook.observe(); await settle();
+    const local = emitted(live.sent, 'turn_start').at(-1)!.event.turnId;
+    // The native reader discards empty descriptors: a visible assistant shell alone
+    // cannot prove which provider turn owns it. Supply an actual interim message.
+    const descriptor = { turnId: 'exact-stall-answer', conversationId,
+      endMessageId: null, calls: [], activities: [], messages: [{
+        role: 'assistant', messageId: 'stall-interim', rawMessageId: 'stall-interim',
+        stable: true, rawText: 'Checking the outstanding work.'
+      }] };
+    await bindFiberTurns([{ section, turn: descriptor }]);
+    const win = live.window as any;
+    let terminal = false;
+    win.setTimeout = (fn: () => void, ms: number) => globalThis.setTimeout(fn, ms);
+    win.addEventListener('message', (event: any) => {
+      if (event.data?.source !== 'clf-fiber-ask') return;
+      const nonce = event.data.nonce;
+      section.setAttribute('data-clf-fiber-turn', nonce + ':0');
+      win.dispatchEvent(new win.MessageEvent('message', { source: win, data: {
+        source: 'clf-fiber-reply', nonce, scanToken: nonce, v: fiberVersion, scanOk: true, rows: [],
+        turns: [{ index: 0, ...descriptor, ...(terminal ? {
+          endMessageId: 'late-native-final', messages: [{ role: 'assistant', messageId: 'late-native-final',
+            rawMessageId: 'late-native-final', stable: true, rawText: 'The task is finished.' }]
+        } : {}) }]
+      } }));
+    });
+    live.advance(live.hook.STALL_MS + 1);
+    live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'chat_error').at(-1)?.event).toMatchObject({ turnId: local, reason: 'recorder_stalled' });
+    const check = (expected?: unknown) => live!.runtimeMessage({
+      type: 'clf-repair-check', conversationId, expected, verifyRecorderStall: true
+    });
+    expect(await check()).toMatchObject({ recorderStallState: 'held' });
+    stopGenerating(live.document);
+    live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS + 1);
+    live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').at(-1)?.event).toMatchObject({ turnId: local, outcome: 'stalled' });
+    const before = await check();
+    expect(before).toMatchObject({ safe: true, turnId: local, questionId: 'm-exact-stall-question', recorderStallState: 'stalled' });
+    terminal = true;
+    expect(await check(before)).not.toMatchObject({ safe: true, recorderStallState: 'stalled' });
+  });
+
   it("does not call a turn stalled while ChatGPT's tool approval card waits for the user", async () => {
     // VM stress test, 2026-10-06: the card held an echo for ten minutes and the page reported
     // the turn as dead, although only the user's answer was missing.

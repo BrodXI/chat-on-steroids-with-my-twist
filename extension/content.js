@@ -647,6 +647,9 @@
       adoptOpenTurn(owner);
       genNode = pageTurn?.node || null;
     }
+    // Actual new work invalidates a previous stall verdict. If the same turn
+    // goes quiet again it may report a new episode; main retains the reload budget.
+    stallReported = false;
     lastChangeAt = Date.now();
     turnProgressRevision++;
     turnProgressSource = source;
@@ -2869,6 +2872,7 @@
     // and waits for it to hold still first. See noteGoalTurn.
     noteGoalTurn(ended, result.outcome, endedTurnId);
     turnStartedAt = 0;
+    if (result.outcome !== 'stalled') stallReported = false;
     unwitnessedGeneration = false;
     genNode = null;
   }
@@ -3333,6 +3337,7 @@
             'No visible progress for ten minutes. The app could not confirm that this turn finished.'
           ),
           turnId,
+          reason: 'recorder_stalled',
           recoverable: true
         });
       }
@@ -10420,6 +10425,34 @@
     });
   }
 
+  /** A recorder stall is not a ChatGPT transport banner. Keep the exact local
+   * verdict after a stalled turn settles, but never after new work, a final, Stop,
+   * a new question, or approval. Used only by the existing claimed error repair. */
+  function currentRecorderStall() {
+    try {
+      if (!alive || !conversationId || CLF_DOM.conversationId() !== conversationId ||
+          !turnId || !openedUserMessageId) return 'unknown';
+      const question = CLF_DOM.messages().filter(userMessagePresent).at(-1)?.id;
+      if (!question) return 'unknown';
+      if (question !== openedUserMessageId || stopRequestedAt || fiberTerminalMessageId) return 'resolved';
+      const latest = CLF_DOM.turns().at(-1);
+      if (latest?.role === 'assistant') {
+        const native = fiberTurnFor(latest);
+        if (!native || native.conversationId !== conversationId) return 'unknown';
+        if (native.endMessageId || native.terminalWithoutFinal) return 'resolved';
+        if ((native.calls || []).some(call => !call.answered)) return 'held';
+      }
+      if (CLF_DOM.approvalWaiting() || pendingTools > 0 || nativeBusy || desktopInputBusy || job?.busy) return 'held';
+      // A recorder stall cannot override a live native stream, even if a stale
+      // transport banner is still visible. The native error owner has its own policy.
+      if (CLF_DOM.generating() || deliberateTurnLive()) return 'held';
+      if (currentAssistantError()) return 'transport-error';
+      if (!stallReported) return turnProgressSource && turnProgressSource !== 'adopted' ? 'resolved' : 'unknown';
+      if (Date.now() - lastChangeAt <= STALL_MS) return 'held';
+      return 'stalled';
+    } catch { return 'unknown'; }
+  }
+
   /**
    * When a pickup first found the source answer broken while ChatGPT still showed Stop.
    *
@@ -13905,8 +13938,8 @@
     if (!current()) return { safe: false, why: 'page-changed' };
     if (stopRequestedAt) return { safe: false, why: 'stop-requested' };
     const source = currentAssistantTurn();
-    if (source) await refreshFiber({ pageTurnId: source.id, pageTurn: source.node || source.nodes?.[0] });
-    await flush();
+    const nativeRead = source ? await refreshFiber({ pageTurnId: source.id, pageTurn: source.node || source.nodes?.[0] }) : true;
+    const journalFlushed = await flush();
     const questionId = CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id ?? null;
     const expected = message.expected;
     // Which part moved since the first check, and for progress what moved it, so a refused
@@ -13917,6 +13950,8 @@
       [desktopInputBusy, 'sending'], [nativeBusy, 'page-busy'], [job?.busy, 'compaction'], [draft(), 'draft'],
       [changed, 'changed']],
     { revision: turnProgressRevision, turnId, questionId,
+      ...(message.verifyRecorderStall === true ? { recorderStallState: journalFlushed &&
+        (CLF_DOM.turns().at(-1)?.role !== 'assistant' || nativeRead) ? currentRecorderStall() : 'unknown' } : {}),
       ...(changed ? { changed, ...(changed === 'progress' && turnProgressSource ? { progressBy: turnProgressSource } : {}) } : {}) });
   }
 
@@ -15203,6 +15238,7 @@
           // Historical failed turns can remain mounted in the DOM and must not authorize a
           // reload of a newer response.
           assistantError,
+          recorderStalled: stallReported && currentRecorderStall() === 'stalled',
           recorderVersion: RECORDER_VERSION,
           runId: RUN_ID,
           conversationId,
