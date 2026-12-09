@@ -400,3 +400,193 @@ it('pins the first observed attempt of an older scoped watch and preserves it ac
   expect(queued[0]?.scheduled.githubWatch).toEqual({ url: WATCH_URL, scope: SCOPE, runAttempt: 2 });
   expect(queued[0]?.text).toContain('(attempt 2)');
 });
+
+
+it('deduplicates an active native watch after CLI connection without replacing its saved credential provider', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_700_900_000_000;
+  const native = { projectId: PROJECT, accountId: 7, repositoryId: 42 };
+  const spec = { kind: 'github_run' as const, url: WATCH_URL, runAttempt: 1, pollMinutes: 1, prompt: 'Review native run' };
+  const original = await watches.createPromptWatch(SESSION, { ...spec, native }, start);
+  const duplicate = await watches.createPromptWatch(SESSION, { ...spec, native: SCOPE, prompt: 'Review through CLI' }, start + 1);
+  expect(duplicate).toEqual(original);
+  expect(await watches.listPromptWatches(SESSION)).toEqual([original]);
+
+  // A stale saved provider must not be silently replaced with CLI credentials.
+  inspectGithub.mockRejectedValueOnce(new Error('Legacy native credential unavailable'));
+  await watches.runDuePromptWatches(start + 1, deps);
+  expect(queued).toHaveLength(0);
+  expect(inspectGithub).toHaveBeenCalledWith(WATCH_URL, SESSION, native, 1);
+  expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({
+    id: original.id, native, active: true, lastError: 'unavailable'
+  });
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success', runAttempt: 1 });
+  await watches.runDuePromptWatches(start + 60_001, deps);
+  expect(inspectGithub).toHaveBeenLastCalledWith(WATCH_URL, SESSION, native, 1);
+  expect(queued).toHaveLength(1);
+});
+
+it('deduplicates a completed CLI watch when a native watch is registered after restart but keeps distinct identities independent', async () => {
+  const { watches, deps, queued, inspectGithub } = await setup();
+  const start = 1_701_000_000_000;
+  const native = { projectId: PROJECT, accountId: 7, repositoryId: 42 };
+  const spec = { kind: 'github_run' as const, url: WATCH_URL, runAttempt: 1, pollMinutes: 1, prompt: 'Review CLI run' };
+  const first = await watches.createPromptWatch(SESSION, { ...spec, native: SCOPE }, start);
+  inspectGithub.mockResolvedValue({ status: 'completed', conclusion: 'success', runAttempt: 1 });
+  await watches.runDuePromptWatches(start, deps);
+  expect(queued).toHaveLength(1);
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  const duplicate = await restarted.createPromptWatch(SESSION, { ...spec, native, prompt: 'Review native run' }, start + 1);
+  expect(duplicate).toMatchObject({ id: first.id, active: false, native: SCOPE });
+  await restarted.runDuePromptWatches(start + 2, deps);
+  expect(queued).toHaveLength(1);
+
+  const distinct = [
+    await restarted.createPromptWatch(SESSION, { ...spec, native, runAttempt: 2 }, start + 3),
+    await restarted.createPromptWatch(SESSION, { ...spec, native: { ...native, accountId: 8 } }, start + 3),
+    await restarted.createPromptWatch(SESSION, { ...spec, native: { ...native, repositoryId: 43 } }, start + 3),
+    await restarted.createPromptWatch(SESSION, { ...spec, native: { ...native, projectId: 'd28c2d7f-dd23-418b-9c43-e2af1d13e84d' } }, start + 3),
+    await restarted.createPromptWatch(SESSION, { ...spec, native, url: WATCH_URL.replace('12345', '12346') }, start + 3),
+    await restarted.createPromptWatch(OTHER, { ...spec, native }, start + 3)
+  ];
+  expect(new Set([first.id, ...distinct.map(watch => watch.id)]).size).toBe(7);
+  expect(distinct.every(watch => watch.active)).toBe(true);
+});
+
+it('does not infer cross-provider attempt identity for older unpinned records', async () => {
+  const { watches } = await setup();
+  const start = 1_701_100_000_000;
+  const native = { projectId: PROJECT, accountId: 7, repositoryId: 42 };
+  const spec = { kind: 'github_run' as const, url: WATCH_URL, pollMinutes: 1, prompt: 'Review old run' };
+  const original = await watches.createPromptWatch(SESSION, { ...spec, native }, start);
+  const other = await watches.createPromptWatch(SESSION, { ...spec, native: SCOPE, runAttempt: 1 }, start);
+  expect(other.id).not.toBe(original.id);
+  expect(await watches.listPromptWatches(SESSION)).toHaveLength(2);
+});
+
+
+function mockLegacyWatchAuthority() {
+  const legacy = { accountId: 7, repositoryId: 42, write: false, actions: false };
+  const project: { id: string; githubOnly: true; github: string; githubNative?: typeof legacy; githubCli?: { accountId: number; repositoryId: number } } = {
+    id: PROJECT, githubOnly: true, github: 'https://github.com/example/repo', githubNative: legacy
+  };
+  const nativeStatus = vi.fn(async (): Promise<{ accountId: number; login: string; kind: string } | null> => null);
+  const nativeRepository = vi.fn(async () => { throw new Error('Native GitHub credential unavailable'); });
+  const cliStatus = vi.fn(async () => ({ state: 'ready', account: { accountId: 7, login: 'owner' }, accounts: [] }));
+  const verifyRepository = vi.fn(async () => ({ binding: { accountId: 7, repositoryId: 42 } }));
+  const inspectRun = vi.fn(async () => ({ status: 'completed', conclusion: 'success', runAttempt: 1 }));
+  const cli = { status: cliStatus, verifyRepository, inspectRun, authorityRevision: 0 };
+  vi.doMock('../src/main/session/store.js', () => ({ getSession: async () => ({ projectId: PROJECT }) }));
+  vi.doMock('../src/main/projects.js', () => ({ getProject: async () => project }));
+  vi.doMock('../src/main/github-native.js', () => ({ nativeGitHubStatus: nativeStatus, nativeGitHubRepository: nativeRepository }));
+  vi.doMock('../src/main/github-cli.js', () => ({ githubCli: cli }));
+  return { project, legacy, nativeStatus, nativeRepository, cliStatus, verifyRepository, inspectRun, cli };
+}
+
+function unmockLegacyWatchAuthority() {
+  vi.doUnmock('../src/main/session/store.js');
+  vi.doUnmock('../src/main/projects.js');
+  vi.doUnmock('../src/main/github-native.js');
+  vi.doUnmock('../src/main/github-cli.js');
+}
+
+it('registers a legacy CLI fallback only for absent native credentials and exact account and repository', async () => {
+  const { project, legacy, nativeStatus, cliStatus, verifyRepository, nativeRepository } = mockLegacyWatchAuthority();
+  try {
+    const { watches } = await setup();
+    const scope = await watches.nativeGitHubWatchScope(SESSION, WATCH_URL);
+    expect(scope).toEqual({ ...SCOPE, legacyCliFallback: true });
+    expect(verifyRepository).toHaveBeenCalledWith(project.github, 7);
+    expect(project.githubNative).toEqual(legacy);
+    expect(nativeRepository).not.toHaveBeenCalled();
+
+    cliStatus.mockResolvedValueOnce({ state: 'ready', account: { accountId: 8, login: 'other' }, accounts: [] });
+    await expect(watches.nativeGitHubWatchScope(SESSION, WATCH_URL)).rejects.toThrow(/account does not match/);
+    expect(verifyRepository).toHaveBeenCalledTimes(1);
+    verifyRepository.mockResolvedValueOnce({ binding: { accountId: 7, repositoryId: 43 } });
+    await expect(watches.nativeGitHubWatchScope(SESSION, WATCH_URL)).rejects.toThrow(/repository does not match/);
+    verifyRepository.mockRejectedValueOnce(new Error('Repository access denied'));
+    await expect(watches.nativeGitHubWatchScope(SESSION, WATCH_URL)).rejects.toThrow(/access denied/);
+
+    // A restored native credential during verification invalidates this registration.
+    nativeStatus.mockResolvedValueOnce(null).mockResolvedValueOnce({ accountId: 7, login: 'owner', kind: 'app' });
+    await expect(watches.nativeGitHubWatchScope(SESSION, WATCH_URL)).rejects.toThrow(/connection changed/);
+  } finally { unmockLegacyWatchAuthority(); }
+});
+
+it('does not use CLI fallback on native authentication or permission errors or for saved native watches', async () => {
+  const { nativeStatus, nativeRepository, cliStatus, inspectRun } = mockLegacyWatchAuthority();
+  try {
+    const { watches } = await setup();
+    const native = { projectId: PROJECT, accountId: 7, repositoryId: 42 };
+    nativeStatus.mockRejectedValueOnce(new Error('Saved GitHub connection is invalid'));
+    await expect(watches.nativeGitHubWatchScope(SESSION, WATCH_URL)).rejects.toThrow(/invalid/);
+    nativeStatus.mockResolvedValueOnce({ accountId: 8, login: 'other', kind: 'app' });
+    expect(await watches.nativeGitHubWatchScope(SESSION, WATCH_URL)).toEqual(native);
+    nativeRepository.mockRejectedValueOnce(new Error('Native repository permission denied'));
+    await expect(watches.inspectGithubRun(WATCH_URL, SESSION, native, 1)).rejects.toThrow(/permission denied/);
+    // A new matching registration may select CLI, but an already saved native
+    // watch must still fail closed through its original provider.
+    const fallback = await watches.nativeGitHubWatchScope(SESSION, WATCH_URL);
+    expect(fallback).toEqual({ ...SCOPE, legacyCliFallback: true });
+    expect(cliStatus).toHaveBeenCalledTimes(1);
+    await expect(watches.inspectGithubRun(WATCH_URL, SESSION, native, 1)).rejects.toThrow(/credential unavailable/);
+    expect(inspectRun).not.toHaveBeenCalled();
+    const spec = { kind: 'github_run' as const, url: WATCH_URL, runAttempt: 1, pollMinutes: 1, prompt: 'Review' };
+    const original = await watches.createPromptWatch(SESSION, { ...spec, native });
+    const duplicate = await watches.createPromptWatch(SESSION, { ...spec, native: fallback, prompt: 'Review through CLI' });
+    expect(duplicate).toEqual(original);
+  } finally { unmockLegacyWatchAuthority(); }
+});
+
+it('persists fallback scope through restart and enqueue, rechecks final authority, and respects explicit CLI rebinds', async () => {
+  const { project, legacy, nativeStatus, inspectRun, cli } = mockLegacyWatchAuthority();
+  try {
+    const { watches, deps, queued } = await setup();
+    const start = 1_701_200_000_000;
+    const scope = await watches.nativeGitHubWatchScope(SESSION, WATCH_URL);
+    expect(scope).toEqual({ ...SCOPE, legacyCliFallback: true });
+    const spec = { kind: 'github_run' as const, url: WATCH_URL, native: scope, runAttempt: 1, pollMinutes: 1, prompt: 'Review' };
+    const original = await watches.createPromptWatch(SESSION, spec, start);
+    vi.resetModules();
+    (await import('../src/main/durable.js')).initDurableStore(dir);
+    const restarted = await import('../src/main/prompt-watches.js');
+    expect((await restarted.listPromptWatches(SESSION))[0]).toEqual(original);
+
+    // Restoration does not migrate already registered fallback watches to native.
+    nativeStatus.mockResolvedValue({ accountId: 7, login: 'owner', kind: 'app' });
+    deps.inspectGithub = restarted.inspectGithubRun;
+    await restarted.runDuePromptWatches(start, deps);
+    expect(inspectRun).toHaveBeenCalledWith(project.github, scope, '12345', 1);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.scheduled.githubWatch).toEqual({ url: WATCH_URL, scope, runAttempt: 1 });
+    const proof = await restarted.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!, 1);
+    expect(await proof()).toBe(true);
+    project.githubNative = { ...legacy, repositoryId: 43 };
+    expect(await proof()).toBe(false);
+    await expect(restarted.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!, 1)).rejects.toThrow(/authority changed/);
+    project.githubNative = legacy;
+    const currentProof = await restarted.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!, 1);
+    cli.authorityRevision++;
+    expect(await currentProof()).toBe(false);
+
+    project.githubCli = { accountId: 7, repositoryId: 42 };
+    const explicit = await restarted.nativeGitHubWatchScope(SESSION, WATCH_URL);
+    expect(explicit).toEqual(SCOPE);
+    const duplicate = await restarted.createPromptWatch(SESSION, { ...spec, native: explicit }, start + 1);
+    expect(duplicate).toMatchObject({ id: original.id, native: scope, active: false });
+    const explicitProof = await restarted.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!, 1);
+    project.githubCli = { accountId: 8, repositoryId: 42 };
+    expect(await explicitProof()).toBe(false);
+    await expect(restarted.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!, 1)).rejects.toThrow(/authority changed/);
+    const different = await restarted.nativeGitHubWatchScope(SESSION, WATCH_URL);
+    expect(different).toMatchObject({ accountId: 8, provider: 'cli' });
+    expect(different?.legacyCliFallback).toBeUndefined();
+    project.githubCli = undefined;
+    project.githubNative = undefined;
+    await expect(restarted.assertGitHubWatchAuthority(WATCH_URL, SESSION, scope!, 1)).rejects.toThrow(/authority changed/);
+    expect(queued).toHaveLength(1);
+  } finally { unmockLegacyWatchAuthority(); }
+});

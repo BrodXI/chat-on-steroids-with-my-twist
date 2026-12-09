@@ -3,7 +3,7 @@
  * no arbitrary URL, API proxy, credential getter or shell command is exposed to the renderer/MCP.
  */
 import { z } from 'zod';
-import { getSecret, setSecret } from './secrets.js';
+import { getSecret, readSecretsFor, setSecret } from './secrets.js';
 import { parseGitHubRepository } from './github-project.js';
 import type { GitHubAccountView, GitHubRepoChoice, GitHubNativeBinding } from '../shared/github-native.js';
 import { REGISTERED_GITHUB_APP_CLIENT_ID } from './github-app-registration.js';
@@ -119,8 +119,9 @@ async function saveAppToken(raw: unknown, clientId: string, expectedAccount?: nu
   return saved;
 }
 
-async function loadCredential(): Promise<Credential | null> {
-  const raw = await getSecret(SLOT);
+async function loadCredential(requireReadable = false): Promise<Credential | null> {
+  // A degraded empty status view is not evidence that a credential is absent.
+  const raw = requireReadable ? (await readSecretsFor(key => key === SLOT))[SLOT] : await getSecret(SLOT);
   if (!raw) return null;
   try { return credentialSchema.parse(JSON.parse(raw)); }
   catch { throw new Error('Saved GitHub connection is invalid. Disconnect and connect again.'); }
@@ -139,9 +140,10 @@ async function currentCredential(): Promise<Credential> {
 }
 
 const view = (saved: Credential): GitHubAccountView => ({ login: saved.account.login, accountId: saved.account.id, kind: saved.kind });
-export async function nativeGitHubStatus(): Promise<GitHubAccountView | null> {
+export async function nativeGitHubStatus(requireReadable = false): Promise<GitHubAccountView | null> {
   // Status is local metadata, not a claim that the token is still valid at GitHub.
-  const saved = await loadCredential();
+  // Authority selection requires an authoritative readable store, not the UI's degraded empty view.
+  const saved = await loadCredential(requireReadable);
   return saved ? view(saved) : null;
 }
 

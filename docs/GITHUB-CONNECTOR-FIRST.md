@@ -2,7 +2,9 @@
 
 GitHub-only projects store a repository URL and use ChatGPT's connected GitHub tool by default. No clone, local workspace, or CoS native account is required. In the repository dialog, new projects require verified GitHub CLI authentication; select a repository or enter its exact URL. CoS stores its numeric account and repository identity, not a credential. The optional legacy Native GitHub panel is available only for previously linked projects. Existing native links and chats are preserved.
 
-Native automation retains the existing scoped workflow dispatch, retry, cancellation, and completion watches. The ChatGPT connector is independently authorized and may support additional GitHub operations. A GitHub Actions watch for a URL-only project still uses the authenticated GitHub CLI, and a previously bound watch retains its saved account and repository identity.
+Core `github_read` uses the explicitly verified CLI project binding for bounded repository reads; `github_write` uses it for workflow dispatch without custom inputs, retry failed jobs and cancellation. It does not require a second native credential. CLI-only branch, commit and pull request operations and custom-input dispatch remain with the primary ChatGPT GitHub connector or the GitHub website. Matching legacy native connections retain their original content operations and restricted grants. A legacy-native-only project with no saved native credential may use CLI reads only if its saved numeric account and repository identities match. Reconnect the same repository with GitHub CLI in the CoS picker to enable its CLI workflow controls. Existing project and conversation identities are retained. No fallback occurs after native authentication or permission denial. The ChatGPT connector is independently authorized.
+
+A GitHub Actions watch for a URL-only project still uses the authenticated GitHub CLI. New watches for legacy-native-only projects with a positively absent native credential can use the exactly matching saved CLI account and repository; locked, unreadable or invalid credential storage is not proof of absence. Previously bound watches retain their saved account, repository and provider identity. A verified workflow attempt is deduplicated per session and numeric account/repository even across a provider change; an existing watch is not silently reassigned.
 
 ## GitHub CLI (recommended for automation)
 
@@ -31,7 +33,7 @@ Unconfigured development builds can still use a self-registered GitHub App: open
 
 ## Validation
 
-Verify GitHub-only projects still open and generate connector-first instructions without a native account. Test private repository access through the ChatGPT connector independently. For the installed app, authorize a private repository with the dedicated app, verify its identity and Actions permissions, dispatch a harmless workflow, and confirm the completion watch fires exactly once. Do not claim private native access or successful sign-in based only on mock tests.
+Verify GitHub-only projects still open and generate connector-first instructions without a native account. Test private repository access through the ChatGPT connector independently. For the installed app, verify the CLI-bound private repository and its account identity, dispatch an approved harmless workflow, and confirm the completion watch fires exactly once. Test a legacy native connection separately only when explicitly desired. Do not claim private native access or successful sign-in based only on mock tests.
 
 ## Account-first project creation
 

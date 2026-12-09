@@ -1,4 +1,5 @@
 {
+  "Connect this project to GitHub CLI to enable workflow controls and development context.": "Kết nối dự án này với GitHub CLI để bật điều khiển quy trình làm việc và ngữ cảnh phát triển.",
   "Unsent scheduled message cancelled after Compact & Resume.": "Tin nhắn đã lên lịch nhưng chưa gửi đã bị hủy sau khi dùng “Compact & Resume”.",
   "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "Không thể gửi lệnh tiếp tục tự động trong thời hạn khôi phục 12 giờ. Hãy tự gửi lệnh Tiếp tục để làm tiếp.",
   "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "Làm mới các dự án ChatGPT và chỉ chọn những dự án trong không gian làm việc hiện tại",

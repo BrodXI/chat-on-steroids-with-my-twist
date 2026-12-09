@@ -1,9 +1,13 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-const secrets = vi.hoisted(() => ({ value: null as string | null }));
+const secrets = vi.hoisted(() => ({ value: null as string | null, unavailable: false }));
 vi.mock('../src/main/secrets.js', () => ({
   getSecret: async () => secrets.value,
+  readSecretsFor: async (wanted: (key: string) => boolean) => {
+    if (secrets.unavailable) throw new Error('Secure OS credential storage is unavailable');
+    return secrets.value && wanted('githubNativeCredential') ? { githubNativeCredential: secrets.value } : {};
+  },
   setSecret: async (_key: string, value: string) => { secrets.value = value || null; }
 }));
 const token = 'github_pat_' + 'x'.repeat(80);
@@ -12,7 +16,7 @@ const repo = { id: 42, full_name: 'Owner/Repo', private: true, default_branch: '
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
 const network = vi.fn<typeof fetch>();
 beforeEach(() => {
-  vi.resetModules(); secrets.value = null; network.mockReset(); vi.stubGlobal('fetch', network);
+  vi.resetModules(); secrets.value = null; secrets.unavailable = false; network.mockReset(); vi.stubGlobal('fetch', network);
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -154,4 +158,17 @@ it('distinguishes device authorization failures from repository access and handl
   await expect(g.beginNativeGitHubSignIn('Iv1.1234567890abcdef')).rejects.toThrow(/device authorization failed/);
   network.mockResolvedValueOnce(new Response(null, { status: 429 }));
   await expect(g.beginNativeGitHubSignIn('Iv1.1234567890abcdef')).rejects.toThrow(/rate limiting/);
+});
+
+
+it('distinguishes positively absent legacy credentials from unavailable secure storage for authority selection', async () => {
+  const g = await import('../src/main/github-native.js');
+  expect(await g.nativeGitHubStatus(true)).toBeNull();
+  secrets.unavailable = true;
+  expect(await g.nativeGitHubStatus()).toBeNull();
+  await expect(g.nativeGitHubStatus(true)).rejects.toThrow(/credential storage is unavailable/);
+  secrets.unavailable = false;
+  secrets.value = 'invalid credential';
+  await expect(g.nativeGitHubStatus(true)).rejects.toThrow(/invalid/);
+  expect(network).not.toHaveBeenCalled();
 });

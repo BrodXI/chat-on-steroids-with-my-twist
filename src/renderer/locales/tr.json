@@ -1,4 +1,5 @@
 {
+  "Connect this project to GitHub CLI to enable workflow controls and development context.": "İş akışı denetimlerini ve geliştirme bağlamını etkinleştirmek için bu projeyi GitHub CLI'ye bağla.",
   "Unsent scheduled message cancelled after Compact & Resume.": "“Sıkıştır ve sürdür” sonrasında gönderilmemiş zamanlanmış mesaj iptal edildi.",
   "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "Otomatik devam mesajı 12 saatlik kurtarma süresi içinde gönderilemedi. İlerlemek için Devam mesajını kendiniz gönderin.",
   "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "ChatGPT projelerini yenileyin ve yalnızca geçerli çalışma alanında listelenen projeleri seçin",

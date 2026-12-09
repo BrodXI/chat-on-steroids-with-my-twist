@@ -240,8 +240,8 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
       const watches = (await listPromptWatches(input.sessionId)).filter(row =>
         row.kind === 'github_run' && ('https://github.com/' + row.repo).toLowerCase() === project.github!.toLowerCase() &&
         row.native?.projectId === project.id && (binding
-          ? row.native.provider === 'cli' && matchingGitHubIdentity(binding, row.native)
-          : row.native.provider !== 'cli' && matchingGitHubIdentity(project.githubNative, row.native)));
+          ? matchingGitHubIdentity(binding, row.native) && (row.native.provider === 'cli' || matchingGitHubIdentity(project.githubNative, row.native))
+          : (row.native.provider !== 'cli' || row.native.legacyCliFallback === true) && matchingGitHubIdentity(project.githubNative, row.native)));
       const active = watches.filter(row => row.active);
       githubNotice = HANDOFF_NOTICE_HEADERS.github +
         project.github + '\n' +

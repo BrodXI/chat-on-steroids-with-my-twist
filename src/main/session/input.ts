@@ -85,8 +85,8 @@ export const inputArgs = z.object({
     completionWatch: z.literal(true).optional(),
     githubWatch: z.object({ url: z.string().max(260), runAttempt: z.number().int().positive().safe().optional(), scope: z.object({
       projectId: z.string().uuid(), accountId: z.number().int().positive().safe(), repositoryId: z.number().int().positive().safe(),
-      provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional()
-    }).strict() }).strict().optional()
+      provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional(), legacyCliFallback: z.literal(true).optional()
+    }).strict().refine(scope => !scope.legacyCliFallback || (scope.provider === 'cli' && !scope.urlOnly), 'Invalid legacy CLI watch scope') }).strict().optional()
   }).strict().optional(),
   /** Sent by the person from somewhere else: a reply to a Telegram notification (Haz on #1990). Main sets it, never the window. */
   via: z.literal('telegram').optional()

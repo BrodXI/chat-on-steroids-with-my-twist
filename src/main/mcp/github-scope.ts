@@ -2,7 +2,10 @@ import { z } from 'zod';
 import { getConfig } from '../config.js';
 import { getProject } from '../projects.js';
 import { getSession, conversationAttachment } from '../session/store.js';
-import { nativeGitHubRepository } from '../github-native.js';
+import { nativeGitHubRepository, nativeGitHubStatus } from '../github-native.js';
+import { githubCli } from '../github-cli.js';
+import type { GitHubCliBinding } from '../../shared/github-cli.js';
+import type { GitHubNativeBinding } from '../../shared/github-native.js';
 import { currentCaller } from './call-context.js';
 
 export const sha = z.string().regex(/^[0-9a-f]{40}$/);
@@ -20,8 +23,20 @@ export const filePath = z.string().min(1).max(1000).refine(value =>
 export const safeEditPath = filePath.refine(value => !/^\.github\/workflows(?:\/|$)/i.test(value) && !/^\.gitmodules$/i.test(value),
   'V1 does not edit workflow files or submodule configuration');
 
-/** Authority comes only from the proven conversation's current catalog record. */
-export async function githubScope(sessionToolsLive: boolean, readOnly: boolean, permission: 'read' | 'write' | 'actions' = 'read') {
+type GitHubScope =
+  | { provider: 'native'; projectId: string; url: string; binding: GitHubNativeBinding }
+  | { provider: 'cli'; projectId: string; url: string; binding: GitHubCliBinding; legacyReadOnly: boolean };
+const sameBinding = (a: GitHubCliBinding, b: GitHubCliBinding) =>
+  a.accountId === b.accountId && a.repositoryId === b.repositoryId;
+const reconnect = 'Reconnect the same repository with GitHub CLI in the CoS repository picker; existing chats are preserved.';
+const contentUnsupported = 'Use the connected GitHub tool/plugin in ChatGPT for branch, commit and pull request operations on CLI-bound projects.';
+
+/** Authority comes only from the proven conversation's current catalog record.
+ * Explicit CLI selection owns reads/actions; a matching legacy grant cannot be bypassed.
+ * A legacy-only project with no saved native credential may read through exactly the same
+ * pinned CLI identity, but cannot gain mutation authority without an explicit reconnect.
+ */
+export async function githubScope(sessionToolsLive: boolean, readOnly: boolean, permission: 'read' | 'write' | 'actions' = 'read'): Promise<GitHubScope | null> {
   const caller = currentCaller();
   if (!sessionToolsLive || !caller.sessionId || !caller.conversationId ||
       await conversationAttachment(caller.conversationId, caller.sessionId) !== 'current') return null;
@@ -29,22 +44,46 @@ export async function githubScope(sessionToolsLive: boolean, readOnly: boolean, 
   const project = session?.projectId ? await getProject(session.projectId) : null;
   if (!project?.githubOnly || !project.github || project.ungrouped)
     throw new Error('Open a chat in a GitHub-only CoS project.');
-  if (!project.githubNative)
-    throw new Error('This project has no optional native CoS GitHub binding. Use the connected GitHub tool/plugin in ChatGPT for repository access. To enable native automation, connect the same repository in the CoS repository picker; existing chats are preserved.');
   if (permission !== 'read' && (readOnly || getConfig().readOnly))
     throw new Error('CoS Read-only mode blocks GitHub mutations.');
-  // Preserve restricted grants from older installations until the user explicitly re-links.
-  if (permission !== 'read' && !project.githubNative[permission])
+  const native = project.githubNative, cli = project.githubCli;
+  const matchingNative = native && (!cli || sameBinding(native, cli)) ? native : undefined;
+  if (permission !== 'read' && matchingNative && !matchingNative[permission])
     throw new Error('This repository has a legacy restricted grant. Re-link it in the CoS repository picker to enable all supported GitHub operations.');
-  return { projectId: project.id, url: project.github, binding: project.githubNative };
+  const base = { projectId: project.id, url: project.github };
+  if (cli && permission !== 'write') return { ...base, provider: 'cli', binding: cli, legacyReadOnly: false };
+  if (cli && permission === 'write') {
+    // Preserve the existing content-write path for explicitly linked, matching native credentials.
+    // Never select an older different account after a CLI reconnect.
+    if (matchingNative && (await nativeGitHubStatus(true))?.accountId === matchingNative.accountId)
+      return { ...base, provider: 'native', binding: matchingNative };
+    throw new Error(contentUnsupported);
+  }
+  if (native) {
+    const status = await nativeGitHubStatus(true);
+    if (status) return { ...base, provider: 'native', binding: native };
+    if (permission === 'read') return { ...base, provider: 'cli', binding: { accountId: native.accountId, repositoryId: native.repositoryId }, legacyReadOnly: true };
+    throw new Error(reconnect);
+  }
+  throw new Error('This project has no verified CoS GitHub binding. Use the connected GitHub tool/plugin in ChatGPT for repository access. ' + reconnect);
 }
 
-/** Recheck local permission and account/repository scope immediately before mutations. */
-export async function githubMutationScope(sessionToolsLive: boolean, readOnly: boolean, permission: 'write' | 'actions',
-  selected: NonNullable<Awaited<ReturnType<typeof githubScope>>>) {
+/** Recheck local permission and exact project, account, provider and repository before acting. */
+export async function recheckGitHubScope(sessionToolsLive: boolean, readOnly: boolean, permission: 'read' | 'write' | 'actions', selected: GitHubScope) {
   const live = await githubScope(sessionToolsLive, readOnly, permission);
   if (!live || live.projectId !== selected.projectId || live.url !== selected.url ||
-      live.binding.accountId !== selected.binding.accountId || live.binding.repositoryId !== selected.binding.repositoryId)
-    throw new Error('CoS repository or chat changed. No new write was attempted.');
+      live.provider !== selected.provider || !sameBinding(live.binding, selected.binding) ||
+      (live.provider === 'cli' && selected.provider === 'cli' && live.legacyReadOnly !== selected.legacyReadOnly))
+    throw new Error('CoS repository or chat changed. Inspect repository state before retrying.');
+  return live;
+}
+export async function githubReadRepository(sessionToolsLive: boolean, readOnly: boolean, selected: GitHubScope) {
+  if (selected.provider === 'native') return nativeGitHubRepository(selected.url, selected.binding);
+  const revalidate = async () => { await recheckGitHubScope(sessionToolsLive, readOnly, 'read', selected); };
+  return githubCli.coreReadRepository(selected.url, selected.binding, revalidate);
+}
+export async function githubMutationScope(sessionToolsLive: boolean, readOnly: boolean, permission: 'write' | 'actions', selected: GitHubScope) {
+  const live = await recheckGitHubScope(sessionToolsLive, readOnly, permission, selected);
+  if (live.provider !== 'native') throw new Error(contentUnsupported);
   return nativeGitHubRepository(live.url, live.binding);
 }

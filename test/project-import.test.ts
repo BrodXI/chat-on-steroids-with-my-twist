@@ -131,7 +131,7 @@ it('creates a GitHub tool-only project without cloning, approving roots, or touc
   expect(opening).toContain('This project is on this repo: https://github.com/Owner/Repo');
   expect(opening).toContain('GitHub-only CoS project: https://github.com/Owner/Repo');
   expect(opening).toContain('connected GitHub tool/plugin in ChatGPT as the default');
-  expect(opening).toContain('A separate CoS native GitHub binding is optional');
+  expect(opening).toContain('A separate legacy CoS native GitHub binding is optional');
   expect(opening).toContain('prompt_watch');
   expect(opening).toContain('never switch connectors to circumvent a policy denial');
   const worker = await createSession({ title: 'Cloud worker', origin: { kind: 'worker', fromSessionId: session.id, agentId: 'worker-1', task: 'Work' } });
@@ -142,7 +142,10 @@ it('creates a GitHub tool-only project without cloning, approving roots, or touc
     expect(prompt).toContain('gh repo view github.com/Owner/Repo --json nameWithOwner,isPrivate,defaultBranchRef');
     expect(prompt).toContain('gh workflow list --repo github.com/Owner/Repo');
     expect(prompt).toContain('gh run list --repo github.com/Owner/Repo');
-    expect(prompt).toContain('Core github_read/github_write');
+    expect(prompt).toContain('Core github_read supports a verified CLI-bound project');
+    expect(prompt).toContain('github_write supports workflow dispatch without custom inputs, retry and cancel');
+    expect(prompt).toContain('primary ChatGPT GitHub connector for content mutations and custom-input workflows');
+    expect(prompt).toContain('Never bypass an account mismatch or legacy grant');
     expect(prompt).toContain('Never run gh auth token');
     expect(prompt).toContain('stop, report both names and obtain authorization before any mutation');
     expect(prompt).toContain('--repo github.com/Owner/Repo');
