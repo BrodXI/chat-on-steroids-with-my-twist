@@ -2388,11 +2388,11 @@ export function pendingBrowserInputs(): Promise<Array<{ id: string; conversation
           ? await readRecentEvents(entry.sessionId, 1, { kinds: ['turn_start', 'turn_end'] }) : [];
         const silenceTurnId = entry.silenceBoundary?.turnId ?? (end?.kind === 'turn_end' && end.outcome === 'failed' &&
           end.reason === 'thinking_failed' && end.turnId && await eligibleStageEnd(entry) === end.turnId ? end.turnId : undefined);
+        const directTurn = entry.scheduled?.completionWatch && entry.state === 'queued' ? await completionTurnFor(entry) : entry.directTurn;
         result.push({ id: entry.id, conversationId,
           ...(entry.recovery ? { recovery: { questionId: entry.recovery.questionId, stop: entry.silenceBoundary?.nativeBusy === true && entry.recovery.phase === 'ready' } } : {}),
           ...(silenceTurnId ? { silenceTurnId } : {}),
-          ...((entry.scheduled?.completionWatch && entry.state === 'queued' ? await completionTurnFor(entry) : entry.directTurn)
-            ? { directTurn: entry.scheduled?.completionWatch && entry.state === 'queued' ? await completionTurnFor(entry) : entry.directTurn } : {}),
+          ...(directTurn ? { directTurn } : {}),
           ...(entry.state === 'queued' && entry.purpose !== 'decision' && entry.sessionId && entry.conversationId && entry.conversationId !== conversationId
             ? { supersededConversationId: entry.conversationId } : {}),
           ...(entry.lifetime ? { lifetime: entry.lifetime } : {}),

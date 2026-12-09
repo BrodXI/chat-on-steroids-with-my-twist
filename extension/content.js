@@ -14399,7 +14399,7 @@
       // and native turn. Never use this path for recurring schedules or drafts.
       const stopForCompletion = async () => {
         if (input.scheduled?.completionWatch !== true || !message.directTurn || !sourceUser) return false;
-        const safe = () => onTarget() && !stopRequestedAt && turnId === sourceTurn &&
+        const safe = (ownStop = false) => onTarget() && (ownStop || !stopRequestedAt) && turnId === sourceTurn &&
           CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id === sourceUser &&
           pendingTools === 0 && !approvalHolding() && !nativeBusy && !job?.busy &&
           CLF_DOM.composerVisible() && !CLF_DOM.hasComposerAttachments() &&
@@ -14419,7 +14419,9 @@
         if (!await refreshFiber() || !live()) return false;
         const latest = fiberTurnFor(currentAssistantTurn());
         if (latest?.endMessageId || latest?.terminalWithoutFinal || latest?.calls?.some(call => !call.answered)) return false;
-        if (!requestNativeStop(live)) return false;
+        // requestNativeStop stamps its own Stop before checking/clicking the native control.
+        // The callback must permit that stamp, not an earlier user Stop.
+        if (!live() || !requestNativeStop(() => safe(true) && generating && CLF_DOM.generating())) return false;
         if (!await waitPageView(() => !CLF_DOM.generating(), onTarget, INTERRUPT_WAIT_MS)) return false;
         observe();
         await flush();

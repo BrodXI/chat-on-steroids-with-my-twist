@@ -779,6 +779,74 @@ describe('desktop input delivery and helper ownership', () => {
     expect(live.sent.filter(message => message.ack)).toHaveLength(change === 'accepted' ? 1 : 0);
     if (change === 'draft') expect(composerText(live.document)).toBe('My own draft');
   });
+  it.each(['steer', 'stop', 'denied', 'draft', 'approval', 'late-final'] as const)('delivers a one-shot completion with exact native authority (%s)', async scenario => {
+    let directTurn: { id: string; startedAt: number };
+    let terminal = false;
+    live = await nonProHarness(`https://chatgpt.com/c/${chatA}`, {
+      desktop_input: message => {
+        if (message.completionInterrupt) {
+          if (scenario === 'approval') {
+            const card = live!.document.createElement('div');
+            card.setAttribute('data-codex-approval-surface', 'true');
+            card.append(live!.document.createElement('button'), live!.document.createElement('button'));
+            card.getClientRects = () => [{ width: 600, height: 200 }] as unknown as DOMRectList;
+            live!.document.body.append(card);
+          }
+          if (scenario === 'late-final') terminal = true;
+          return { ok: true, data: { ok: scenario !== 'denied' } };
+        }
+        if (message.authorize || message.ack || message.fail) return { ok: true, data: { ok: true } };
+        return { ok: true, data: { input: claimed({ directTurn, scheduled: { completionWatch: true } }) } };
+      }
+    });
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'completion-source', []);
+    live.hook.observe(); await live.hook.flush();
+    const start = emitted(live.sent, 'turn_start').at(-1)!;
+    directTurn = { id: start.event.turnId as string, startedAt: start.event.time as number };
+    const win = live.window as any;
+    const instant = win.setTimeout;
+    // The real helper answers each scan on a posted task; keep the other waits
+    // instant but let the helper deadline actually wait for its response.
+    win.setTimeout = (fn: () => void, ms: number) => ms === 1500 ? globalThis.setTimeout(fn, ms) : instant(fn, ms);
+    win.addEventListener('message', (event: any) => {
+      if (event.data?.source !== 'clf-fiber-ask') return;
+      const nonce = event.data.nonce;
+      section.setAttribute('data-clf-fiber-turn', nonce + ':0');
+      win.dispatchEvent(new win.MessageEvent('message', { source: win, data: {
+        source: 'clf-fiber-reply', nonce, scanToken: nonce, v: fiberVersion, scanOk: true, rows: [],
+        turns: [{ index: 0, turnId: 'completion-source', conversationId: chatA,
+          endMessageId: terminal ? 'completed-final' : null, calls: [], activities: [],
+          messages: [{ role: 'assistant', messageId: terminal ? 'completed-final' : 'interim',
+            rawMessageId: terminal ? 'completed-final' : 'interim', stable: true, rawText: terminal ? 'Task completed.' : 'Working.' }]
+        }]
+      } }));
+    });
+    const send = live.document.querySelector('[data-testid="send-button"]')!;
+    const actions = send.parentElement!;
+    const sends = watchSend(live.document);
+    send.addEventListener('click', () => {
+      userTurn(live!.document, 'completion-delivered', text, { sent: false });
+      live!.document.querySelector('#prompt-textarea')!.textContent = '';
+    });
+    const stop = live.document.querySelector('[data-testid="stop-button"]')!;
+    Object.defineProperty(stop, 'getClientRects', { value: () => [{ width: 32, height: 32 }] });
+    const stops = vi.fn(() => { stopGenerating(live!.document); actions.append(send); live!.hook.observe(); });
+    stop.addEventListener('click', stops);
+    if (scenario !== 'steer') send.remove();
+    if (scenario === 'draft') live.document.querySelector('#prompt-textarea')!.textContent = 'My own draft';
+    await live.runtimeMessage({ type: 'clf-desktop-input', id: inputId, conversationId: chatA, directTurn });
+    expect(stops).toHaveBeenCalledTimes(scenario === 'stop' ? 1 : 0);
+    expect(sends()).toBe(['steer', 'stop'].includes(scenario) ? 1 : 0);
+    expect(live.sent.filter(message => message.ack)).toHaveLength(['steer', 'stop'].includes(scenario) ? 1 : 0);
+    if (scenario === 'draft') expect(composerText(live.document)).toBe('My own draft');
+    if (scenario === 'stop') {
+      const events = live.sent.filter(message => message.type === 'desktop_input');
+      expect(events.findIndex(message => message.completionInterrupt)).toBeLessThan(events.findIndex(message => message.authorize));
+      expect(events.filter(message => message.completionInterrupt)).toHaveLength(1);
+    }
+  });
+
   // 2026-10-15, the user's Mac chat: while ChatGPT thinks it offers only Stop, no Send. 2.1.39 then
   // stopped the turn for a fresh-turn continue. Measured 2026-10-18 (#1662): a Stop while one of the
   // turn's tool calls runs made the model run that call again. A continue is now sent only into a
