@@ -12,7 +12,7 @@
  * extension does nothing" into a diagnosable mismatch.
  */
 
-export const APP_VERSION = '2.1.58';
+export const APP_VERSION = '2.1.59';
 
 /** Source revision embedded in the packaged main process. */
 declare const __COS_BUILD_COMMIT__: string;

@@ -4332,5 +4332,20 @@
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "Nenhum repositório correspondente nas páginas carregadas. Carregue mais ou insira uma URL de repositório.",
   "No matching repositories. You can enter a repository URL.": "Nenhum repositório correspondente. Você pode inserir uma URL de repositório.",
   "Saved session state left too little room for the handoff brief.": "O estado salvo da sessão deixou pouco espaço para o resumo de continuidade.",
-  "The complete handoff exceeds the browser message limit.": "A transferência completa excede o limite de mensagens do navegador."
+  "The complete handoff exceeds the browser message limit.": "A transferência completa excede o limite de mensagens do navegador.",
+  "Copy link address": "Copiar endereço do link",
+  "Copy image": "Copiar imagem",
+  "Conversation at its maximum length": "A conversa atingiu o tamanho máximo",
+  "ChatGPT says this conversation reached its maximum length and accepts no more messages.": "O ChatGPT informa que esta conversa atingiu o tamanho máximo e não aceita mais mensagens.",
+  "Rename open chats in ChatGPT": "Renomear conversas abertas no ChatGPT",
+  "When you rename a personal chat here, also rename it in its open ChatGPT tab if the previous title still matches.": "Ao renomear uma conversa aqui, renomeie-a também na aba aberta do ChatGPT se o título anterior ainda for o mesmo. Aplica-se apenas a conversas pessoais.",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "Compactar e retomar mais estável, envios que não bloqueiam mais a conversa, um menu de contexto no navegador integrado e renomeações que chegam ao ChatGPT.",
+  "A steadier Compact & Resume": "Compactar e retomar mais estável",
+  "A restored handoff and a repeated journal entry no longer stall it.": "Uma transferência restaurada e uma entrada repetida do diário não o travam mais.",
+  "Sends no longer block the chat": "Envios não bloqueiam mais a conversa",
+  "A message whose delivery was never confirmed no longer stops every later message.": "Uma mensagem cuja entrega nunca foi confirmada não impede mais todas as mensagens seguintes.",
+  "Right-click in the built-in browser": "Clique direito no navegador integrado",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "As páginas do navegador integrado agora têm um menu para recortar, copiar, colar e selecionar, e para copiar links e imagens.",
+  "Renames reach ChatGPT": "A renomeação chega ao ChatGPT",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Uma configuração opcional renomeia a conversa aberta no ChatGPT quando ela é renomeada aqui."
 }
