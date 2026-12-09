@@ -1,0 +1,39 @@
+name: CoS v2.1.59 isolated macOS ARM64 shard qualification
+on:
+  push:
+    branches: [automation/macos26-v2159-qualification-20261209]
+    paths: [.github/workflows/cos-macos26-v2159-qualification.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Verify macOS 26 ARM64 (2/2) exact candidate
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a79d32a01690f8287ad0792a176ccc649aef298a
+          persist-credentials: false
+      - name: Verify exact source and runner
+        run: |
+          test "$(git rev-parse HEAD)" = a79d32a01690f8287ad0792a176ccc649aef298a
+          test "$(uname -m)" = arm64
+          sw_vers
+          git rev-parse HEAD
+          printf 'Qualified source: %s\nArchitecture: %s\nmacOS: %s\n' "$(git rev-parse HEAD)" "$(uname -m)" "$(sw_vers -productVersion)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Fetch ripgrep and check Electron loads
+        run: |
+          npm run rg
+          node -e "require('electron')"
+      - name: Unit tests
+        env:
+          COS_TEST_RETRY: '1'
+        run: npx vitest run --shard=2/2 --exclude test/mcp-shutdown.test.ts --exclude test/computer.test.ts
