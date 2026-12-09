@@ -14023,6 +14023,11 @@ describe('unattributed activity recovery', () => {
         text: 'Preserve existing work and use the new correction.' }, openTurn(turnId), notice, endTurn(turnId, 'stalled')]);
       const repair = await maintenance();
       expect(repair).toMatchObject({ conversationId: chat, reason: 'assistant-error', stallQuestionId: 'corrected-question' });
+      const { trackInFlight, emptyEvidence } = await import('../src/main/mcp/call-context.js');
+      await trackInFlight({ startedAt: Date.now(), transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+        caller: { conversationId: chat, requestId: 'active-stall-source-call', transportKey: null } }, async () => {
+        expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(false);
+      });
       expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(true);
       expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(false);
       await maintenance(repair!.token, 'reloaded');

@@ -4,15 +4,15 @@ import { app } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { defaultConfig, initConfigPath, loadConfig, saveConfig } from '../../src/main/config.js';
 import { initSecretsPath, getSecret } from '../../src/main/secrets.js';
 import { initDurableStore, readDurable, flushDurable } from '../../src/main/durable.js';
-import { initSessionStore, getSession, readSessionPlan, updateSessionPlan, flushSessions } from '../../src/main/session/store.js';
+import { initSessionStore, getSession, readSessionPlan, updateSessionPlan, flushSessions, readCompletedFinal } from '../../src/main/session/store.js';
 import { GOAL_OBJECTIVES_STATE, restoreGoalObjectives, setGoalObjectiveNow, goalObjectiveFor,
   type GoalObjectivesSnapshot } from '../../src/main/goal.js';
-import { configureInputDelivery, listInputs, claimBrowserInput, authorizeBrowserInput,
-  acknowledgeBrowserInput } from '../../src/main/session/input.js';
+import { configureInputDelivery, listInputs } from '../../src/main/session/input.js';
 import { startBridge, shutdownBridge, setBrowserOpener, recoveryInputAllowed, recoveryHeldByCalls,
   sessionInputActivity } from '../../src/main/bridge.js';
 import { querySessionHistory } from '../../src/main/session/emergency-history.js';
@@ -37,6 +37,15 @@ const plan = (stage: number) => ({ plan: [
 const file = (name: string) => path.join(run, name);
 const read = async (name: string) => JSON.parse(await fs.readFile(file(name), 'utf8'));
 const writeOnce = (name: string, value: unknown) => fs.writeFile(file(name), JSON.stringify(value), { flag: 'wx' });
+const record = (name: string, value: unknown) => fs.appendFile(file(name), JSON.stringify(value) + '\n');
+const count = async (name: string) => (await fs.readFile(file(name), 'utf8')).trim().split('\n').filter(Boolean).length;
+const claim = (id: string, document: string) => post('/input/claim', { id, owner: document, conversationId: CHAT, requiresAuthorization: true });
+const authorize = async (id: string, document: string, text: string) => {
+  const result = await post('/input/claim', { id, owner: document, conversationId: CHAT, authorize: true });
+  if (result.data.ok === true) await record('synthetic-sends.jsonl', { id, document, text });
+  return result.data.ok;
+};
+const ack = (id: string, document: string, messageId: string) => post('/input/ack', { id, owner: document, conversationId: CHAT, messageId });
 async function checkpoint(name: string, value: unknown) {
   await flushSessions(); await flushDurable();
   await fs.writeFile(file(name + '.tmp'), JSON.stringify(value));
@@ -60,7 +69,7 @@ const notice = () => ({ kind: 'chat_error', time: Date.now(), turnId: turn, reas
   text: 'No visible progress for ten minutes. The app could not confirm that this turn finished.', recoverable: true });
 async function startup() {
   initConfigPath(data); initSecretsPath(data); initSessionStore(data); initDurableStore(data);
-  if (phase === 'seed') {
+  if (phase === 'initialize') {
     const config = defaultConfig();
     await saveConfig({ ...config, sessions: { ...config.sessions, record: true },
       ui: { ...config.ui, autoContinue: true }, compaction: { ...config.compaction, auto: false },
@@ -74,7 +83,14 @@ async function startup() {
     activity: sessionInputActivity, applyAutomation: async () => {}, changed: () => {} });
   port = (await startBridge())!; assert.ok(port);
   auth = await getSecret('bridgeToken');
-  if (!auth) { const paired = await post('/pair'); assert.equal(paired.status, 200); auth = paired.data.token; assert.ok(auth); }
+  if (phase === 'initialize') {
+    assert.equal(auth, null);
+    const paired = await post('/pair'); assert.equal(paired.status, 200); auth = paired.data.token; assert.ok(auth);
+    await checkpoint('pairing.json', { digest: createHash('sha256').update(auth!).digest('hex') });
+  } else {
+    assert.ok(auth, 'The isolated OS-backed pairing must survive restart; never replace unreadable credentials');
+    assert.equal(createHash('sha256').update(auth).digest('hex'), (await read('pairing.json')).digest);
+  }
 }
 async function seed() {
   const first = await events([{ kind: 'user_message', time: Date.now(), messageId: 'original-question', text: original },
@@ -116,11 +132,11 @@ async function seed() {
       ? { ok: true, conversationId: CHAT, streaming: false, assistantError: false, recorderStalled: verdict() === 'stalled' }
       : { safe: true, revision: 1, turnId: turn, questionId: question, recorderStallState: verdict() },
     chrome: { tabs: { query: async () => [tab], get: async () => tab, update: async () => {},
-      reload: async () => writeOnce('reload.json', { count: 1, token: repair.token }) } },
+      reload: async () => record('synthetic-reloads.jsonl', { token: repair.token }) } },
     CHATGPT_TAB_URLS: ['https://chatgpt.com/*']
   });
   await perform([repair], {});
-  assert.equal((await read('reload.json')).count, 1);
+  assert.equal(await count('synthetic-reloads.jsonl'), 1);
   const rows = (await listInputs()).filter(row => row.sessionId === sessionId && row.recovery);
   assert.equal(rows.length, 1);
   assert.equal(rows[0]!.recovery?.questionId, question);
@@ -138,27 +154,38 @@ async function recover() {
   // A reappearing stale stall after process restart must not acquire a second reload.
   assert.equal((await events([notice()])).status, 200);
   assert.ok(!(await call('/status')).data.repairs.some((entry: { reason: string }) => entry.reason === 'assistant-error'));
-  // Advance only the fixture clock beyond the confirmed post-reload grace. No production delay is changed.
-  const realNow = Date.now.bind(Date);
-  const shift = Math.max(0, (row?.silenceBoundary?.listenUntil ?? 0) - realNow() + 1);
-  Date.now = () => realNow() + shift;
-  const claimed = await claimBrowserInput(inputId, owner, CHAT, true); assert.ok(claimed);
+  assert.ok(getLog().some(entry => entry.message.includes('recorder stall reload already confirmed')),
+    'The durable reload guard must actually reject the stale repair, not pass vacuously');
+  // Exercise the real grace, not a clock that goes backwards after restart.
+  const remaining = (row?.silenceBoundary?.listenUntil ?? 0) - Date.now();
+  if (remaining > 0) {
+    assert.equal((await claim(inputId, owner)).data.input, null);
+    await new Promise(resolve => setTimeout(resolve, remaining + 100));
+  }
+  const claimed = (await claim(inputId, owner)).data.input; assert.ok(claimed);
   assert.match(claimed.text, /continue|resume|carry on|keep (?:going|working)|pick up/i);
-  assert.equal(await claimBrowserInput(inputId, 'competing-document', CHAT, true), null);
-  assert.equal(await authorizeBrowserInput(inputId, owner, CHAT), true);
-  assert.equal(await authorizeBrowserInput(inputId, owner, CHAT), false);
+  assert.equal((await claim(inputId, 'competing-document')).data.input, null);
+  assert.equal(await authorize(inputId, owner, claimed.text), true);
+  assert.equal(await authorize(inputId, owner, claimed.text), false);
+  assert.equal(await count('synthetic-sends.jsonl'), 1);
   // The synthetic provider accepted the exact frozen prompt. Interrupt before ACK.
-  await writeOnce('provider-send.json', { id: inputId, text: claimed.text, messageId: 'continue-receipt', count: 1 });
+  await writeOnce('provider-send.json', { id: inputId, text: claimed.text, messageId: 'continue-receipt' });
   await checkpoint('recover-ready.json', { sessionId, inputId });
 }
 async function finish() {
   const { sessionId, inputId } = await read('recover-ready.json');
   const sent = await read('provider-send.json');
   const row = (await listInputs()).find(entry => entry.id === inputId); assert.ok(row?.sendAuthorizedAt !== undefined);
-  assert.equal(await claimBrowserInput(inputId, 'competing-document', CHAT, true), null);
-  assert.equal(await authorizeBrowserInput(inputId, owner, CHAT), false);
-  assert.equal(await acknowledgeBrowserInput(inputId, owner, CHAT, sent.messageId), true);
-  assert.equal(await acknowledgeBrowserInput(inputId, owner, CHAT, sent.messageId), true);
+  assert.equal((await claim(inputId, 'competing-document')).data.input, null);
+  assert.equal(await authorize(inputId, owner, sent.text), false);
+  assert.equal(await authorize(inputId, 'competing-document', sent.text), false);
+  assert.equal((await ack(inputId, owner, sent.messageId)).data.ok, true);
+  assert.equal((await ack(inputId, owner, sent.messageId)).data.ok, true);
+  // The replacement provider document journals the actual delivered question and
+  // subsequent turn. The original outbox owner can reconcile a late exact ACK.
+  assert.equal((await events([{ kind: 'user_message', time: Date.now(), messageId: sent.messageId, text: sent.text },
+    { kind: 'turn_start', time: Date.now(), turnId: 'resumed-turn' }])).status, 200);
+  assert.equal((await listInputs()).find(entry => entry.id === inputId)?.messageId, sent.messageId);
   assert.equal((await listInputs()).filter(entry => entry.sessionId === sessionId && entry.recovery).length, 1);
   assert.equal((await getSession(sessionId))?.conversationId, CHAT);
   assert.equal(goalObjectiveFor(CHAT), objective);
@@ -176,13 +203,19 @@ async function finish() {
   const result = await read('result.json'); assert.equal(result.result, 76);
   await writeOnce('verified.json', { result: result.result, verified: true });
   assert.equal(await updateSessionPlan(sessionId, CHAT, plan(3), Date.now()), true);
+  assert.equal((await events([{ kind: 'assistant_message', time: Date.now(), turnId: 'resumed-turn',
+    messageId: 'resumed-final', state: 'final', final: true, text: 'Calculated and verified result.json: ' + result.result },
+    { kind: 'turn_end', time: Date.now(), turnId: 'resumed-turn', outcome: 'completed' }])).status, 200);
+  assert.ok(await readCompletedFinal(sessionId, CHAT, 'resumed-turn'));
+  assert.ok(!(await call('/status')).data.repairs.some((entry: { reason: string }) => entry.reason === 'assistant-error'));
   await checkpoint('proof.json', { actualResult: result.result,
     completedSteps: (await readSessionPlan(sessionId))?.plan.filter(step => step.status === 'completed').length,
-    reloads: (await read('reload.json')).count, sends: sent.count, provider: 'deterministic fixture (not authenticated ChatGPT)' });
+    reloads: await count('synthetic-reloads.jsonl'), sends: await count('synthetic-sends.jsonl'), provider: 'deterministic fixture (not authenticated ChatGPT)' });
 }
 void app.whenReady().then(async () => {
   try {
     await startup();
+    if (phase === 'initialize') { await shutdownBridge(); app.quit(); return; }
     if (phase === 'seed') await seed();
     else if (phase === 'recover') await recover();
     else if (phase === 'finish') { await finish(); await shutdownBridge(); app.exit(0); return; }

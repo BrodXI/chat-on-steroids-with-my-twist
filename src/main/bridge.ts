@@ -9819,15 +9819,24 @@ async function assistantRepairCurrent(conversationId: string, repair: Repair): P
   const [start] = question ? [] : await readRecentEvents(repair.sessionId, 1, { kinds: ['turn_start'] });
   const key = question ? `user:${question.messageId}` : `turn:${start?.turnId ?? 'page'}`;
   if (key !== source.key) return false;
-  // The existing durable Continue row is also proof of a confirmed error reload.
-  // After a process restart, the volatile turnRepairSpent map is empty; replaying
-  // the same stall must not earn another reload while that exact obligation lives.
-  if (source.recorderStall && repair.state !== 'done') {
+  // A durable Continue row proves a confirmed reload, including after restart.
+  // Never replay an authorized (possibly delivered) Send for its old question.
+  // A never-authorized receipt can be superseded by newer exact attributed work.
+  if (source.recorderStall && repair.state !== 'done' && question) {
     const receipts = (await listInputs()).filter(row => row.sessionId === repair.sessionId &&
-      row.recovery?.questionId === source.key.slice(5) && row.recovery?.postReloadError === true &&
+      row.recovery?.questionId === question.messageId && row.recovery?.postReloadError === true &&
       row.recovery?.episode?.startsWith('assistant-error:'));
-    if (receipts.some(row => row.sendAuthorizedAt !== undefined ||
-        (lastAttributedCallAt.get(conversationId) ?? 0) <= row.createdAt)) return false;
+    if (receipts.length) {
+      const [durableWork] = await readRecentEvents(repair.sessionId, 1, { kinds: ['tool_call'], maxBytes: 256 * 1024,
+        acceptEvent: event => event.kind === 'tool_call' && event.call.conversationId === conversationId &&
+          event.call.attributionMethod === 'request_id' && !event.call.endsActivity &&
+          event.seq > (question.origin ?? question.seq) });
+      const progressedAt = Math.max(lastAttributedCallAt.get(conversationId) ?? 0, durableWork?.time ?? 0);
+      if (receipts.some(row => row.sendAuthorizedAt !== undefined || progressedAt <= row.createdAt)) {
+        logInfo(`bridge: recorder stall reload already confirmed for ${conversationId}; retaining durable Continue receipt`);
+        return false;
+      }
+    }
   }
   // A full answer first revealed after the failure retires the repair immediately.
   // An error originally filed for an already-completed stuck composer still owns its reload.

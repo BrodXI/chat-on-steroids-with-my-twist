@@ -46,6 +46,8 @@ async function stage(phase, ready) {
 }
 let passed = false;
 try {
+  // Initialize the disposable OS-backed pairing gracefully before the two crash tests.
+  if (stall) await stage('initialize');
   await stage('seed', 'seed-ready.json');
   await stage('recover', 'recover-ready.json');
   await stage('finish');
