@@ -3901,6 +3901,7 @@ async function maintainOnce() {
       reason: typeof entry?.reason === 'string' ? entry.reason : '',
       requiresClaim: entry?.requiresClaim === true,
       continueFollows: entry?.continueFollows === true,
+      stallQuestionId: typeof entry?.stallQuestionId === 'string' ? entry.stallQuestionId : null,
       suspended: entry?.reason === 'stalled',
       focus: Boolean(entry && entry.focus === true),
       // The app's own automatic sends in this chat, with their message ids (#2074): bounded, well-formed only.
@@ -4032,7 +4033,7 @@ function repairChangeDetail(latest) {
 }
 
 async function performBrowserRepairs(repairs, policy) {
-  for (const { conversationId, token, reason, focus, requiresClaim, continueFollows, suspended, ownSent } of repairs) {
+  for (const { conversationId, token, reason, focus, requiresClaim, continueFollows, suspended, ownSent, stallQuestionId } of repairs) {
     // Re-scanned per repair rather than reused from above. Earlier entries in this same batch
     // may have created a tab, and the scan has to be the state immediately before the action or
     // the duplicate rule below is deciding on a tab list that no longer exists.
@@ -4073,6 +4074,7 @@ async function performBrowserRepairs(repairs, policy) {
       }
       // The tab scan can yield while attribution recovers or a final/new question
       // retires an interrupted-response repair. Claim only at the action boundary.
+      let checkedSource = null;
       if (requiresClaim) {
         // A responsive document flushes native progress and manual Stop before
         // main revalidates its original grant. An unresponsive page contributes
@@ -4098,6 +4100,7 @@ async function performBrowserRepairs(repairs, policy) {
           const latest = inspectTurn ? await tabReply(target.id, { type: 'clf-repair-check', conversationId, draftOnly, ...own,
             ...(check?.safe === true ? { expected: { revision: check.revision, turnId: check.turnId, questionId: check.questionId } } : {}) },
             documentId ? { documentId } : undefined) : null;
+          if (latest?.safe === true) checkedSource = { revision: latest.revision, turnId: latest.turnId, questionId: latest.questionId };
           const tab = await chrome.tabs.get(target.id);
           // What exactly stopped the action, so the app's log can say it (#1086): the second
           // check's own reason, a first check the page never answered, or the tab itself.
@@ -4162,22 +4165,36 @@ async function performBrowserRepairs(repairs, policy) {
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=other-chat`);
           continue;
         }
-        // The recorder itself reports a ten-minute stall, which has no native
-        // error card to disappear. A still-current, exact-question stall is not
-        // evidence of a recovered stream, even if ChatGPT retains its Stop button.
-        // Approval is never a stall and must not be interrupted.
+        // A recorder stall is distinct from a native transport error. Never let
+        // its local timer override a visible stream or an approval card.
         const stalled = reason === 'assistant-error' && status?.ok === true &&
-          status.recorderStalled === true && status.approval !== true;
+          status.recorderStalled === true && status.streaming === false && status.approval !== true;
         if (status?.ok === true && (status.approval === true ||
-            (status.streaming === true && !stalled &&
-              (reason !== 'assistant-error' || status.assistantError === false)))) {
+            (status.streaming === true &&
+              (reason !== 'assistant-error' || stallQuestionId || status.assistantError === false)))) {
           // Not a failure: ChatGPT is answering, and the app says so instead of "Reload failed".
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=streaming${status.approval === true ? '&approval=1' : ''}`);
           continue;
         }
-        if (reason === 'assistant-error' && status?.ok === true && status.assistantError === false && !stalled) {
-          await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
-          continue;
+        if (reason === 'assistant-error' && (stallQuestionId ||
+            (status?.ok === true && status.assistantError === false))) {
+          // New stall notices carry their exact authored question. Older reports
+          // may use the same page proof, but neither can bypass the claimed source.
+          if (!stalled || !checkedSource || (stallQuestionId && checkedSource.questionId !== stallQuestionId)) {
+            await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
+            continue;
+          }
+          // Status was read after the ordinary two-phase claim. Recheck the same
+          // question, progress revision, drafts and fresh native final once more
+          // before navigation. A disappearing or unreadable proof is not authority.
+          const proof = await tabReply(target.id, { type: 'clf-repair-check', conversationId,
+            expected: checkedSource, verifyRecorderStall: true }, documentId ? { documentId } : undefined);
+          if (proof?.safe !== true || proof.recorderStalled !== true ||
+              proof.questionId !== checkedSource.questionId || proof.turnId !== checkedSource.turnId ||
+              proof.revision !== checkedSource.revision) {
+            await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
+            continue;
+          }
         }
       }
       if (target && reason === 'silence' && continueFollows) {

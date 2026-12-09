@@ -2290,6 +2290,7 @@ function parseObservations(input: unknown): ChatObservation[] {
       observation.reason = 'thinking_failed';
     }
     if (kind === 'chat_error' && item['reason'] === 'stream_gone') observation.reason = 'stream_gone';
+    if (kind === 'chat_error' && item['reason'] === 'recorder_stalled') observation.reason = 'recorder_stalled';
     if (kind === 'chat_error' && item['reason'] === 'conversation_length' && isConversationLengthLimit(observation.text)) observation.reason = 'conversation_length';
     if (
       item['goalEligible'] === true &&
@@ -4138,7 +4139,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       !(repair.reason !== 'compaction' && !session.activeTurnId && session.lastTurnOutcome === 'stopped') && !isChatBlocked(conversationId) &&
       !stopRequestedFor(conversationId) && await attributionRepairAllowed(repair, session) &&
       await assistantRepairCurrent(conversationId, repair) && await silenceRepairCurrent(conversationId, repair) &&
-      compactionRepairCurrent(conversationId, repair);
+      compactionRepairCurrent(conversationId, repair) &&
+      (!repair.assistantSource?.recorderStall || !recoveryHeldByCalls(conversationId));
     // An observation still publishing can revoke this handout. Refuse this
     // claim transiently; the same unclaimed token remains eligible to be checked.
     const allowed = current && observationWritesInFlight === 0 && repairsInFlight.get(conversationId) === repair && repair.state === 'handed' && !repair.claimed;
@@ -9373,7 +9375,7 @@ interface Repair {
   /** Reference to the existing work owner, invalidated when genuine activity replaces it. */
   silenceGrant?: ActivityGrant;
   /** The authored question owns transport recovery across document-local generation changes. */
-  assistantSource?: { key: string; turnId: string | null; completed: boolean; deliveryTimeout?: true };
+  assistantSource?: { key: string; turnId: string | null; completed: boolean; deliveryTimeout?: true; recorderStall?: true };
   attribution?: { incident: UnattributedIncident; candidate: UnattributedCandidate };
   claimed?: boolean;
   /**
@@ -10539,6 +10541,10 @@ async function noteRecoveryObservations(
     // An explicit delivery timeout needs a recovery prompt after the browser confirms a reload,
     // including when the interrupted answer had not yet called a local tool.
     if (source && /\bmessage delivery timed out\b/i.test(item.text ?? '')) source.deliveryTimeout = true;
+    if (item.reason === 'recorder_stalled') {
+      if (!source || !item.turnId || source.turnId !== item.turnId || source.completed || !source.key.startsWith('user:')) continue;
+      source.recorderStall = true;
+    }
     // The reads above yield: the chat may have moved on since, so the report is checked again
     // against the session as it is now, before any recovery is queued (CodeRabbit on #1927).
     if (sessionId && item.turnId && staleReport(await getSession(sessionId))) continue;
@@ -12272,6 +12278,7 @@ async function takePendingRepairs(
     requiresClaim?: boolean;
     /** A silence repair whose confirmation files an automatic Continue, so an error page may be kept. */
     continueFollows?: boolean;
+    stallQuestionId?: string;
   }> = [];
   for (const [conversationId, repair] of repairsInFlight) {
     // Another browser holds this chat. Offered here, a reload finds no tab and opens a copy. Not for
@@ -12371,6 +12378,7 @@ async function takePendingRepairs(
         ready.push({ conversationId, token: repair.token, reason: repair.reason, focus: repair.reason === 'compaction',
           ...(ownSent.length ? { ownSent } : {}),
           ...(repairNeedsClaim(repair) ? { requiresClaim: true } : {}),
+          ...(repair.assistantSource?.recorderStall ? { stallQuestionId: repair.assistantSource.key.slice(5) } : {}),
           ...(repair.reason === 'silence' && recoveryInputAllowed(repair.sessionId, conversationId) ? { continueFollows: true } : {}) });
       }
   }

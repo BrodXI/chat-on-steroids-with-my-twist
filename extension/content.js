@@ -3337,6 +3337,7 @@
             'No visible progress for ten minutes. The app could not confirm that this turn finished.'
           ),
           turnId,
+          reason: 'recorder_stalled',
           recoverable: true
         });
       }
@@ -10428,10 +10429,24 @@
    * verdict after a stalled turn settles, but never after new work, a final, Stop,
    * a new question, or approval. Used only by the existing claimed error repair. */
   function currentRecorderStall() {
-    return Boolean(alive && conversationId && CLF_DOM.conversationId() === conversationId &&
-      turnId && stallReported && !stopRequestedAt && !CLF_DOM.approvalWaiting() &&
-      Date.now() - lastChangeAt > STALL_MS && !deliberateTurnLive() &&
-      openedUserMessageId && CLF_DOM.messages().filter(userMessagePresent).at(-1)?.id === openedUserMessageId);
+    try {
+      if (!alive || !conversationId || CLF_DOM.conversationId() !== conversationId ||
+          !turnId || !stallReported || stopRequestedAt || CLF_DOM.approvalWaiting() ||
+          CLF_DOM.generating() || pendingTools > 0 || nativeBusy || desktopInputBusy || job?.busy ||
+          fiberTerminalMessageId || Date.now() - lastChangeAt <= STALL_MS || deliberateTurnLive() ||
+          !openedUserMessageId || CLF_DOM.messages().filter(userMessagePresent).at(-1)?.id !== openedUserMessageId) return false;
+      // A final can arrive after finishGeneration('stalled'). The existing reader
+      // refreshes before the repair check; do not mistake that final for partial prose.
+      const latest = CLF_DOM.turns().at(-1);
+      if (latest?.role === 'assistant') {
+        const native = fiberTurnFor(latest);
+        // Unknown ownership, native terminal proof or unfinished native tool activity
+        // cannot establish a quiet broken page. The ordinary silence owner can recheck.
+        if (!native || native.conversationId !== conversationId || native.endMessageId ||
+            native.terminalWithoutFinal || (native.calls || []).some(call => !call.answered)) return false;
+      }
+      return true;
+    } catch { return false; }
   }
 
   /**
@@ -13931,6 +13946,7 @@
       [desktopInputBusy, 'sending'], [nativeBusy, 'page-busy'], [job?.busy, 'compaction'], [draft(), 'draft'],
       [changed, 'changed']],
     { revision: turnProgressRevision, turnId, questionId,
+      ...(message.verifyRecorderStall === true ? { recorderStalled: currentRecorderStall() } : {}),
       ...(changed ? { changed, ...(changed === 'progress' && turnProgressSource ? { progressBy: turnProgressSource } : {}) } : {}) });
   }
 

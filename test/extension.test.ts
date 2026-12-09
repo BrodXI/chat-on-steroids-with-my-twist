@@ -6688,7 +6688,7 @@ it.each([
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: true }, 1],
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false, recorderStalled: true }, 1],
-  ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true }, 1],
+  ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true, approval: true }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: true, approval: true }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: false }, 1],
@@ -6703,17 +6703,18 @@ it.each([
   const conversationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   const tab = { id: 76, url: `https://chatgpt.com/c/${conversationId}`, discarded: false, frozen: false };
   const reload = vi.fn();
-  const call = vi.fn(async () => ({ ok: true }));
+  const call = vi.fn(async () => ({ ok: true, data: { allowed: true } }));
   const source = backgroundSource.slice(backgroundSource.indexOf('async function performBrowserRepairs('),
     backgroundSource.indexOf('\nfunction conversationStillOpen('));
   const repair = vm.runInNewContext(`${source}\nperformBrowserRepairs`, {
     tabConversations: { '76': conversationId }, tabDocuments: { '76': 'live-document' },
     conversationFromUrl, conversationForTab: (value: { url?: string }) => value.url?.split('/c/')[1] ?? null,
-    createChatTab: vi.fn(), call, tabReply: async () => status && { ...status, conversationId },
+    createChatTab: vi.fn(), call, tabReply: async (_id: number, message: { type: string }) => message.type === 'clf-repair-check' ?
+      { safe: true, revision: 1, turnId: 'turn', questionId: 'question', recorderStalled: true } : status && { ...status, conversationId },
     chrome: { tabs: { query: async () => [tab], reload, get: async () => tab, update: vi.fn() } },
     CHATGPT_TAB_URLS: ['https://chatgpt.com/*']
   });
-  await repair([{ conversationId, token: `stream-${reason}`, reason, suspended: false, continueFollows }], {});
+  await repair([{ conversationId, token: `stream-${reason}`, reason, suspended: false, continueFollows, requiresClaim: true }], {});
   expect(reload).toHaveBeenCalledTimes(reloads);
   const reported = call.mock.calls.map((args: unknown[]) => String(args[0]));
   if ((reason === 'assistant-error' && status?.ok === true && status.streaming !== true &&
@@ -6743,7 +6744,13 @@ it.each([
   { name: 'new question', newQuestion: true, expected: false },
   { name: 'navigated', moved: true, expected: false },
   { name: 'user stopped', stopped: true, expected: false },
-  { name: 'final or no recorded stall', unreported: true, expected: false }
+  { name: 'final or no recorded stall', unreported: true, expected: false },
+  { name: 'late final on a settled stall', final: true, expected: false },
+  { name: 'native stream active', streaming: true, expected: false },
+  { name: 'local tools pending', tools: true, expected: false },
+  { name: 'native tools pending', nativeTools: true, expected: false },
+  { name: 'native reader unavailable', unreadable: true, expected: false },
+  { name: 'DOM changed during read', throws: true, expected: false }
 ])('classifies recorder stall only while it is still current ($name)', scenario => {
   const source = readFileSync(new URL('../extension/content.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf('function currentRecorderStall(');
@@ -6754,10 +6761,43 @@ it.each([
     stopRequestedAt: scenario.stopped ? 1 : 0, lastChangeAt: scenario.recent ? now - 1 : 1,
     STALL_MS: 600_000, Date: { now: () => now }, openedUserMessageId: 'question',
     deliberateTurnLive: () => !!scenario.deliberate, userMessagePresent: () => true,
-    CLF_DOM: { conversationId: () => scenario.moved ? 'other' : 'chat',
-      approvalWaiting: () => !!scenario.approval, messages: () => [{ id: scenario.newQuestion ? 'new' : 'question' }] }
+    pendingTools: scenario.tools ? 1 : 0, nativeBusy: false, desktopInputBusy: false, job: null, fiberTerminalMessageId: null,
+    fiberTurnFor: () => scenario.unreadable ? null : { conversationId: 'chat', endMessageId: scenario.final ? 'final' : null,
+      calls: scenario.nativeTools ? [{ answered: false }] : [] },
+    CLF_DOM: { conversationId: () => scenario.moved ? 'other' : 'chat', generating: () => !!scenario.streaming,
+      approvalWaiting: () => !!scenario.approval, turns: () => [{ role: 'assistant' }],
+      messages: () => { if (scenario.throws) throw Error('DOM changed'); return [{ id: scenario.newQuestion ? 'new' : 'question' }]; } }
   });
   expect(verdict).toBe(scenario.expected);
+});
+
+it.each(['final', 'progress', 'question', 'draft', 'unreadable', 'valid'] as const)('rechecks the recorder stall after claim and status (%s)', async change => {
+  const conversationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const tab = { id: 76, url: `https://chatgpt.com/c/${conversationId}` };
+  const reload = vi.fn(), call = vi.fn(async () => ({ ok: true, data: { allowed: true } }));
+  const code = backgroundSource.slice(backgroundSource.indexOf('async function performBrowserRepairs('),
+    backgroundSource.indexOf('\nfunction conversationStillOpen('));
+  let checks = 0;
+  const repair = vm.runInNewContext(code + '\nperformBrowserRepairs', {
+    tabConversations: { '76': conversationId }, tabDocuments: { '76': 'live-document' },
+    conversationFromUrl, conversationForTab: () => conversationId, createChatTab: vi.fn(), call,
+    tabReply: async (_id: number, message: { type: string; verifyRecorderStall?: boolean }) => {
+      if (message.type === 'clf-page-status') return { ok: true, conversationId, streaming: false, assistantError: false, recorderStalled: true };
+      checks++;
+      if (message.verifyRecorderStall && change === 'unreadable') return null;
+      return { safe: !message.verifyRecorderStall || change !== 'draft',
+        revision: message.verifyRecorderStall && change === 'progress' ? 2 : 1, turnId: 'turn',
+        questionId: message.verifyRecorderStall && change === 'question' ? 'other' : 'question',
+        recorderStalled: change !== 'final' };
+    },
+    chrome: { tabs: { query: async () => [tab], reload, get: async () => tab, update: vi.fn() } },
+    CHATGPT_TAB_URLS: ['https://chatgpt.com/*']
+  });
+  await repair([{ conversationId, token: 'repair', reason: 'assistant-error', requiresClaim: true, stallQuestionId: 'question' }], {});
+  expect(checks).toBe(3);
+  expect(reload).toHaveBeenCalledTimes(change === 'valid' ? 1 : 0);
+  expect(call.mock.calls.map((args: unknown[]) => String(args[0]))).toContain(
+    '/status?repaired=repair&repairAction=' + (change === 'valid' ? 'reloaded' : 'preserved'));
 });
 
 it.each([true, false])('rejects another chat from the repair page check (streaming=%s)', async streaming => {

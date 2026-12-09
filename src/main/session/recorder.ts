@@ -2391,7 +2391,7 @@ export interface ChatObservation {
   fiberConversationId?: string;
   outcome?: TurnOutcome;
   /** Thinking failed closes input; stream_gone only files a recoverable transport episode. */
-  reason?: 'thinking_failed' | 'stream_gone' | 'conversation_length';
+  reason?: 'thinking_failed' | 'stream_gone' | 'conversation_length' | 'recorder_stalled';
   hardLimitProject?: string | null;
   /** On `turn_end`: a message sent into the running answer ended this turn and the response went on (#1301). */
   continued?: true;
@@ -3136,7 +3136,7 @@ async function recordChatObservationsNow(
         await appendEvent(sessionId, {
           ...base,
           kind: 'chat_error',
-          ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' || item.reason === 'conversation_length' ? { reason: item.reason } : {}),
+          ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' || item.reason === 'conversation_length' || item.reason === 'recorder_stalled' ? { reason: item.reason } : {}),
           ...(item.reason === 'conversation_length' ? { conversationId, hardLimitProject: item.hardLimitProject ?? null } : {}),
           ...(typeof item.recoverable === 'boolean' ? { recoverable: item.recoverable } : {}),
           ...(typeof item.blocking === 'boolean' ? { blocking: item.blocking } : {}),

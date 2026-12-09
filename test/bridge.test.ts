@@ -14007,6 +14007,39 @@ describe('unattributed activity recovery', () => {
     expect(getLog().at(-1)!.message).toMatch(/\(reloaded: the page changed before the action\)$/);
   });
 
+  it('binds a recorder stall to its exact unfinished question and files one durable recovery after reload', async () => {
+    const input = await import('../src/main/session/input.js');
+    const { recoveryHeldByCalls, recoveryInputAllowed, sessionInputActivity } = await import('../src/main/bridge.js');
+    input.configureInputDelivery({ recoveryAllowed: recoveryInputAllowed, callsHoldRecovery: recoveryHeldByCalls,
+      activity: sessionInputActivity, applyAutomation: async () => {}, changed: () => {} });
+    const previous = getConfig();
+    await saveConfig({ ...previous, ui: { ...previous.ui, autoContinue: true } });
+    try {
+      await pair();
+      const chat = randomUUID(), turnId = 'recorder-stall-turn';
+      const notice = { kind: 'chat_error', time: Date.now(), turnId, reason: 'recorder_stalled',
+        text: 'No visible progress for ten minutes.', recoverable: true };
+      await events(chat, [{ kind: 'user_message', time: Date.now(), messageId: 'corrected-question',
+        text: 'Preserve existing work and use the new correction.' }, openTurn(turnId), notice, endTurn(turnId, 'stalled')]);
+      const repair = await maintenance();
+      expect(repair).toMatchObject({ conversationId: chat, reason: 'assistant-error', stallQuestionId: 'corrected-question' });
+      expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(true);
+      expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(false);
+      await maintenance(repair!.token, 'reloaded');
+      await maintenance(repair!.token, 'reloaded');
+      const session = (await findSessionByConversation(chat))!;
+      const rows = (await input.listInputs()).filter(row => row.sessionId === session.id && row.recovery);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.recovery).toMatchObject({ questionId: 'corrected-question', postReloadError: true });
+      expect(rows[0]?.silenceBoundary?.turnId).toBe(turnId);
+      await events(chat, [notice]);
+      expect((await maintenance())?.reason).not.toBe('assistant-error');
+    } finally {
+      input.configureInputDelivery(null as never);
+      await writeDurableNow('session-input', []); input.resetInputForTests(); await saveConfig(previous);
+    }
+  });
+
   it('preserves a recovered assistant-error page without spending a later reload on the same question', async () => {
     await pair();
     await events(PRIME, [
