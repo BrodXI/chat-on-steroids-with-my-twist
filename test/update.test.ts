@@ -830,7 +830,10 @@ describe('one pass at a time, and one more next time the app opens', () => {
       const url = String(input); requested.push(url);
       if (url.endsWith('/releases?per_page=30')) return new Response(JSON.stringify([{
         tag_name: tag, target_commitish: after, draft: false, prerelease: true,
-        assets: [{ name: WINDOWS_ASSET, digest: `sha256:${sha256(bytes)}` }]
+        // The fork selector requires a published x64 installer; staging uses the simulated
+        // Windows platform and the host architecture (including macOS arm64 CI).
+        assets: [...new Set(['Chat-On-Steroids-Setup-x64.exe', WINDOWS_ASSET])]
+          .map(name => ({ name, digest: `sha256:${sha256(bytes)}` }))
       }]));
       if (url.includes('/compare/')) return new Response(JSON.stringify({ status: 'ahead', ahead_by: 1 }));
       if (url.endsWith(`/${WINDOWS_ASSET}`)) return new Response(bytes);
