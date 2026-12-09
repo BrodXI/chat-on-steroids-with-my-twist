@@ -16,17 +16,21 @@ import { getProject } from '../projects.js';
 import { githubDevelopmentContextLines, matchingGitHubIdentity } from '../github-development-context.js';
 import { continuationMarkerOf, unescapeMarkdown } from '../../shared/session.js';
 import { logInfo } from '../logger.js';
-import { getSession, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
+import { getSession, readSessionPlan, readSessionUserRequests, saveHandoff, sessionHistoryCursor } from './store.js';
 import type { UserRequest } from '../../shared/user-requests.js';
 import { destinationContinuationMarker } from './handoff-prompt.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../../shared/user-prompt.js';
 import type { AgentPlan } from '../../shared/agent-plan.js';
+import { buildAuthoredRequestNotice } from './emergency-history.js';
+import { EMERGENCY_HANDOFF_HEADER, HANDOFF_NOTICE_HEADERS, NOTICE_CLIPPED } from './handoff-notices.js';
 
 export interface PrepareHandoffInput {
   sessionId: string;
   /** The brief itself. */
   text: string;
   notes?: readonly string[];
+  /** Recorded work after an older saved brief, never part of model-authored text. */
+  replayNotice?: string;
   /** How the recording looked when the brief was written. Defaults to the session's own counts. */
   sourceEvents?: number;
   sourceTokens?: number;
@@ -35,6 +39,7 @@ export interface PrepareHandoffInput {
   /** Exact frontend/turn that authored this continuation brief. */
   sourceConversationId?: string | null;
   sourceTurnId?: string | null;
+  project?: string | null;
 }
 
 /** A public, non-authority id for provenance. The raw continuation token is never persisted here. */
@@ -66,7 +71,7 @@ function handoffPlanNotice(plan: AgentPlan | null): string {
   if (!plan?.plan.length) return '';
   const steps = plan.plan.map((step, index) =>
     `${index + 1}. [${step.status}] ${step.step}${step.details ? `\n${step.details}` : ''}`).join('\n');
-  return '\n\nSaved task plan at handoff (reported progress, not verification evidence):\n' +
+  return HANDOFF_NOTICE_HEADERS.plan +
     (plan.explanation ? `${plan.explanation}\n` : '') + steps +
     '\nContinue the unfinished work using this plan and the brief. Report progress with update_plan.';
 }
@@ -75,7 +80,8 @@ function handoffPlanNotice(plan: AgentPlan | null): string {
 export function handoffUserRequestsNotice(requests: readonly UserRequest[]): string {
   const open = requests.filter(request => request.state === 'open');
   if (!open.length) return '';
-  return '\n\nSteps still waiting for the person (handed over with ask_user_to_run; they run them, not you):\n' +
+  return HANDOFF_NOTICE_HEADERS.requests +
+    'Do not assume their results. Check them with user_request_status before relying on them.\n' +
     // Bounded, so many open steps cannot crowd out the brief itself; status names every one.
     open.slice(0, 10).map(request => `- ${request.id}: ${request.purpose}\n  Command: ${request.command.length > 300 ? `${request.command.slice(0, 300)}…` : request.command}\n  Folder: ${request.folder}`).join('\n') +
     (open.length > 10 ? `\n- and ${open.length - 10} more` : '') +
@@ -94,17 +100,24 @@ export function resumeBootstrapText(summary: string, token = ''): string {
   const identity = destinationContinuationMarker(token);
   return (
     (identity ? `${identity}\n\n` : '') +
-    (summary.startsWith('EMERGENCY RECOVERY — reconstructed from the local CoS recording')
+    (summary.startsWith(EMERGENCY_HANDOFF_HEADER)
       ? 'Continuing a Chat On Steroids session after the previous conversation reached its maximum length. CoS reconstructed the recovery packet below from recorded history. Continue the same task.\n\n'
       : 'Continuing a Chat On Steroids session that was compacted. This is the brief the previous chat wrote about its own work; carry on from it rather than starting again.\n\n') +
     summary
   );
 }
 
+/** Bound each independent saved-state section so one cannot crowd out the others or the brief. */
+function boundNotice(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return text.slice(0, maxChars - NOTICE_CLIPPED.length) + NOTICE_CLIPPED;
+}
+
 /** Keep TASK and NEXT / DO NOT when a brief exceeds the replacement message budget. */
 function boundBrief(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   const marker = '\n\n[… the middle of this brief was longer than the app carries across and was left out …]\n\n';
+  if (maxChars <= marker.length) return text.slice(0, Math.max(0, maxChars));
   const room = maxChars - marker.length;
   const headRoom = Math.floor(room * 0.4);
   const head = text.slice(0, headRoom);
@@ -200,6 +213,7 @@ export function newHandoffId(now: Date = new Date()): string {
 export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handoff> {
   let text = input.text.trim();
   if (!text) throw new Error('A handoff cannot be empty');
+  const sourceSeq = await sessionHistoryCursor(input.sessionId);
   const summary = await getSession(input.sessionId);
   if (!summary) throw new Error('That session no longer exists');
   // Freeze the actual saved plan with the brief. A pointer to the removed session
@@ -208,7 +222,7 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
   // must know exactly what was scheduled, even though the schedule is retired on commit.
   const scheduled = (await listSchedules()).find(run => run.sessionId === input.sessionId);
   const scheduleNotice = scheduled
-    ? '\n\nCOS scheduled user message at handoff (not an assistant message):\n' +
+    ? HANDOFF_NOTICE_HEADERS.schedule +
       'Status: ' + (scheduled.paused ? 'paused' : 'active') + '\n' +
       'Repeat: ' + JSON.stringify(scheduled.repeat) + '\n' +
       'Until: ' + (scheduled.until === null ? 'no end date' : new Date(scheduled.until).toISOString()) + '\n' +
@@ -226,27 +240,43 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
       const watches = (await listPromptWatches(input.sessionId)).filter(row =>
         row.kind === 'github_run' && ('https://github.com/' + row.repo).toLowerCase() === project.github!.toLowerCase() &&
         row.native?.projectId === project.id && (binding
-          ? row.native.provider === 'cli' && matchingGitHubIdentity(binding, row.native)
-          : row.native.provider !== 'cli' && matchingGitHubIdentity(project.githubNative, row.native)));
+          ? matchingGitHubIdentity(binding, row.native) && (row.native.provider === 'cli' || matchingGitHubIdentity(project.githubNative, row.native))
+          : (row.native.provider !== 'cli' || row.native.legacyCliFallback === true) && matchingGitHubIdentity(project.githubNative, row.native)));
       const active = watches.filter(row => row.active);
-      githubNotice = '\n\nSaved GitHub project context at handoff (verify live state before acting):\n' +
+      githubNotice = HANDOFF_NOTICE_HEADERS.github +
         project.github + '\n' +
         (binding ? 'GitHub CLI account ID ' + binding.accountId + ', repository ID ' + binding.repositoryId + '.\n' : '') +
         githubDevelopmentContextLines(binding, project.githubContext).map(line => line + '\n').join('') +
         'Use the native ChatGPT GitHub plugin first; use authenticated gh for remote management only, with the exact repo and verified account. No local clone.\n' +
         'Existing active GitHub completion watches remain attached to this CoS session after compaction. Do not recreate or redispatch them. Check prompt_watch action=list and verify current branch, PR, commit and CI state.\n' +
-        active.slice(0, 12).map(row => '- ' + row.id + ': ' + (row.kind === 'github_run' ? row.url : '') + ' (active at handoff)').join('\n');
+        active.slice(0, 12).map(row => '- ' + row.id + ': ' + (row.kind === 'github_run' ? row.url : '') + ' (active at handoff)').join('\n') +
+        (active.length > 12 ? `\n- and ${active.length - 12} more; check prompt_watch action=list.` : '');
     }
   }
-  const planNotice = handoffPlanNotice(await readSessionPlan(input.sessionId)) +
-    handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)) + scheduleNotice + githubNotice;
-  const overhead = resumeBootstrapText(text, input.continuationToken).length - text.length + planNotice.length;
-  text = boundBrief(text, MAX_CHATGPT_MESSAGE_CHARS - overhead);
+  let planNotice = boundNotice(handoffPlanNotice(await readSessionPlan(input.sessionId)), 14_000) +
+    boundNotice(handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)), 7_000) +
+    scheduleNotice + boundNotice(githubNotice, 8_000) + boundNotice(input.replayNotice ?? '', 23_000);
+  const frame = resumeBootstrapText(text, input.continuationToken).length - text.length;
+  const sourceTokens = input.sourceTokens ?? summary.estimatedTokens;
+  const originalShortfall = briefShortfall(text, sourceTokens);
+  if (originalShortfall) throw new Error(originalShortfall);
+  // The model brief retains its existing full budget. Use spare capacity for an
+  // independent record of exact user requirements that it may have paraphrased or missed.
+  // The emergency packet already contains this record.
+  const spare = MAX_CHATGPT_MESSAGE_CHARS - frame - planNotice.length - text.length;
+  if (spare >= 2_000 && !text.startsWith(EMERGENCY_HANDOFF_HEADER)) {
+    const authored = await buildAuthoredRequestNotice(input.sessionId, text + (input.replayNotice ?? ''), Math.min(spare, 12_000)).catch(() => '');
+    planNotice += authored;
+  }
+  const room = MAX_CHATGPT_MESSAGE_CHARS - frame - planNotice.length;
+  text = boundBrief(text, room);
   // Checked again here, and not only at the bridge route that can word the refusal well,
   // because this is the one function that writes a handoff to disk. A stub that reaches the
   // store is indistinguishable from a real brief for the rest of its life.
-  const shortfall = briefShortfall(text, input.sourceTokens ?? summary.estimatedTokens);
-  if (shortfall) throw new Error(shortfall);
+  const shortfall = briefShortfall(text, sourceTokens);
+  if (shortfall) throw new Error('Saved session state left too little room for the handoff brief.');
+  if (resumeBootstrapText(text + planNotice, input.continuationToken).length > MAX_CHATGPT_MESSAGE_CHARS)
+    throw new Error('The complete handoff exceeds the browser message limit.');
   const sourceConversationId = input.sourceConversationId === undefined
     ? summary.conversationId
     : input.sourceConversationId;
@@ -257,7 +287,9 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
     sessionId: input.sessionId,
     createdAt: Date.now(),
     text: text + planNotice,
+    briefChars: text.length,
     sourceEvents: input.sourceEvents ?? summary.events,
+    ...(sourceSeq !== null ? { sourceSeq } : {}),
     sourceTokens: input.sourceTokens ?? summary.estimatedTokens,
     // The working folder is deliberately not here. It belongs to the durable local session
     // and moves with the session's rebind (see `moveChatWorkspace`), so writing it into the
@@ -267,7 +299,8 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
       sourceConversationId,
       sourceGeneration: sourceIndex >= 0 ? sourceIndex + 1 : null,
       sourceTurnId: input.sourceTurnId ?? null,
-      continuationId: handoffContinuationId(input.continuationToken)
+      continuationId: handoffContinuationId(input.continuationToken),
+      ...(input.project ? { project: input.project } : {})
     }
   };
   await saveHandoff(handoff);

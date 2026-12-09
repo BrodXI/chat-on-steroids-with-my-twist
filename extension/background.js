@@ -3747,42 +3747,72 @@ async function reloadForExtensionUpdate(offer, liveOpenings, liveCommands, liveS
   }
 }
 
+let webChatRenameOwner = null;
+
+async function matchingWebChatTabs(conversationId) {
+  return (await chrome.tabs.query({ url: CHATGPT_TAB_URLS })).filter(tab =>
+    Number.isInteger(tab.id) && !tab.incognito && conversationFromUrl(tab.url) === conversationId);
+}
+
+function readyWebChatTitleTab(tab) {
+  return tab && !tab.pendingUrl && !tab.discarded && !tab.frozen && tab.status === 'complete';
+}
+
 async function checkWebChatTitle(request) {
   const id = request?.id;
   const conversationId = cleanConversationId(request?.conversationId);
   if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id) || !conversationId) return;
   const intent = connectionEpoch;
   let title = null;
+  let accountKey;
   let reason = 'no-matching-tab';
   try {
-    const matchingTabs = async () => (await chrome.tabs.query({ url: CHATGPT_TAB_URLS })).filter(tab =>
-      Number.isInteger(tab.id) && !tab.incognito && conversationFromUrl(tab.url) === conversationId);
-    const ready = tab => tab && !tab.pendingUrl && !tab.discarded && !tab.frozen && tab.status === 'complete';
-    const tabs = await matchingTabs();
+    const tabs = await matchingWebChatTabs(conversationId);
     const [tab] = tabs;
     if (tabs.length > 1) {
       reason = 'multiple-matching-tabs';
-    } else if (tab && !ready(tab)) {
+    } else if (tab && !readyWebChatTitleTab(tab)) {
       reason = 'tab-unavailable';
     } else if (tab) {
       const documentId = tabDocuments[String(tab.id)];
       const source = { tab: tab.id, documentId, navigationEpoch: tabEpochs[String(tab.id)] };
       reason = 'document-unregistered';
       if (ownsDocument(source)) {
-        const answer = await tabReply(tab.id, { type: 'clf-check-web-chat-title', conversationId }, { documentId }, 3000);
-        const currentTabs = await matchingTabs();
+        if (request.rename) webChatRenameOwner = { id, conversationId, source, intent };
+        let answer;
+        try {
+          answer = await tabReply(tab.id, request.rename
+            ? { type: 'clf-rename-web-chat', id, conversationId, ...request.rename }
+            : { type: 'clf-check-web-chat-title', conversationId, ...(request.accountProof ? { accountProof: true } : {}) },
+          { documentId }, request.rename ? 9000 : 3000);
+        } finally {
+          if (request.rename && webChatRenameOwner?.id === id) webChatRenameOwner = null;
+        }
+        const currentTabs = await matchingWebChatTabs(conversationId);
         const [current] = currentTabs;
         reason = 'document-changed';
-        if (currentTabs.length === 1 && ready(current) && current.id === tab.id && current.url === tab.url &&
+        if (currentTabs.length === 1 && readyWebChatTitleTab(current) && current.id === tab.id && current.url === tab.url &&
             ownsDocument(source)) {
           reason = answer ? 'title-unconfirmed' : 'page-unresponsive';
           if (typeof answer?.title === 'string' && answer.title.length <= 200) title = answer.title.trim() || null;
+          if ((request.accountProof || request.rename) && ['account-unconfirmed', 'account-mismatch', 'workspace-chat'].includes(answer?.reason))
+            reason = answer.reason;
+          if (request.accountProof) {
+            if (typeof answer?.accountKey === 'string' && /^[a-f0-9]{64}$/.test(answer.accountKey)) accountKey = answer.accountKey;
+            else title = null;
+          }
+          if (request.rename && ['title-changed', 'native-rename-unavailable', 'native-rename-unconfirmed', 'rename-canceled',
+            'native-trigger-unavailable', 'native-menu-unavailable', 'native-editor-unavailable', 'native-input-rejected'].includes(answer?.reason)) {
+            reason = answer.reason;
+          }
         }
       }
     }
   } catch { reason = 'browser-error'; }
   if (intent !== connectionEpoch || !token || disconnected) return;
-  await call('/browser/web-chat-title', { method: 'POST', body: JSON.stringify({ id, conversationId, title, ...(title === null ? { reason } : {}) }) });
+  await call('/browser/web-chat-title', { method: 'POST', body: JSON.stringify({
+    id, conversationId, title, ...(title === null ? { reason } : accountKey ? { accountKey } : {})
+  }) });
 }
 
 async function maintainOnce() {
@@ -3901,6 +3931,7 @@ async function maintainOnce() {
       reason: typeof entry?.reason === 'string' ? entry.reason : '',
       requiresClaim: entry?.requiresClaim === true,
       continueFollows: entry?.continueFollows === true,
+      stallQuestionId: typeof entry?.stallQuestionId === 'string' ? entry.stallQuestionId : null,
       suspended: entry?.reason === 'stalled',
       focus: Boolean(entry && entry.focus === true),
       // The app's own automatic sends in this chat, with their message ids (#2074): bounded, well-formed only.
@@ -4032,7 +4063,7 @@ function repairChangeDetail(latest) {
 }
 
 async function performBrowserRepairs(repairs, policy) {
-  for (const { conversationId, token, reason, focus, requiresClaim, continueFollows, suspended, ownSent } of repairs) {
+  for (const { conversationId, token, reason, focus, requiresClaim, continueFollows, suspended, ownSent, stallQuestionId } of repairs) {
     // Re-scanned per repair rather than reused from above. Earlier entries in this same batch
     // may have created a tab, and the scan has to be the state immediately before the action or
     // the duplicate rule below is deciding on a tab list that no longer exists.
@@ -4073,6 +4104,7 @@ async function performBrowserRepairs(repairs, policy) {
       }
       // The tab scan can yield while attribution recovers or a final/new question
       // retires an interrupted-response repair. Claim only at the action boundary.
+      let checkedSource = null;
       if (requiresClaim) {
         // A responsive document flushes native progress and manual Stop before
         // main revalidates its original grant. An unresponsive page contributes
@@ -4098,6 +4130,7 @@ async function performBrowserRepairs(repairs, policy) {
           const latest = inspectTurn ? await tabReply(target.id, { type: 'clf-repair-check', conversationId, draftOnly, ...own,
             ...(check?.safe === true ? { expected: { revision: check.revision, turnId: check.turnId, questionId: check.questionId } } : {}) },
             documentId ? { documentId } : undefined) : null;
+          if (latest?.safe === true) checkedSource = { revision: latest.revision, turnId: latest.turnId, questionId: latest.questionId };
           const tab = await chrome.tabs.get(target.id);
           // What exactly stopped the action, so the app's log can say it (#1086): the second
           // check's own reason, a first check the page never answered, or the tab itself.
@@ -4162,13 +4195,38 @@ async function performBrowserRepairs(repairs, policy) {
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=other-chat`);
           continue;
         }
-        if (status?.ok === true && status.streaming === true &&
-            (reason !== 'assistant-error' || status.assistantError === false)) {
-          // Not a failure: ChatGPT is answering, and the app says so instead of "Reload failed".
+        // A quiet recorder is not authority to interrupt a native stream.
+        if (status?.ok === true && (status.approval === true ||
+            (status.streaming === true &&
+              (reason !== 'assistant-error' || status.assistantError === false || Boolean(stallQuestionId))))) {
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=streaming${status.approval === true ? '&approval=1' : ''}`);
           continue;
         }
-        if (reason === 'assistant-error' && status?.ok === true && status.assistantError === false) {
+        if (reason === 'assistant-error' && stallQuestionId) {
+          const defer = why => call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=${why}`);
+          const preserve = () => call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
+          if (!status?.ok || !checkedSource || !checkedSource.questionId) { await defer('stall-unverified'); continue; }
+          if (checkedSource.questionId !== stallQuestionId) { await preserve(); continue; }
+          // Unknown or busy proof is not successful recovery. Recheck the exact
+          // question, native final, progress and draft immediately before reload.
+          const proof = await tabReply(target.id, { type: 'clf-repair-check', conversationId,
+            expected: checkedSource, verifyRecorderStall: true,
+            ...(Array.isArray(ownSent) ? { ownSent } : {}) }, documentId ? { documentId } : undefined);
+          if (!proof || proof.safe !== true) {
+            if (proof?.why === 'changed' && ['question', 'turn', 'progress'].includes(proof.changed)) await preserve();
+            else await defer(proof && ['draft', 'tool-running', 'sending', 'page-busy', 'compaction'].includes(proof.why)
+              ? 'stall-held' : 'stall-unverified');
+            continue;
+          }
+          if (proof.questionId !== checkedSource.questionId || proof.turnId !== checkedSource.turnId ||
+              proof.revision !== checkedSource.revision || proof.recorderStallState === 'resolved') {
+            await preserve(); continue;
+          }
+          if (proof.recorderStallState !== 'stalled' && proof.recorderStallState !== 'transport-error') {
+            await defer(proof.recorderStallState === 'held' ? 'stall-held' : 'stall-unverified');
+            continue;
+          }
+        } else if (reason === 'assistant-error' && status?.ok === true && status.assistantError === false) {
           await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
           continue;
         }
@@ -4207,6 +4265,10 @@ async function performBrowserRepairs(repairs, policy) {
       // for the reload and for the temporary-chat rule, so neither acts on where the tab used to be.
       // A tab that cannot be read now is gone or unreadable: the scan's view stands, as the reload will say.
       const fresh = target ? await chrome.tabs.get(target.id).catch(() => null) : null;
+      if (target && stallQuestionId && !fresh) {
+        await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=stall-unverified`);
+        continue;
+      }
       const seen = fresh ?? target;
       if (seen && [seen.pendingUrl, seen.url].some(url => /[?&]temporary-chat=true(?:[&#]|$)/.test(url || ''))) {
         await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved&preservedFor=temporary-chat`);
@@ -4625,6 +4687,20 @@ function approvalQuery(message) {
 }
 
 const HANDLERS = {
+  async web_chat_rename_commit(message, _sender, source) {
+    const owner = webChatRenameOwner;
+    if (!owner || owner.id !== message.id || owner.intent !== connectionEpoch ||
+        owner.source.tab !== source.tab || owner.source.documentId !== source.documentId ||
+        owner.source.navigationEpoch !== source.navigationEpoch || !ownsDocument(owner.source)) return { ok: false };
+    const tabs = await matchingWebChatTabs(owner.conversationId);
+    const [tab] = tabs;
+    if (webChatRenameOwner !== owner || owner.intent !== connectionEpoch || !ownsDocument(owner.source) ||
+        tabs.length !== 1 || tab.id !== source.tab || !readyWebChatTitleTab(tab)) return { ok: false };
+    const result = await call('/browser/web-chat-title', { method: 'POST',
+      body: JSON.stringify({ id: owner.id, conversationId: owner.conversationId, commit: true }) });
+    return { ok: result.ok && result.data?.ok === true && webChatRenameOwner === owner &&
+      owner.intent === connectionEpoch && ownsDocument(owner.source) };
+  },
   // Only the tab this worker opened for that exact request may report on it. Creating the Project
   // navigates that tab to the Project's own page, which drops the marker, so the owner is kept.
   async project_create(message, _sender, source) {
@@ -4766,14 +4842,14 @@ const HANDLERS = {
       const result = await call('/input/attachment', { method: 'POST', body: JSON.stringify({ id, owner, conversationId, attachmentId: message.attachmentId, offset: message.offset }) });
       return ownsDocument(source) ? result : { ok: false, error: 'stale_document' };
     }
-    if (message.recoveryAction && message.owner !== owner) return { ok: false };
+    if ((message.recoveryAction || message.completionInterrupt) && message.owner !== owner) return { ok: false };
     const catalogSource = message.authorize === true && message.owner === owner && !conversationId && !tab.incognito && ownsDocument(source);
     const selectionCatalog = catalogSource && Array.isArray(message.selectionCatalog) && JSON.stringify(message.selectionCatalog).length <= 12000
       ? message.selectionCatalog : undefined;
     const selectionCatalogStatus = catalogSource && ['passive', 'picker_without_enumeration', 'incomplete'].includes(message.selectionCatalogStatus)
       ? message.selectionCatalogStatus : undefined;
     const result = await call(typeof message.partial === 'string' ? '/input/progress' : typeof message.response === 'string' ? '/input/answer' : message.fail === true ? '/input/fail' : message.ack === true ? '/input/ack' : '/input/claim', {
-      method: 'POST', body: JSON.stringify({ id, owner, conversationId, selectionCatalog, selectionCatalogStatus, recoveryAction: ['stop', 'stopped'].includes(message.recoveryAction) ? message.recoveryAction : undefined, silenceBusyTurnId: typeof message.silenceBusyTurnId === 'string' ? message.silenceBusyTurnId : undefined, recoveryVeto: message.recoveryVeto === 'page-final' ? 'page-final' : undefined, requiresAuthorization: message.requiresAuthorization === true, authorize: message.authorize === true, partial: typeof message.partial === 'string' ? message.partial.slice(-8000) : undefined, messageId: typeof message.messageId === 'string' ? message.messageId : undefined, error: message.error, detail: typeof message.detail === 'string' && RELEASE_DETAIL.test(message.detail) ? message.detail : undefined, response: typeof message.response === 'string' ? message.response.slice(0, 16001) : undefined, project: typeof message.project === 'string' && /^g-p-[0-9a-f]{32}$/.test(message.project) ? message.project : undefined })
+      method: 'POST', body: JSON.stringify({ id, owner, conversationId, selectionCatalog, selectionCatalogStatus, completionInterrupt: typeof message.completionInterrupt === 'string' ? message.completionInterrupt.slice(0, 256) : undefined, completionInterruptPhase: ['check', 'clicked'].includes(message.completionInterruptPhase) ? message.completionInterruptPhase : undefined, recoveryAction: ['stop', 'stopped'].includes(message.recoveryAction) ? message.recoveryAction : undefined, silenceBusyTurnId: typeof message.silenceBusyTurnId === 'string' ? message.silenceBusyTurnId : undefined, recoveryVeto: message.recoveryVeto === 'page-final' ? 'page-final' : undefined, requiresAuthorization: message.requiresAuthorization === true, authorize: message.authorize === true, partial: typeof message.partial === 'string' ? message.partial.slice(-8000) : undefined, messageId: typeof message.messageId === 'string' ? message.messageId : undefined, error: message.error, detail: typeof message.detail === 'string' && RELEASE_DETAIL.test(message.detail) ? message.detail : undefined, response: typeof message.response === 'string' ? message.response.slice(0, 16001) : undefined, project: typeof message.project === 'string' && /^g-p-[0-9a-f]{32}$/.test(message.project) ? message.project : undefined })
     });
     if (typeof message.response === 'string' && message.lifetime === 'temporary-planner' && result.ok && result.data?.ok === true && ownsDocument(source)) {
       // Acceptance retires this exact helper immediately. Fresh page proof still
@@ -5599,6 +5675,7 @@ async function environmentDiagnostics() {
       if (reply && typeof reply === 'object') {
         page = {
           composer: reply.composer === true, sendArea: reply.sendArea === true, modelMenu: reply.modelMenu === true, plusMenu: reply.plusMenu === true,
+          ...(typeof reply.renameControl === 'boolean' ? { renameControl: reply.renameControl } : {}),
           language: typeof reply.language === 'string' && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(reply.language) ? reply.language : null
         };
       }
@@ -5702,6 +5779,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     'project_catalog',
     'plugin_refresh',
     'project_create',
+    'web_chat_rename_commit',
     'core_plugin',
     'load_failure',
     'conversation_deleted',

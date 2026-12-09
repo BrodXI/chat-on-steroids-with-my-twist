@@ -32,7 +32,8 @@ const intervalSchema = z.object({ ...common,
   kind: z.literal('interval'), everyMinutes: z.number().int().min(MIN_MINUTES).max(MAX_MINUTES),
   nextDueAt: time
 }).strict();
-const nativeWatchScope = z.object({ projectId: identifier, accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional() }).strict();
+const nativeWatchScope = z.object({ projectId: identifier, accountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional(), legacyCliFallback: z.literal(true).optional() }).strict()
+  .refine(scope => !scope.legacyCliFallback || (scope.provider === 'cli' && !scope.urlOnly), 'Invalid legacy CLI watch scope');
 export type NativeGitHubWatchScope = z.infer<typeof nativeWatchScope>;
 const githubSchema = z.object({ ...common,
   native: nativeWatchScope.optional(),
@@ -59,6 +60,7 @@ export interface WatchInputSnapshot {
   deliveryProof?: 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
   deliveredAt?: number;
   sendAuthorizedAt?: number;
+  scheduled?: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true };
 }
 
 export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null; runAttempt?: number };
@@ -66,9 +68,10 @@ export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'
 export interface WatchDeps {
   session(id: string): Promise<{ id: string; conversationId: string | null; activeTurnId: string | null } | null>;
   enqueue(input: { id: string; sessionId: string; text: string; mode: 'auto' | 'after-turn'; dueAt: number;
-    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
+    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
     options?: { notify?: boolean }): Promise<unknown>;
   inputs(): Promise<WatchInputSnapshot[]>;
+  promoteCompletion?(inputId: string, sessionId: string, watchId: string): Promise<boolean>;
   inspectGithub(url: string, sessionId?: string, native?: NativeGitHubWatchScope, runAttempt?: number): Promise<GitHubWatchStatus>;
   inspectExecProcess?(processId: number, incarnation: number):
     { state: 'running' } | { state: 'completed'; exitCode: number | null } | { state: 'lost' };
@@ -133,8 +136,24 @@ export async function nativeGitHubWatchScope(sessionId: string, raw: string): Pr
   if (!project) return undefined;
   if (project.githubCli)
     return { projectId: project.id, ...project.githubCli, provider: 'cli' };
-  if (project.githubNative)
-    return { projectId: project.id, accountId: project.githubNative.accountId, repositoryId: project.githubNative.repositoryId };
+  if (project.githubNative) {
+    const pinned = { projectId: project.id, accountId: project.githubNative.accountId, repositoryId: project.githubNative.repositoryId };
+    const { nativeGitHubStatus } = await import('./github-native.js');
+    // Only genuinely absent credentials permit a new registration through CLI.
+    // An existing, invalid, expired or mismatched native credential is not a fallback signal.
+    if (await nativeGitHubStatus(true) !== null) return pinned;
+    const { githubCli } = await import('./github-cli.js');
+    const status = await githubCli.status();
+    if (status.state !== 'ready' || status.account.accountId !== pinned.accountId)
+      throw new Error('GitHub CLI account does not match the legacy repository binding.');
+    const verified = await githubCli.verifyRepository(project.github!, pinned.accountId);
+    if (!sameBinding(verified.binding, pinned))
+      throw new Error('GitHub CLI repository does not match the legacy repository binding.');
+    // Native authentication may have been restored while checking the CLI account.
+    if (await nativeGitHubStatus(true) !== null)
+      throw new Error('GitHub native connection changed. Register the watch again.');
+    return { ...pinned, provider: 'cli', legacyCliFallback: true };
+  }
   const { githubCli } = await import('./github-cli.js');
   const status = await githubCli.status();
   if (status.state !== 'ready') throw new Error('GitHub CLI account unavailable.');
@@ -150,6 +169,14 @@ async function resolveSavedWatchScope(sessionId: string, raw: string, saved?: Na
     return undefined;
   }
   if (!project || project.id !== saved.projectId) throw new Error('Native GitHub watch authority changed.');
+  // A fallback is a separate immutable CLI scope, not a native watch migration.
+  // Once explicitly linked through CLI, that current binding takes precedence.
+  if (saved.legacyCliFallback) {
+    if (saved.provider !== 'cli' || saved.urlOnly) throw new Error('Invalid legacy CLI watch scope.');
+    const binding = project.githubCli ?? project.githubNative;
+    if (!binding || !sameBinding(binding, saved)) throw new Error('Native GitHub watch authority changed.');
+    return saved;
+  }
   const binding = saved.provider === 'cli' ? project.githubCli : project.githubNative;
   if (binding ? !sameBinding(binding, saved) : !(saved.provider === 'cli' && saved.urlOnly && !project.githubNative))
     throw new Error('Native GitHub watch authority changed.');
@@ -213,6 +240,18 @@ function inputId(watch: PromptWatch, dueAt: number): string {
   const hash = createHash('sha256').update(`prompt-watch:${watch.id}:${dueAt}`).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-${((parseInt(hash[16]!, 16) & 3) | 8).toString(16)}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
+/** Atomic read for outbox startup migration. Do not acquire the watch runner's
+ * lock: it may already be waiting for outbox admission. Only known one-shot
+ * occurrence IDs are promoted, not arbitrary scheduled rows or old failures. */
+export async function pendingCompletionOccurrences(): Promise<Map<string, { sessionId: string; watchId: string }>> {
+  const result = new Map<string, { sessionId: string; watchId: string }>();
+  for (const watch of await load()) {
+    if (watch.kind === 'interval') continue;
+    const id = watch.lastInputId ?? (watch.pendingDueAt !== undefined ? inputId(watch, watch.pendingDueAt) : undefined);
+    if (id) result.set(id, { sessionId: watch.sessionId, watchId: watch.id });
+  }
+  return result;
+}
 function blocking(input: WatchInputSnapshot | undefined): boolean {
   if (!input) return false;
   return ['queued', 'browser', 'tool'].includes(input.state) || input.deliveryProof === 'unconfirmed' ||
@@ -241,14 +280,17 @@ export function createPromptWatch(sessionId: string, spec: PromptWatchSpec, now 
     const duplicate = watches.find(row => {
       if (row.sessionId !== sessionId || row.kind !== watch.kind) return false;
       if (row.kind === 'github_run' && watch.kind === 'github_run') {
-        const sameScope = !row.native && !watch.native || !!row.native && !!watch.native &&
-          row.native.projectId === watch.native.projectId && row.native.provider === watch.native.provider && sameBinding(row.native, watch.native);
-        if (!sameScope || row.url.toLowerCase() !== watch.url.toLowerCase()) return false;
-        // The same verified attempt has only one completion message per owning session,
-        // even after compaction. A new attempt of this run is a distinct event.
-        if (row.native && watch.native && row.runAttempt !== undefined && watch.runAttempt !== undefined)
-          return row.runAttempt === watch.runAttempt;
-        return row.active && row.prompt === watch.prompt;
+        const sameIdentity = !!row.native && !!watch.native &&
+          row.native.projectId === watch.native.projectId && sameBinding(row.native, watch.native);
+        // A verified run attempt identifies the event independently of which credential
+        // observed it. Return the original watch unchanged, including its saved provider.
+        // A reconnect cannot silently migrate an old watch to another credential.
+        if (sameIdentity && row.runAttempt !== undefined && watch.runAttempt !== undefined)
+          return row.runId === watch.runId && row.runAttempt === watch.runAttempt;
+        // Older records without verified attempt identity retain their original
+        // provider-specific matching; do not guess which attempt they represent.
+        const sameScope = !row.native && !watch.native || sameIdentity && row.native?.provider === watch.native?.provider;
+        return sameScope && row.url.toLowerCase() === watch.url.toLowerCase() && row.active && row.prompt === watch.prompt;
       }
       if (!row.active || row.prompt !== watch.prompt) return false;
       return row.kind === 'interval' && watch.kind === 'interval' ? row.everyMinutes === watch.everyMinutes :
@@ -376,7 +418,14 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
   let inputs: WatchInputSnapshot[];
   try { inputs = await deps.inputs(); } catch { deps.log('prompt watch: outbox unavailable; retrying'); return; }
   for (const original of originals) {
-    if (!original.active) continue;
+    if (!original.active) {
+      const existing = inputs.find(input => input.id === original.lastInputId);
+      // Upgrade only pending, provably unsent old watch occurrences. Never replay
+      // completed, cancelled or ambiguous historical deliveries on upgrade.
+      if (original.kind !== 'interval' && existing?.state === 'queued' && !existing.scheduled?.completionWatch)
+        await deps.promoteCompletion?.(existing.id, original.sessionId, original.id);
+      continue;
+    }
     const poll = await pollGitHubWatch(original, now, deps, inputs);
     await serial(async () => {
       let rows = await load();
@@ -451,8 +500,9 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
             `Monitored task "${row.label}" reported ${row.outcome ?? 'unknown'}.\n\n${row.prompt}`;
         if (text.length > MAX_CHATGPT_MESSAGE_CHARS) return;
         try {
-          await deps.enqueue({ id, sessionId: row.sessionId, text, mode: session.activeTurnId ? 'after-turn' : 'auto',
+          await deps.enqueue({ id, sessionId: row.sessionId, text, mode: row.kind === 'interval' && session.activeTurnId ? 'after-turn' : 'auto',
             dueAt, model: null, reasoningEffort: null, scheduled: { scheduleId: row.id, dueAt, late: now - dueAt > 120_000,
+              ...(row.kind !== 'interval' ? { completionWatch: true as const } : {}),
               ...(row.kind === 'github_run' && row.native ? { githubWatch: { url: row.url, scope: row.native, ...(row.runAttempt !== undefined ? { runAttempt: row.runAttempt } : {}) } } : {}) } });
         } catch {
           // An unknown enqueue result may already be persisted. Keep this exact ID and
@@ -463,6 +513,8 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
         inputs.push({ id, state: 'queued' });
       }
       if (row.kind !== 'interval') {
+        if (known?.state === 'queued' && !known.scheduled?.completionWatch)
+          await deps.promoteCompletion?.(known.id, row.sessionId, row.id);
         await replace({ ...row, active: false, lastInputId: id, pendingDueAt: undefined });
         deps.log('prompt watch: completion prompt queued');
       } else {

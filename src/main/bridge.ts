@@ -39,10 +39,10 @@ let browserWake: ReturnType<typeof attachBrowserWake> | null = null;
 import { browserWindowBounds, currentBrowserWorkArea } from './browser-window-layout.js';
 export { setBrowserWorkArea } from './browser-window-layout.js';
 import { pendingBrowserPreferenceRequest, acknowledgeBrowserPreferences } from './browser-preferences.js';
-import { acceptWebChatTitle, offerWebChatTitleCheck } from './web-chat-title.js';
+import { acceptWebChatTitle, authorizeWebChatRename, offerWebChatTitleCheck } from './web-chat-title.js';
 import { sessionFinishHeld, releaseSessionFinish, getSessionFinishDraft, sessionFinishWaiting } from './session/finish.js';
 import { observeUsage } from './session/usage.js';
-import { inBrowserDelivery, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferBlocker, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
+import { inBrowserDelivery, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, authorizeCompletionInterrupt, confirmCompletionInterrupt, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferBlocker, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
 /**
  * The local bridge between the Chrome extension and this app.
  *
@@ -106,6 +106,7 @@ import {
   goalReplySourceTurn,
   consumeGoalReplyForInputNow,
   goalSwitchFor,
+  goalObjectiveSavePending,
   goalViewFor, goalOutcomeFor,
   pendingGoalReplies,
   recordGoalPickupAttemptNow,
@@ -116,6 +117,7 @@ import {
   setGoalReplyActiveNow,
   withdrawSilenceGoalReplyNow,
   setGoalObjectiveNow,
+  beginNamedGoalSave, commitNamedGoalSave, namedGoalSaveCurrent,
   setGoalSwitchNow,
   startGoalDraft,
   onGoalChange
@@ -1155,6 +1157,7 @@ function diagnosticEnvironment(value: unknown): CompanionEnvironment | null {
       inBackgroundWindow: count('inBackgroundWindow') },
     page: page ? {
       composer: page.composer === true, sendArea: page.sendArea === true, modelMenu: page.modelMenu === true, plusMenu: page.plusMenu === true,
+      ...(typeof page.renameControl === 'boolean' ? { renameControl: page.renameControl } : {}),
       language: typeof page.language === 'string' && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(page.language) ? page.language : null
     } : null
   };
@@ -2290,6 +2293,7 @@ function parseObservations(input: unknown): ChatObservation[] {
       observation.reason = 'thinking_failed';
     }
     if (kind === 'chat_error' && item['reason'] === 'stream_gone') observation.reason = 'stream_gone';
+    if (kind === 'chat_error' && item['reason'] === 'recorder_stalled') observation.reason = 'recorder_stalled';
     if (kind === 'chat_error' && item['reason'] === 'conversation_length' && isConversationLengthLimit(observation.text)) observation.reason = 'conversation_length';
     if (
       item['goalEligible'] === true &&
@@ -2564,6 +2568,7 @@ export type SessionControlsView = {
   loopAfterTurn?: boolean;
   proLoopDelivery?: boolean;
   objective: string;
+  objectiveSavePending?: boolean;
   activeTurnId: string | null;
   /**
    * A turn this chat's page still holds open although the app no longer counts it as work (its
@@ -2646,7 +2651,6 @@ export function sessionHoldsTurn(session: SessionSummary): boolean {
 }
 export async function sessionControlsFor(sessionId: string): Promise<SessionControlsView> {
   const id = await controlledConversation(sessionId);
-  const control = goalSwitchFor(id);
   const blocked = goalBlockReason(id);
   const session = await getSession(sessionId);
   if (session?.conversationId !== id) throw new Error('conversation_changed');
@@ -2668,6 +2672,10 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   const userRequests = await userRequestViews(sessionId);
   const finishWaiting = await sessionFinishWaiting(sessionId, activeTurnId, id);
   const recovery = await sessionRecoveryCountdowns(sessionId, id);
+  const goalWait = blocked || !goalActiveFor(id) ? null : draft ? draftReviewWait(id, draft.stage)
+    : await goalWaitFor(id, sessionId, Date.now(), session.browserRecoveryDismissedAt !== undefined);
+  const lastSummary = await stuckSummaryOffer(sessionId, session);
+  const control = goalSwitchFor(id);
   return { sessionId, plan, userRequests, conversationId: id, activeTurnId, heldTurnId, finishHeld,
     recovery,
     queueAtFinish: !blocked && inputPolicy.queueAtFinish, canInject: !blocked && inputPolicy.canInject,
@@ -2675,15 +2683,15 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
     finishGoalDraft: getSessionFinishDraft(sessionId, activeTurnId),
     finishWaiting,
     goalDraft: draft ? { stage: draft.stage, model: draft.model, text: draft.text.slice(-8000), error: draft.error } : null,
-    goalWait: blocked || !goalActiveFor(id) ? null : draft ? draftReviewWait(id, draft.stage)
-      : await goalWaitFor(id, sessionId, Date.now(), session.browserRecoveryDismissedAt !== undefined),
+    goalWait,
     stopPending: commands.some(c => c.spec.type === 'stop' && c.spec.sessionId === sessionId && c.spec.turnId === activeTurnId),
     objective: goalObjectiveFor(id),
+    ...(goalObjectiveSavePending(id) ? { objectiveSavePending: true } : {}),
     loopAfterTurn: control.afterTurn,
     proLoopDelivery: control.enabled && getConfig().ui.finishTool === true && session.selectedModel?.conversationId === id &&
       supportsFinishAutomation(control.mode, session.selectedModel.model, session.selectedModel.reasoningEffort),
     automation: goalArmedFor(id) && !blocked ? control.enabled ? control.mode : 'goal' : 'off',
-    blocked, job: resumeJobFor(sessionId), lastSummary: await stuckSummaryOffer(sessionId, session), pageless: pagelessChats.has(id) };
+    blocked, job: resumeJobFor(sessionId), lastSummary, pageless: pagelessChats.has(id) };
 }
 
 /**
@@ -3088,41 +3096,59 @@ async function pendingStopCommands(): Promise<Array<{ id: string; conversationId
   return pending;
 }
 /** Switch activation cannot spend a live generation or silence-recovery window. */
-function activateConversationGoalReply(id: string, active: boolean): Promise<boolean> {
+function activateConversationGoalReply(id: string, active: boolean, stagedToken?: string, owns = () => true): Promise<boolean> {
+  if (!owns()) { logInfo(`goal: ${id} switch receipt superseded`); return Promise.resolve(false); }
   const grant = activeUntil.get(id);
   const idle = (silenceSourceTurnId?: string) => {
+    if (stagedToken && observationWritesInFlight) throw new Error('observation write in flight');
     const live = liveConversations().find(row => row.conversationId === id);
-    return activeUntil.get(id) === grant && runningToolCalls(id) === 0 &&
+    return owns() && activeUntil.get(id) === grant && runningToolCalls(id) === 0 &&
       (!chatIsWorking(id) || (!!silenceSourceTurnId && live?.activeTurnId === silenceSourceTurnId)) &&
       observationWritesInFlight === 0 && (!grant || grant.until <= Date.now());
   };
-  return setGoalReplyActiveNow(id, active, idle);
+  return setGoalReplyActiveNow(id, active, idle, stagedToken);
 }
 
-/** Both UIs write the existing objective/switch/ticket authorities in the same order. */
+/** Both UIs keep a named save paused until its objective and ticket are durable. */
 async function saveConversationObjective(id: string, text: string, named: 'goal' | 'loop' | null,
   assertCurrent: () => Promise<void> = async () => undefined, from = 'the ChatGPT page') {
   await assertCurrent();
   if (goalWorkerChat(id)) throw new Error('goal_worker_chat');
   if (text.trim() && await conversationWasSuperseded(id)) throw new Error('conversation_superseded');
   if (text.trim() && isChatBlocked(id)) throw new Error('chat_blocked');
-  let chatSwitch: { enabled: boolean; mode: 'goal' | 'loop' } | null = null;
+  let staged: string | undefined;
+  const on = text.trim().length > 0;
+  const durable = async <T>(part: 'switch' | 'objective' | 'ticket', write: Promise<T>): Promise<T> => {
+    try { return await write; } catch (error) {
+      if (!named && part === 'objective') throw error;
+      logWarn(`goal: ${id} ${part} was not accepted: ${(error as Error).message}`);
+      throw new Error(`goal_${part}_not_durable`);
+    }
+  };
   if (named) {
     const held = goalSwitchFor(id);
-    const on = text.trim().length > 0;
     const which = on ? named : held.enabled ? held.mode : named;
     await assertCurrent();
-    try { chatSwitch = await setGoalSwitchNow(id, which, on, undefined, `${from} (objective saved)`); }
-    catch { throw new Error('goal_switch_not_durable'); }
+    staged = await durable('switch', beginNamedGoalSave(id, which));
   }
-  await assertCurrent();
-  const objective = await setGoalObjectiveNow(id, text);
-  await assertCurrent();
-  try {
-    await activateConversationGoalReply(id,
-      goalActiveFor(id) && getConfig().sessions.record && await goalKeyPresent(goalModeFor(id)));
+  const assertSaveCurrent = async () => {
+    await assertCurrent();
+    if (staged && (await conversationWasSuperseded(id) || !namedGoalSaveCurrent(id, staged) || goalWorkerChat(id) || (on && isChatBlocked(id)))) {
+      logInfo(`goal: ${id} named objective save superseded or fenced`);
+      throw new Error('conversation_changed');
+    }
+  };
+  await assertSaveCurrent();
+  const objective = await durable('objective', setGoalObjectiveNow(id, text, staged));
+  await assertSaveCurrent();
+  await durable('ticket', (async () => {
+    const active = (staged ? on && !goalFencedChat(id) : goalActiveFor(id)) && getConfig().sessions.record && await goalKeyPresent(goalModeFor(id));
+    await assertSaveCurrent();
+    await activateConversationGoalReply(id, active, staged);
     forgetGoalWatch(id);
-  } catch { throw new Error('goal_ticket_not_durable'); }
+  })());
+  await assertSaveCurrent();
+  const chatSwitch = staged ? await durable('switch', commitNamedGoalSave(id, staged, on, from)) : null;
   notifyBrowserActivity(id);
   changed();
   return { objective, ...(chatSwitch ? { enabled: chatSwitch.enabled, own: true, mode: chatSwitch.mode } : {}) };
@@ -3210,17 +3236,19 @@ export async function setSessionAutomation(sessionId: string, automation: Sessio
   const mode = automation === 'off' ? goalSwitchFor(id).mode : automation;
   const wasOn = goalSwitchFor(id).enabled;
   // The existing reply setter retires drafts and durably closes the pickup for Off.
-  const held = await setGoalSwitchNow(id, mode, automation !== 'off', afterTurn, from);
-  if (!loopAfterTurnFor(id) && goalPendingReplyFor(id)?.silencePro) await revokeSilenceLoop(id);
+  let owns = () => false;
+  const held = await setGoalSwitchNow(id, mode, automation !== 'off', afterTurn, from, check => { owns = check; });
+  if (owns() && !loopAfterTurnFor(id) && goalPendingReplyFor(id)?.silencePro) await revokeSilenceLoop(id);
   const keyPresent = held.enabled && await goalKeyPresent(mode);
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
   const live = goalSwitchFor(id);
   await activateConversationGoalReply(id, held.enabled && live.enabled && live.mode === held.mode && !goalBlockReason(id)
-    && getConfig().sessions.record && keyPresent);
+    && getConfig().sessions.record && keyPresent, undefined, owns);
+  if (!owns()) return sessionControlsFor(sessionId);
   forgetGoalWatch(id);
   notifyBrowserActivity(id);
   changed();
-  for (const listener of automationListeners) { try { listener(sessionId, automation !== 'off', from); } catch { /* a listener never fails a switch */ } }
+  for (const listener of automationListeners) { try { listener(sessionId, held.enabled && goalSwitchFor(id).enabled, from); } catch { /* a listener never fails a switch */ } }
   if (automation === 'off' && wasOn) void releaseTabsOfEndedRun(sessionId, `Goal or Loop was turned off${from ? ` by ${from}` : ''}`);
   return sessionControlsFor(sessionId);
 }
@@ -3669,7 +3697,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (route === '/browser/web-chat-title' && req.method === 'POST') {
     const body = await readBody(req, 2048);
     const browser = webTitleBrowser(req);
-    const accepted = browser !== null && acceptWebChatTitle(browser, body);
+    const commit = body && typeof body === 'object' && 'commit' in body && body.commit === true;
+    if (commit && browser === null) logInfo('web chat title: native rename authorization skipped (browser unavailable)');
+    const accepted = browser !== null && (commit
+      ? await authorizeWebChatRename(browser, body)
+      : acceptWebChatTitle(browser, body));
     return json(res, accepted ? 200 : 409, { ok: accepted }, origin);
   }
 
@@ -4010,6 +4042,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     const target = body.conversationId === null ? null : conversationId(body.conversationId);
     if (body.conversationId !== null && !target) return json(res, 400, { error: 'bad_conversation_id' }, origin);
+    const completionDocumentCurrent = () => !!target && !staleCompanion(req) && !notChosenBrowser(req) && !extensionReloading(req);
+    const completionCurrent = () => !!target && completionDocumentCurrent() &&
+      !stopRequestedFor(target) && !isChatBlocked(target) && !recoveryHeldByCalls(target) && runningToolCalls(target) === 0 &&
+      !pendingContinuations().some(entry => entry.from === target) && observationWritesInFlight === 0;
+    if (typeof body.completionInterrupt === 'string') {
+      const ok = !!target && (body.completionInterruptPhase === 'clicked'
+        ? completionDocumentCurrent() && await confirmCompletionInterrupt(body.id, body.owner, target, body.completionInterrupt)
+        : completionCurrent() && await authorizeCompletionInterrupt(body.id, body.owner, target, body.completionInterrupt, completionCurrent, body.completionInterruptPhase === 'check'));
+      return json(res, 200, { ok }, origin);
+    }
     if (body.recoveryAction === 'stop' || body.recoveryAction === 'stopped' || body.recoveryAction === 'reloaded') {
       const ok = !!target && recoveryInputAllowed((await findSessionByConversation(target))?.id ?? '', target) &&
         await advanceRecoveryInput(body.id, body.owner, target, body.recoveryAction);
@@ -4039,7 +4081,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         ? (await listInputs()).find(row => row.id === body.id && row.owner === body.owner && row.state === 'browser' &&
           row.conversationId === null && row.sendAuthorizedAt === undefined && row.requiresAuthorization === true &&
           !row.branch && !row.lifetime && row.purpose !== 'decision' && !row.recovery) : undefined;
-      const ok = await authorizeBrowserInput(body.id, body.owner, target);
+      const ok = await authorizeBrowserInput(body.id, body.owner, target, completionCurrent);
       if (ok && candidate && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog);
       else if (ok && candidate && catalogStatus) logInfo(`model discovery selection observation skipped reason=${catalogStatus}`);
       else if (body.selectionCatalog !== undefined) logInfo('model discovery selection observation skipped reason=input_not_owned_or_ineligible');
@@ -4138,7 +4180,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       !(repair.reason !== 'compaction' && !session.activeTurnId && session.lastTurnOutcome === 'stopped') && !isChatBlocked(conversationId) &&
       !stopRequestedFor(conversationId) && await attributionRepairAllowed(repair, session) &&
       await assistantRepairCurrent(conversationId, repair) && await silenceRepairCurrent(conversationId, repair) &&
-      compactionRepairCurrent(conversationId, repair);
+      compactionRepairCurrent(conversationId, repair) &&
+      (!repair.assistantSource?.recorderStall || !recoveryHeldByCalls(conversationId));
     // An observation still publishing can revoke this handout. Refuse this
     // claim transiently; the same unclaimed token remains eligible to be checked.
     const allowed = current && observationWritesInFlight === 0 && repairsInFlight.get(conversationId) === repair && repair.state === 'handed' && !repair.claimed;
@@ -4275,11 +4318,18 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // checkpoint request was lost, the service worker's independently durable journal
       // may still carry the exact bootstrap. Prove it against the continuation's saved
       // handoff and dispatched send BEFORE recorder admission could invent B's owner.
+      let recoveredToken: string | null = null;
       for (const observation of observations) {
         if (observation.kind !== 'user_message' || !observation.messageId || !observation.text) continue;
         const marker = continuationMarkerOf(observation.text);
         if (marker?.kind !== 'RESUME') continue;
-        const outcome = await recoverContinuationFromRecordedBootstrap(id, observation.messageId, observation.text);
+        if (recoveredToken && marker.token !== recoveredToken) {
+          logInfo('bridge: journal resume recovery skipped — a different Resume token already recovered in this batch');
+          continue;
+        }
+        const canAliasRoot = observation.parentId === 'root' && observation.parentExact !== true &&
+          observation.authoredNow !== true && !observation.attachments?.length;
+        const outcome = await recoverContinuationFromRecordedBootstrap(id, observation.messageId, observation.text, canAliasRoot);
         if (!outcome) continue; // An unverified marker must never select a session.
         if (outcome.status === 'retryable' || outcome.status === 'rejected') {
           // Do not ACK an observation with a proven continuation whose owner is still
@@ -4287,12 +4337,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           logWarn(`bridge: journal resume recovery for ${id} is ${outcome.status} — ${outcome.reason}`);
           return json(res, 503, { error: 'resume_recovery_pending', retryable: true }, origin);
         }
+        recoveredToken = marker.token;
+        if (outcome.canonicalMessageId) observation.messageId = outcome.canonicalMessageId;
         const entry = continuationByToken(marker.token);
         const resume = commands.find(command => command.spec.type === 'resume' && command.spec.token === marker.token);
-        if (resume) retire(resume, 'the recorded replacement message committed the continuation');
         if (outcome.status === 'committed' && entry) armResumedChat(entry.sessionId, outcome.conversationId);
+        if (resume) await finalizeCommittedResumeCommand(resume, outcome.conversationId);
         noticeMarkedReplacement(id, marker.token, 'committed from the durable journal');
-        break;
       }
       const agent = agentForOwnedConversation(id);
       // The command acknowledgement normally supplies this origin before the worker's first
@@ -4610,6 +4661,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // This chat's own goal, and never a worker's: the loop is off there whatever is
       // stored, and reporting one would let the page offer to drive a chat the prime owns.
       objective: superseded || goalWorkerChat(id) ? '' : goalObjectiveFor(id),
+      ...(!superseded && !goalWorkerChat(id) && goalObjectiveSavePending(id) ? { objectiveSavePending: true } : {}),
       // Why the switch is drawn off when the user did not turn it off. Without this the
       // menu says "Goal off" in a worker chat and looks like a setting that failed to save.
       // 'blocked' is the user's own block from the app, which suspends the loop with the
@@ -5223,8 +5275,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const command = commands.find(
         (candidate) => candidate.spec.type === 'resume' && candidate.spec.token === checkpointToken
       );
-      if (command) retire(command, 'the marked replacement message committed the continuation');
       if (result.status === 'committed') armResumedChat(entry.sessionId, result.conversationId);
+      if (command) await finalizeCommittedResumeCommand(command, result.conversationId);
       noticeMarkedReplacement(id, checkpointToken, 'committed');
       return json(
         res,
@@ -5826,8 +5878,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         goal: scoped ? config.goal : applyGoalSwitch(config.goal, which, goal ?? loop)
       };
     });
+    let owns = () => false;
     const chatSwitch = scoped
-      ? await setGoalSwitchNow(settingsConversation as string, which as 'goal' | 'loop', (goal ?? loop) as boolean, undefined, 'the ChatGPT page')
+      ? await setGoalSwitchNow(settingsConversation as string, which as 'goal' | 'loop', (goal ?? loop) as boolean, undefined, 'the ChatGPT page', check => { owns = check; })
       : null;
     if (auto === false) {
       try {
@@ -5846,11 +5899,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // `chatSwitch.mode === which` also covers retrying the same POST after the ticket write
       // failed but the separate switch file landed. The second request must repair the ticket
       // instead of deciding there is no transition left to perform.
-      if (before !== null && !chatSwitch.enabled) {
+      if (owns() && before !== null && !chatSwitch.enabled) {
         // The page turned a running Goal or Loop off: the run is over, so its tab claims go too (#2286).
         void (async () => {
           const owner = await findSessionByConversation(settingsConversation as string, { requireUnique: true });
-          if (owner) await releaseTabsOfEndedRun(owner.id, 'Goal or Loop was turned off by the ChatGPT page');
+          if (owner && owns()) await releaseTabsOfEndedRun(owner.id, 'Goal or Loop was turned off by the ChatGPT page');
         })();
       }
       if (before !== (chatSwitch.enabled ? chatSwitch.mode : null) || chatSwitch.mode === which) {
@@ -5860,9 +5913,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           // On (including Goal <-> Loop) re-arms the latest stable final under the new mode.
           await activateConversationGoalReply(
             chatId,
-            chatSwitch.enabled && getConfig().sessions.record && (await goalKeyPresent(chatSwitch.mode))
+            chatSwitch.enabled && getConfig().sessions.record && (await goalKeyPresent(chatSwitch.mode)), undefined, owns
           );
-          forgetGoalWatch(chatId);
+          if (owns()) forgetGoalWatch(chatId);
         } catch (err) {
           logWarn(`bridge: Goal ticket for ${chatId} did not follow its switch — ${err instanceof Error ? err.message : String(err)}`);
           return json(res, 503, { error: 'goal_ticket_not_durable', retryable: true }, origin);
@@ -5894,6 +5947,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           // on the same frame — the next poll is a second away and the Off it just chose would
           // read as an inherited one until then.
           own: chatSwitch !== null,
+          ...(scoped && goalObjectiveSavePending(settingsConversation as string) ? { objectiveSavePending: true } : {}),
           mode: chatSwitch ? chatSwitch.mode : next.goal.mode,
           ...goalProgressFor(chatSwitch ? chatSwitch.mode : next.goal.mode),
           hasKey: await goalKeyPresent(chatSwitch ? chatSwitch.mode : next.goal.mode)
@@ -7435,6 +7489,17 @@ function specKey(spec: CommandSpec): string {
   return `resume:${spec.sessionId}`;
 }
 
+function isCommittedResume(spec: CommandSpec): boolean {
+  return spec.type === 'resume' && continuationByToken(spec.token)?.state === 'committed';
+}
+
+/** A committed Resume only owes a receipt; a new handoff must not reuse that command ID. */
+function commandQueueKey(spec: CommandSpec): string {
+  return spec.type === 'resume' && isCommittedResume(spec)
+    ? `committed-resume:${spec.sessionId}:${spec.token}`
+    : specKey(spec);
+}
+
 const commandPhase = (command: Command): CommandPhase => (command.claimedAt === null ? 'queued' : 'leased');
 
 function durableCommand(command: Command): DurableCommandRecord {
@@ -7679,9 +7744,25 @@ async function finalizeCommand(command: Command, receipt: CommandReceipt): Promi
   });
 }
 
+/** A proven Resume can beat its ACK through either the checkpoint or the journal. */
+async function finalizeCommittedResumeCommand(command: Command, conversationId: string): Promise<void> {
+  const receipt: CommandReceipt = {
+    id: command.id,
+    client: command.owner,
+    conversationId,
+    outcome: 'committed',
+    committed: true,
+    error: null,
+    completedAt: Date.now()
+  };
+  // On write failure keep the command for journal replay, the ACK, or expiry.
+  if (await finalizeCommand(command, receipt)) logInfo(`bridge: ${specKey(command.spec)} completed with ${receipt.outcome}`);
+  scheduleDeliver();
+}
+
 function queue(spec: CommandSpec): Command {
-  const key = specKey(spec);
-  const existing = commands.find((command) => specKey(command.spec) === key);
+  const key = commandQueueKey(spec);
+  const existing = commands.find((command) => commandQueueKey(command.spec) === key);
   if (existing) {
     // The same bootstrap arriving twice — a restart re-requesting a worker whose chat was
     // never bound, or the user pressing Compact & Resume again — is one job, not two tabs.
@@ -7811,12 +7892,17 @@ function rememberToken(sessionId: string, token: string): void {
   }
 }
 
+function resumeCommandFor(sessionId: string, token: string | undefined): Command | undefined {
+  if (!token) return undefined;
+  return commands.find(({ spec }) => spec.type === 'resume' && spec.sessionId === sessionId && spec.token === token);
+}
+
 /** The job for a session, if there is one worth telling the page about. */
 export function resumeJobFor(sessionId: string): ResumeJobView | null {
   const token = sessionTokens.get(sessionId);
   const entry = (token ? continuationByToken(token) : null) ?? continuationForSession(sessionId);
   if (!entry) return null;
-  const command = commands.find((cmd) => cmd.spec.type === 'resume' && cmd.spec.sessionId === sessionId);
+  const command = resumeCommandFor(sessionId, entry.token);
   const stage: ResumeStage =
     entry.state === 'committed'
       ? 'done'
@@ -7877,7 +7963,7 @@ export function cancelResume(sessionId: string): boolean {
   const token = sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
   const aborted = entry ? abortContinuation(entry.token, 'cancelled') : false;
-  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId);
+  const queued = resumeCommandFor(sessionId, entry?.token ?? token);
   const afterAbort = entry ? continuationByToken(entry.token) : null;
   if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) {
     // The durable transaction crossed its abort boundary. Removing its transport here would
@@ -7904,10 +7990,12 @@ export function cancelResume(sessionId: string): boolean {
  */
 export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[],
   /** Why the ticket ended, as the timeline's note says it. */
-  reason = 'cancelled'): Promise<boolean> {
-  const token = sessionTokens.get(sessionId);
+  reason = 'cancelled',
+  expectedToken?: string): Promise<boolean> {
+  const token = expectedToken ?? sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
-  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
+  if (expectedToken && entry?.sessionId !== sessionId) return false;
+  const targetToken = entry?.token ?? token;
 
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
   let aborted = false;
@@ -7918,22 +8006,27 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
     const afterAbort = continuationByToken(entry.token);
     if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) return false;
   }
-  if (!entry && !queued) return false;
-
-  if (queued) {
+  const queued = resumeCommandFor(sessionId, targetToken);
+  const removed = queued ? await writeCommandTransition(queued, async () => {
+    // The command can be replaced while the abort or an earlier ledger write is pending.
+    if (resumeCommandFor(sessionId, targetToken) !== queued) return false;
     if (queued.timer) clearTimeout(queued.timer);
     queued.timer = null;
+    // Unlink only this aborted command before taking the snapshot so a newer handoff
+    // queued during the write gets its own ID rather than reusing the retiring object.
+    commands = commands.filter((command) => command !== queued);
     try {
-      await writeDurableNow(COMMANDS_STATE, commandSnapshot({ removeCommandId: queued.id }));
+      await writeDurableNow(COMMANDS_STATE, commandSnapshot());
     } catch (err) {
-      // The semantic abort already landed. Keeping the failed removal generation queued for
-      // durable.ts retry is safe, and the in-memory transport must still disappear immediately.
+      // The abort already landed; durable.ts will retry persisting its retirement.
       logWarn(`bridge: resume ${sessionId} was aborted but its command retirement will retry — ${err instanceof Error ? err.message : String(err)}`);
     }
-    commands = commands.filter((command) => command !== queued);
     logInfo(`bridge: cancelled the queued fresh chat for ${sessionId}`);
-  }
-  if (!aborted && entry?.state !== 'aborted' && !queued) return false;
+    return true;
+  }) : false;
+  // The write gate must be clear when delivery looks for the next command.
+  if (removed) scheduleDeliver();
+  if (!aborted && entry?.state !== 'aborted' && !removed) return false;
   if (entry) {
     if (compactionWatch.get(entry.from)?.token === entry.token) compactionWatch.delete(entry.from);
     const repair = repairsInFlight.get(entry.from);
@@ -8042,15 +8135,24 @@ async function askForTheTabToWakeIn(command: Command, lifecycle: number): Promis
  *
  * Keyed by session, and carrying the transaction's token rather than any text: the token is
  * the single-use authority for this move, so the command cannot become a second way of
- * claiming a continuation, and a second command for the same session folds into this one.
+ * claiming a continuation. A new handoff can replace unfinished work, but not a committed
+ * command whose original browser document is still owed an ACK receipt.
  */
 export function queueResume(sessionId: string, token: string): BridgeCommand | null {
   const command = queueResumeCommand(sessionId, token);
+  if (!command) return null;
   void deliver();
   return describe(command, null);
 }
 
-function queueResumeCommand(sessionId: string, token: string): Command {
+function queueResumeCommand(sessionId: string, token: string): Command | null {
+  const state = continuationByToken(token)?.state;
+  if (state === 'committed' || state === 'aborted') {
+    // Capture retries can retrieve a stored handoff after its transport is gone.
+    // Keep an existing ACK owed to the original page, but never queue or select it again.
+    logInfo(`bridge: skipped queueing Resume for ${sessionId} — its continuation is already ${state}`);
+    return null;
+  }
   rememberToken(sessionId, token);
   const command = queue({ type: 'resume', sessionId, token });
   changed();
@@ -8268,11 +8370,12 @@ async function captureCompactionBrief(
   // continuation holds one, a retry's text is discarded in favour of it, so
   // refusing that text would refuse a capture that already succeeded.
   const source = known ?? (await getSession(sessionId));
-  const shortfall = entry.handoffId ? null : briefShortfall(brief, source?.estimatedTokens ?? 0);
+  const shortfall = (entry.handoffId || continuationByToken(token)?.handoffId)
+    ? null : briefShortfall(brief, source?.estimatedTokens ?? 0);
   if (shortfall) {
     logWarn(`bridge: refused the compaction brief for ${sessionId} — ${shortfall}`);
     try {
-      await cancelResumeNow(sessionId);
+      await cancelResumeNow(sessionId, undefined, 'cancelled', token);
     } catch (err) {
       // The semantic refusal is terminal only once its matching abort is durable. Returning
       // 409 here used to make content.js discard the generation-bound brief even though the
@@ -8326,16 +8429,17 @@ async function captureCompactionBrief(
   // This request is chat A's own page asking for the handoff it is in the middle of, so the
   // reply below can hand it the successor to open. Delivery may hold the OS opener back for
   // exactly as long as that is true — see offerPlacement.
-  placementCollector = conversationId;
-  // The command's leased phase is a crash boundary: do not tell the page capture is fully
-  // accepted until the attempt we are about to open is durable. This also makes the HTTP
-  // response and the browser-open side effect deterministically ordered for callers.
-  try {
-    await deliver();
-  } finally {
-    placementCollector = null;
+  if (command) {
+    placementCollector = conversationId;
+    // The command's leased phase is a crash boundary: do not tell the page capture is fully
+    // accepted until the attempt we are about to open is durable.
+    try {
+      await deliver();
+    } finally {
+      placementCollector = null;
+    }
+    logInfo(`bridge: captured the compaction brief for ${sessionId}; opening the replacement chat`);
   }
-  logInfo(`bridge: captured the compaction brief for ${sessionId}; opening the replacement chat`);
   return {
     status: 200,
     body: {
@@ -8345,7 +8449,7 @@ async function captureCompactionBrief(
       commandId: command?.id ?? null,
       // Chat B, for A's own browser to open in A's own window. Null whenever delivery
       // already opened it through the OS, which is every path that has no page to tell.
-      placement: collectPlacement ? pendingBrowserPlacement(conversationId) : null,
+      placement: command && collectPlacement ? pendingBrowserPlacement(conversationId) : null,
       job: resumeJobFor(sessionId)
     }
   };
@@ -9373,7 +9477,7 @@ interface Repair {
   /** Reference to the existing work owner, invalidated when genuine activity replaces it. */
   silenceGrant?: ActivityGrant;
   /** The authored question owns transport recovery across document-local generation changes. */
-  assistantSource?: { key: string; turnId: string | null; completed: boolean; deliveryTimeout?: true };
+  assistantSource?: { key: string; turnId: string | null; completed: boolean; deliveryTimeout?: true; recorderStall?: true };
   attribution?: { incident: UnattributedIncident; candidate: UnattributedCandidate };
   claimed?: boolean;
   /**
@@ -9386,6 +9490,8 @@ interface Repair {
   offers?: number;
   /** Browser-reported non-progress action failures on this exact repair episode. */
   foregroundFailures?: number;
+  /** Failed fresh proofs, distinct from attempted navigation failures. */
+  stallProofFailures?: number;
   /**
    * When a page last asked to claim this repair (#1922). A claim refused for the moment still proves
    * a page is there, so offers made while one asked recently are not counted toward the no-page
@@ -9817,6 +9923,25 @@ async function assistantRepairCurrent(conversationId: string, repair: Repair): P
   const [start] = question ? [] : await readRecentEvents(repair.sessionId, 1, { kinds: ['turn_start'] });
   const key = question ? `user:${question.messageId}` : `turn:${start?.turnId ?? 'page'}`;
   if (key !== source.key) return false;
+  // A durable Continue row proves a confirmed reload, including after restart.
+  // Never replay an authorized (possibly delivered) Send for its old question.
+  // A never-authorized receipt can be superseded by newer exact attributed work.
+  if (source.recorderStall && repair.state !== 'done' && question) {
+    const receipts = (await listInputs()).filter(row => row.sessionId === repair.sessionId &&
+      row.recovery?.questionId === question.messageId && row.recovery?.postReloadError === true &&
+      row.recovery?.episode?.startsWith('assistant-error:'));
+    if (receipts.length) {
+      const [durableWork] = await readRecentEvents(repair.sessionId, 1, { kinds: ['tool_call'], maxBytes: 256 * 1024,
+        acceptEvent: event => event.kind === 'tool_call' && event.call.conversationId === conversationId &&
+          event.call.attributionMethod === 'request_id' && !event.call.endsActivity &&
+          event.seq > (question.origin ?? question.seq) });
+      const progressedAt = Math.max(lastAttributedCallAt.get(conversationId) ?? 0, durableWork?.time ?? 0);
+      if (receipts.some(row => row.sendAuthorizedAt !== undefined || progressedAt <= row.createdAt)) {
+        logInfo(`bridge: recorder stall reload already confirmed for ${conversationId}; retaining durable Continue receipt`);
+        return false;
+      }
+    }
+  }
   // A full answer first revealed after the failure retires the repair immediately.
   // An error originally filed for an already-completed stuck composer still owns its reload.
   if (!source.completed && await readCompletedFinal(repair.sessionId, conversationId, source.turnId)) return false;
@@ -10539,6 +10664,10 @@ async function noteRecoveryObservations(
     // An explicit delivery timeout needs a recovery prompt after the browser confirms a reload,
     // including when the interrupted answer had not yet called a local tool.
     if (source && /\bmessage delivery timed out\b/i.test(item.text ?? '')) source.deliveryTimeout = true;
+    if (item.reason === 'recorder_stalled') {
+      if (!source || !item.turnId || source.turnId !== item.turnId || source.completed || !source.key.startsWith('user:')) continue;
+      source.recorderStall = true;
+    }
     // The reads above yield: the chat may have moved on since, so the report is checked again
     // against the session as it is now, before any recovery is queued (CodeRabbit on #1927).
     if (sessionId && item.turnId && staleReport(await getSession(sessionId))) continue;
@@ -12272,6 +12401,7 @@ async function takePendingRepairs(
     requiresClaim?: boolean;
     /** A silence repair whose confirmation files an automatic Continue, so an error page may be kept. */
     continueFollows?: boolean;
+    stallQuestionId?: string;
   }> = [];
   for (const [conversationId, repair] of repairsInFlight) {
     // Another browser holds this chat. Offered here, a reload finds no tab and opens a copy. Not for
@@ -12371,6 +12501,7 @@ async function takePendingRepairs(
         ready.push({ conversationId, token: repair.token, reason: repair.reason, focus: repair.reason === 'compaction',
           ...(ownSent.length ? { ownSent } : {}),
           ...(repairNeedsClaim(repair) ? { requiresClaim: true } : {}),
+          ...(repair.assistantSource?.recorderStall ? { stallQuestionId: repair.assistantSource.key.slice(5) } : {}),
           ...(repair.reason === 'silence' && recoveryInputAllowed(repair.sessionId, conversationId) ? { continueFollows: true } : {}) });
       }
   }
@@ -12649,12 +12780,16 @@ async function failRepairAttempt(
     // ChatGPT recovered by itself and is answering: the page keeps the reload for after the answer
     // instead of ending it. Nothing failed, so it is neither a warning nor a "Reload failed" row.
     const streaming = why === 'streaming';
-    const heldByApproval = repair.reason === 'unattributed' && streaming && approval;
+    const stallUnverified = why === 'stall-unverified' && repair.assistantSource?.recorderStall === true;
+    const stallHeld = why === 'stall-held' && repair.assistantSource?.recorderStall === true;
+    const heldByApproval = (repair.reason === 'unattributed' || repair.assistantSource?.recorderStall === true) && streaming && approval;
     if (heldByApproval) {
       // The pre-navigation page check can see the card before the next activity poll.
       await noteApprovalCard(conversationId, true, repair.sessionId, approvalWaitDeps);
       if (repairsInFlight.get(conversationId) !== repair) return;
-      logInfo(`bridge: holding the unattributed refresh for ${conversationId}: ChatGPT's tool approval card is waiting for the user`);
+      logInfo(`bridge: holding the ${repair.reason === 'unattributed' ? 'unattributed refresh' : 'recorder stall recovery'} for ${conversationId}: ChatGPT's tool approval card is waiting for the user`);
+    } else if (stallUnverified || stallHeld) {
+      if (!repair.awaitingStream) logInfo(`bridge: recorder stall recovery for ${conversationId} waits for fresh safe page proof`);
     } else if (streaming) {
       if (!repair.awaitingStream)
         logInfo(`bridge: ChatGPT is answering again in ${conversationId}; the ${repair.reason} repair waits until it finishes`);
@@ -12668,10 +12803,12 @@ async function failRepairAttempt(
       const detail = why && Object.hasOwn(REPAIR_FAIL_REASONS, why) ? `: ${REPAIR_FAIL_REASONS[why]}${exact ? ` — ${exact}` : ''}` : '';
       logWarn(`bridge: the browser reported failed ${repair.reason} recovery for ${conversationId} (${action ?? 'action unspecified'}${detail})`);
     }
-    repair.awaitingStream = streaming && !heldByApproval;
+    repair.awaitingStream = (streaming && !heldByApproval) || stallUnverified || stallHeld;
     await updateRepairProgress(
       conversationId,
       repair,
+      stallUnverified ? 'Stall recovery waits for a readable, unchanged page; nothing was reloaded.' :
+      stallHeld ? 'Stall recovery waits for active work or a draft to clear; nothing was reloaded.' :
       heldByApproval ? APPROVAL_REPAIR_DEFERRED_TEXT : streaming
         ? repair.attribution ? 'Not reloaded: ChatGPT is answering.' : 'ChatGPT is answering again; recovery waits until it finishes.'
         : `${action === 'reopened' ? 'Reopen' : action === 'resumed' ? 'Resume' : 'Reload'} failed while ${repairPurpose(repair).during}${repair.attribution ? '.' : '; will retry.'}`
@@ -12686,6 +12823,18 @@ async function failRepairAttempt(
     // Two real browser action failures (or the single terminal attribution attempt)
     // make this a recovery that cannot presently be carried out. Bring the exact tab
     // forward, but never turn that presentation into another reload or automatic Send.
+    if (stallHeld || heldByApproval || streaming) repair.stallProofFailures = 0;
+    if (stallUnverified || stallHeld) {
+      const tries = stallUnverified ? (repair.stallProofFailures = (repair.stallProofFailures ?? 0) + 1) : 0;
+      repair.notBefore = Math.max(repair.notBefore, Date.now() + (tries > 2 ? browserPickupDelay(tries - 3) : NAVIGATION_RECOVERY_COOLDOWN_MS));
+      if (tries >= 2) forceOpenStalledWorkTabOnce(conversationId, repair.sessionId,
+        `repair:${repair.sessionId}:${repair.episode}`, 'recovery-failed', () => repairsInFlight.get(conversationId) === repair);
+      if (tries >= BROWSER_PICKUP_ATTEMPT_LIMIT) {
+        repair.state = 'done'; repair.claimed = false;
+        await updateRepairProgress(conversationId, repair, 'Stopped trying to recover this chat: the browser could not prove the stalled source was safe to reload. Open ChatGPT to inspect it.');
+        return;
+      }
+    }
     if (why === 'error') {
       repair.foregroundFailures = (repair.foregroundFailures ?? 0) + 1;
       if (repair.foregroundFailures >= (repair.reason === 'unattributed' ? 1 : 2)) {
@@ -13462,7 +13611,7 @@ function nextDeliverable(): Command | null {
   if (commandWrites.size > 0) return null;
   // A spent lease stays spent even after its deadline; only expiry settles it.
   return commands.find((command) => command.claimedAt === null &&
-    (command.spec.type === 'worker' || command.spec.type === 'resume')) ?? null;
+    (command.spec.type === 'worker' || (command.spec.type === 'resume' && !isCommittedResume(command.spec)))) ?? null;
 }
 
 /**
@@ -13775,7 +13924,7 @@ function planCommandRestore(
     }
   }
 
-  const retainedKeys = new Set(plannedCommands.map((command) => specKey(command.spec)));
+  const retainedKeys = new Set(plannedCommands.map((command) => commandQueueKey(command.spec)));
   const expiredRevivals: Array<{
     id: string;
     spec: Extract<CommandSpec, { type: 'revive' }>;
@@ -13803,8 +13952,11 @@ function planCommandRestore(
     if (!specRaw || typeof raw.id !== 'string' || raw.id.length === 0 || raw.id.length > 64) continue;
     const spec = restoredCommandSpec(version, specRaw);
     if (!spec) continue;
+    // A committed but never-leased Resume cannot owe a browser ACK. Versions
+    // with an explicit phase can distinguish stale capture replays from real leases.
+    if (version !== 1 && raw.phase !== 'leased' && isCommittedResume(spec)) continue;
     const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
-    const key = specKey(spec);
+    const key = commandQueueKey(spec);
     // In-memory state survived a settings stop/start and is newer authority than the disk
     // snapshot it produced. A stale old durable row for the same worker must never cancel or
     // replace that newer live transport merely because both have the same friendly key.
@@ -13956,7 +14108,10 @@ export async function restoreCommands(): Promise<void> {
       void armRotationFence(command.spec.conversationId, command.spec.turnId, command.createdAt + FENCE_MS - Date.now());
   }
   commandReceipts = plan.receipts;
-  for (const token of plan.resumeTokens) rememberToken(token.sessionId, token.token);
+  for (const { sessionId, token } of plan.resumeTokens) {
+    // An older command can owe an ACK without being the session's active Resume.
+    rememberToken(sessionId, continuationForSession(sessionId)?.token ?? token);
+  }
   rearmRetainedCommandDeadlines();
   if (plan.restored > 0) {
     logInfo(`bridge: restored ${plan.restored} chat command(s) from the previous run`);

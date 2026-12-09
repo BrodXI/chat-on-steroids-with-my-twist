@@ -1,4 +1,5 @@
 {
+  "Connect this project to GitHub CLI to enable workflow controls and development context.": "將此專案連接至 GitHub CLI，即可啟用工作流程控制及開發情境。",
   "Unsent scheduled message cancelled after Compact & Resume.": "壓縮並繼續後，未傳送的排程訊息已取消。",
   "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "未能在 12 小時復原期限內傳送自動繼續訊息。請手動傳送「繼續」以接續處理。",
   "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "重新整理 ChatGPT 專案，只選擇目前工作區中列出的專案",
@@ -4159,5 +4160,22 @@
   "Add account": "新增帳戶",
   "Switch GitHub CLI account? Other apps using GitHub CLI will also be affected.": "切換 GitHub CLI 帳戶？使用 GitHub CLI 的其他應用程式也會受到影響。",
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "已載入的頁面中沒有相符的儲存庫。請載入更多或輸入儲存庫 URL。",
-  "No matching repositories. You can enter a repository URL.": "沒有相符的儲存庫。你可以輸入儲存庫 URL."
+  "No matching repositories. You can enter a repository URL.": "沒有相符的儲存庫。你可以輸入儲存庫 URL.",
+  "Saved session state left too little room for the handoff brief.": "已儲存的工作階段狀態為交接摘要留下的空間不足。",
+  "The complete handoff exceeds the browser message limit.": "完整的交接內容超出瀏覽器的訊息長度限制。",
+  "Copy link address": "複製連結網址",
+  "Copy image": "複製圖片",
+  "Conversation at its maximum length": "對話已達到最大長度",
+  "ChatGPT says this conversation reached its maximum length and accepts no more messages.": "ChatGPT 表示此對話已達到最大長度，不再接受新訊息。",
+  "Rename open chats in ChatGPT": "重新命名 ChatGPT 中已開啟的聊天",
+  "When you rename a personal chat here, also rename it in its open ChatGPT tab if the previous title still matches.": "在這裡重新命名聊天時，若原標題仍一致，也在已開啟的 ChatGPT 分頁中重新命名。僅適用於個人聊天。",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "更穩定的壓縮並繼續、不再卡住聊天的傳送、內建瀏覽器的右鍵選單，以及能同步到 ChatGPT 的重新命名。",
+  "A steadier Compact & Resume": "更穩定的壓縮並繼續",
+  "A restored handoff and a repeated journal entry no longer stall it.": "還原的交接內容和重複的日誌項目不再讓它卡住。",
+  "Sends no longer block the chat": "傳送不再卡住聊天",
+  "A message whose delivery was never confirmed no longer stops every later message.": "一則始終未確認送達的訊息，不再擋住之後的所有訊息。",
+  "Right-click in the built-in browser": "內建瀏覽器中的右鍵選單",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "內建瀏覽器的頁面現在有選單，可剪下、複製、貼上、全選，也可複製連結和圖片。",
+  "Renames reach ChatGPT": "重新命名同步到 ChatGPT",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "開啟選用設定後，在這裡重新命名聊天時，已開啟的 ChatGPT 聊天也會一併重新命名。"
 }

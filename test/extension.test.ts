@@ -39,18 +39,21 @@ it.each([
   { state: 'terminal', replies: true, reason: 'document-changed' },
   { state: 'duplicate after reply', replies: true, reason: 'document-changed' },
   { state: 'duplicate', replies: false, reason: 'multiple-matching-tabs' },
+  { state: 'rename duplicate', replies: false, reason: 'multiple-matching-tabs' },
+  { state: 'rename absent', replies: false, reason: 'no-matching-tab' },
   { state: 'discarded', replies: false, reason: 'tab-unavailable' },
   { state: 'private only', replies: false, reason: 'no-matching-tab' }
 ])('checks only a uniquely matching live Web title document ($state)', async ({ state, replies, reason }) => {
   const source = readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
-  const code = source.slice(source.indexOf('async function checkWebChatTitle('), source.indexOf('async function maintainOnce()'));
+  const code = source.slice(source.indexOf('async function matchingWebChatTabs('), source.indexOf('async function maintainOnce()'));
   const conversationId = '11111111-1111-4111-8111-111111111111';
   const id = '22222222-2222-4222-8222-222222222222';
   const target = { id: 7, status: 'complete', url: 'https://chatgpt.com/c/' + conversationId,
     active: state === 'active', incognito: state === 'private only', discarded: state === 'discarded' };
   const other = { ...target, id: 8, url: 'https://chatgpt.com/c/another-chat', active: !target.active, incognito: false };
   const duplicate = { ...target, id: 9 };
-  const initial = [other, target, ...(state === 'duplicate' ? [duplicate] : [])];
+  const initial = state === 'rename absent' ? [other]
+    : [other, target, ...(['duplicate', 'rename duplicate'].includes(state) ? [duplicate] : [])];
   const terminalDocuments: Record<string, string> = {};
   let reads = 0;
   const query = vi.fn(async ({ active }: { active?: boolean }) => {
@@ -75,7 +78,7 @@ it.each([
     tabDocuments: { '7': 'doc-one' }, tabEpochs: { '7': 1 },
     terminalDocuments, retiredDocuments: {}, tabReply, call
   });
-  await check({ id, conversationId });
+  await check({ id, conversationId, ...(state.startsWith('rename ') ? { rename: { title: 'After' } } : {}) });
   if (replies) {
     expect(tabReply).toHaveBeenCalledExactlyOnceWith(7, { type: 'clf-check-web-chat-title', conversationId }, { documentId: 'doc-one' }, 3000);
   } else {
@@ -87,6 +90,25 @@ it.each([
       ...(reason ? { reason } : {})
     })
   });
+});
+
+it.each([false, true])('checks tab uniqueness at native rename authorization (duplicate=%s)', async duplicate => {
+  const source = backgroundSource;
+  const start = source.indexOf('async web_chat_rename_commit(');
+  const handler = source.slice(start, source.indexOf('  // Only the tab', start));
+  const conversationId = '11111111-1111-4111-8111-111111111111';
+  const page = { tab: 7, documentId: 'document', navigationEpoch: 1 };
+  const tab = { id: page.tab, url: 'https://chatgpt.com/c/' + conversationId, status: 'complete' };
+  const query = vi.fn(async () => [tab, ...(duplicate ? [{ ...tab, id: 8 }] : [])]);
+  const call = vi.fn(async () => ({ ok: true, data: { ok: true } }));
+  const helpers = source.slice(source.indexOf('async function matchingWebChatTabs('), source.indexOf('async function checkWebChatTitle('));
+  const commit = vm.runInNewContext(`${helpers}\n({ ${handler} }).web_chat_rename_commit`, {
+    chrome: { tabs: { query } }, CHATGPT_TAB_URLS: ['https://chatgpt.com/*'],
+    conversationFromUrl, connectionEpoch: 1, ownsDocument: () => true,
+    webChatRenameOwner: { id: 'rename', source: page, intent: 1, conversationId }, call
+  });
+  await expect(commit({ id: 'rename' }, null, page)).resolves.toEqual({ ok: !duplicate });
+  expect(call).toHaveBeenCalledTimes(duplicate ? 0 : 1);
 });
 
 describe('extension release metadata', () => {
@@ -6687,6 +6709,11 @@ it.each([
   ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: true }, 1],
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false }, 0],
+  // An unbound recorder hint is not authority to reload an ordinary error repair.
+  ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false, recorderStalled: true }, 0],
+  ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true }, 0],
+  ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true, approval: true }, 0],
+  ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: true, approval: true }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: false }, 1],
   ['assistant-error', null, 1],
   ['silence', { ok: true, draft: false, streaming: true }, 1],
@@ -6699,21 +6726,23 @@ it.each([
   const conversationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   const tab = { id: 76, url: `https://chatgpt.com/c/${conversationId}`, discarded: false, frozen: false };
   const reload = vi.fn();
-  const call = vi.fn(async () => ({ ok: true }));
+  const call = vi.fn(async () => ({ ok: true, data: { allowed: true } }));
   const source = backgroundSource.slice(backgroundSource.indexOf('async function performBrowserRepairs('),
     backgroundSource.indexOf('\nfunction conversationStillOpen('));
   const repair = vm.runInNewContext(`${source}\nperformBrowserRepairs`, {
     tabConversations: { '76': conversationId }, tabDocuments: { '76': 'live-document' },
     conversationFromUrl, conversationForTab: (value: { url?: string }) => value.url?.split('/c/')[1] ?? null,
-    createChatTab: vi.fn(), call, tabReply: async () => status && { ...status, conversationId },
+    createChatTab: vi.fn(), call, tabReply: async (_id: number, message: { type: string }) => message.type === 'clf-repair-check' ?
+      { safe: true, revision: 1, turnId: 'turn', questionId: 'question', recorderStallState: 'stalled' } : status && { ...status, conversationId },
     chrome: { tabs: { query: async () => [tab], reload, get: async () => tab, update: vi.fn() } },
     CHATGPT_TAB_URLS: ['https://chatgpt.com/*']
   });
-  await repair([{ conversationId, token: `stream-${reason}`, reason, suspended: false, continueFollows }], {});
+  await repair([{ conversationId, token: `stream-${reason}`, reason, suspended: false, continueFollows, requiresClaim: true }], {});
   expect(reload).toHaveBeenCalledTimes(reloads);
   const reported = call.mock.calls.map((args: unknown[]) => String(args[0]));
   if ((reason === 'assistant-error' && status?.ok === true && status.streaming !== true &&
-      'assistantError' in status && status.assistantError === false) ||
+      'assistantError' in status && status.assistantError === false &&
+      !('approval' in status && status.approval === true)) ||
       (reason === 'silence' && continueFollows && status?.ok === true && 'assistantError' in status && status.assistantError === true)) {
     expect(reported.some((url) => url.includes('repaired=') && url.includes('repairAction=preserved'))).toBe(true);
     expect(reported.filter((url) => url.includes('repairFailed='))).toHaveLength(0);
@@ -6728,6 +6757,79 @@ it.each([
       );
     }
   }
+});
+
+it.each([
+  { name: 'recorded stall, quiet exact question', expected: true },
+  { name: 'real progress since the report', recent: true, expected: false },
+  { name: 'approval pending', approval: true, expected: false },
+  { name: 'deliberate thinking resumed', deliberate: true, expected: false },
+  { name: 'new question', newQuestion: true, expected: false },
+  { name: 'navigated', moved: true, expected: false },
+  { name: 'user stopped', stopped: true, expected: false },
+  { name: 'final or no recorded stall', unreported: true, expected: false },
+  { name: 'late final on a settled stall', final: true, expected: false },
+  { name: 'native stream active', streaming: true, expected: false },
+  { name: 'native stream active with stale error banner', streaming: true, error: true, expected: false },
+  { name: 'local tools pending', tools: true, expected: false },
+  { name: 'native tools pending', nativeTools: true, expected: false },
+  { name: 'native reader unavailable', unreadable: true, expected: false },
+  { name: 'DOM changed during read', throws: true, expected: false }
+])('classifies recorder stall only while it is still current ($name)', scenario => {
+  const source = readFileSync(new URL('../extension/content.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = source.indexOf('function currentRecorderStall(');
+  const code = source.slice(start, source.indexOf('\n  }', start) + 4);
+  const now = 700_001;
+  const verdict = vm.runInNewContext(code + '\ncurrentRecorderStall()', {
+    alive: true, conversationId: 'chat', turnId: 'turn', stallReported: !scenario.unreported,
+    stopRequestedAt: scenario.stopped ? 1 : 0, lastChangeAt: scenario.recent ? now - 1 : 1,
+    STALL_MS: 600_000, Date: { now: () => now }, openedUserMessageId: 'question',
+    deliberateTurnLive: () => !!scenario.deliberate, userMessagePresent: () => true,
+    currentAssistantError: () => !!scenario.error, turnProgressSource: 'page-text',
+    pendingTools: scenario.tools ? 1 : 0, nativeBusy: false, desktopInputBusy: false, job: null, fiberTerminalMessageId: null,
+    fiberTurnFor: () => scenario.unreadable ? null : { conversationId: 'chat', endMessageId: scenario.final ? 'final' : null,
+      calls: scenario.nativeTools ? [{ answered: false }] : [] },
+    CLF_DOM: { conversationId: () => scenario.moved ? 'other' : 'chat', generating: () => !!scenario.streaming,
+      approvalWaiting: () => !!scenario.approval, turns: () => [{ role: 'assistant' }],
+      messages: () => { if (scenario.throws) throw Error('DOM changed'); return [{ id: scenario.newQuestion ? 'new' : 'question' }]; } }
+  });
+  expect(verdict === 'stalled').toBe(scenario.expected);
+  if (scenario.streaming && scenario.error) expect(verdict).toBe('held');
+});
+
+it.each(['final', 'progress', 'question', 'draft', 'unreadable', 'valid', 'native-error', 'live-error', 'wrong-bound-question', 'missing-status', 'held'] as const)('rechecks the recorder stall after claim and status (%s)', async change => {
+  const conversationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const tab = { id: 76, url: `https://chatgpt.com/c/${conversationId}` };
+  const reload = vi.fn(), call = vi.fn(async () => ({ ok: true, data: { allowed: true } }));
+  const code = backgroundSource.slice(backgroundSource.indexOf('async function performBrowserRepairs('),
+    backgroundSource.indexOf('\nfunction conversationStillOpen('));
+  let checks = 0;
+  const repair = vm.runInNewContext(code + '\nperformBrowserRepairs', {
+    tabConversations: { '76': conversationId }, tabDocuments: { '76': 'live-document' },
+    conversationFromUrl, conversationForTab: () => conversationId, createChatTab: vi.fn(), call,
+    tabReply: async (_id: number, message: { type: string; verifyRecorderStall?: boolean }) => {
+      if (message.type === 'clf-page-status') return change === 'missing-status' ? null :
+        { ok: true, conversationId, streaming: change === 'live-error', assistantError: change === 'native-error' || change === 'live-error', recorderStalled: change !== 'native-error' };
+      checks++;
+      if (message.verifyRecorderStall && change === 'unreadable') return null;
+      return { safe: !message.verifyRecorderStall || change !== 'draft',
+        ...(message.verifyRecorderStall && change === 'draft' ? { why: 'draft' } : {}),
+        revision: message.verifyRecorderStall && change === 'progress' ? 2 : 1, turnId: 'turn',
+        questionId: message.verifyRecorderStall && change === 'question' ? 'other' : 'question',
+        recorderStallState: change === 'final' ? 'resolved' : change === 'native-error' ? 'transport-error' : change === 'held' ? 'held' : 'stalled' };
+    },
+    chrome: { tabs: { query: async () => [tab], reload, get: async () => tab, update: vi.fn() } },
+    CHATGPT_TAB_URLS: ['https://chatgpt.com/*']
+  });
+  await repair([{ conversationId, token: 'repair', reason: 'assistant-error', requiresClaim: true, stallQuestionId: change === 'wrong-bound-question' ? 'old-question' : 'question' }], {});
+  expect(checks).toBe(['missing-status', 'live-error', 'wrong-bound-question'].includes(change) ? 2 : 3);
+  const reloaded = change === 'valid' || change === 'native-error';
+  expect(reload).toHaveBeenCalledTimes(reloaded ? 1 : 0);
+  const reports = call.mock.calls.map((args: unknown[]) => String(args[0]));
+  if (change === 'draft' || change === 'held') expect(reports).toContain('/status?repairFailed=repair&repairAction=reloaded&why=stall-held');
+  else if (change === 'unreadable' || change === 'missing-status') expect(reports).toContain('/status?repairFailed=repair&repairAction=reloaded&why=stall-unverified');
+  else if (change === 'live-error') expect(reports).toContain('/status?repairFailed=repair&repairAction=reloaded&why=streaming');
+  else expect(reports).toContain('/status?repaired=repair&repairAction=' + (reloaded ? 'reloaded' : 'preserved'));
 });
 
 it.each([true, false])('rejects another chat from the repair page check (streaming=%s)', async streaming => {

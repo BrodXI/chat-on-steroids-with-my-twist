@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
   shell: { openExternal: async () => undefined }
 }));
 
-const { defaultConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
 const {
   beginPrimeTransfer,
   bindConversation,
@@ -63,12 +63,14 @@ const {
   bindContinuationDestinationMessageNow,
   claimContinuationNow,
   commitContinuation,
+  commitContinuationResult,
   compactingConversation,
   continuationByToken,
   continuationForSession,
   dispatchContinuationDestinationSendNow,
   dispatchContinuationSourceSendNow,
   openContinuationNow,
+  recoverContinuationFromRecordedBootstrap,
   releaseContinuationDestinationSendNow,
   reopenWithHandoffNow,
   repairPrimeFromResumeShadow,
@@ -220,6 +222,198 @@ describe('reopening from a saved summary (#1215)', () => {
     expect(claim!.summary).toContain(SAMPLE_BRIEF.trim().slice(0, 60));
     expect(await commitContinuation(again!.token, CHAT_C)).toBe(true);
     expect(await attachedChat(sessionId)).toBe(CHAT_C);
+  });
+});
+
+describe('handoff context integrity', () => {
+  it('reopens with current saved notices even when there was no saved plan', async () => {
+    const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+    const { saveSchedule } = await import('../src/main/scheduled-runs.js');
+    initDurableStore(dir);
+    try {
+      const session = await createSession({ title: 'retry with changed schedule', conversationId: CHAT_A });
+      await saveSchedule({ sessionId: session.id, text: 'Old schedule text', repeat: { kind: 'daily', at: '21:00' }, until: null });
+      const opened = await openContinuationNow(session.id, CHAT_A);
+      const first = await attachSummary(opened.token, SAMPLE_BRIEF);
+      expect(first?.text).toContain('Old schedule text');
+      expect(first?.briefChars).toBe(SAMPLE_BRIEF.trim().length);
+      await abortContinuationNow(opened.token, 'destination failed');
+      await saveSchedule({ sessionId: session.id, text: 'New schedule text', repeat: { kind: 'daily', at: '21:00' }, until: null });
+      const reopened = await reopenWithHandoffNow(session.id, first!.id);
+      const claim = await claimContinuationNow(reopened!.token, 'new-destination');
+      expect(claim?.summary).toContain('New schedule text');
+      expect(claim?.summary).not.toContain('Old schedule text');
+      expect(claim?.summary.match(/COS scheduled user message at handoff/g)).toHaveLength(1);
+    } finally { resetDurableForTests(); }
+  });
+
+  it('preserves the ChatGPT Project after the old continuation receipt is swept', async () => {
+    const session = await createSession({ title: 'project retry', conversationId: CHAT_A });
+    const project = 'g-p-' + 'a'.repeat(32);
+    const opened = await openContinuationNow(session.id, CHAT_A, false, project);
+    const saved = (await attachSummary(opened.token, SAMPLE_BRIEF))!;
+    expect(await abortContinuationNow(opened.token, 'destination failed')).toBe(true);
+    resetContinuationsForTests();
+    const reopened = await reopenWithHandoffNow(session.id, saved.id);
+    expect(reopened?.project).toBe(project);
+  });
+
+  it('upgrades legacy saved notices without copying stale schedule state', async () => {
+    const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+    const { saveSchedule } = await import('../src/main/scheduled-runs.js');
+    initDurableStore(dir);
+    try {
+      const session = await createSession({ title: 'legacy retry', conversationId: CHAT_A });
+      await saveSchedule({ sessionId: session.id, text: 'Legacy schedule', repeat: { kind: 'daily', at: '21:00' }, until: null });
+      const opened = await openContinuationNow(session.id, CHAT_A);
+      const first = (await attachSummary(opened.token, SAMPLE_BRIEF))!;
+      await abortContinuationNow(opened.token, 'destination failed');
+      const { briefChars: _oldBoundary, ...legacy } = first;
+      await store.saveHandoff(legacy);
+      await saveSchedule({ sessionId: session.id, text: 'Replacement schedule', repeat: { kind: 'daily', at: '21:00' }, until: null });
+      const reopened = await reopenWithHandoffNow(session.id, first.id);
+      const claim = await claimContinuationNow(reopened!.token, 'legacy-destination');
+      expect(claim?.summary).toContain('Replacement schedule');
+      expect(claim?.summary).not.toContain('Legacy schedule');
+    } finally { resetDurableForTests(); }
+  });
+
+  it('reopens a stale summary with newer authored corrections and recorded work', async () => {
+    const { sessionId, token } = await readyContinuation();
+    const saved = (await getSession(sessionId))!.lastHandoffId!;
+    await claimContinuationNow(token, 'page-b');
+    expect(await commitContinuation(token, CHAT_B)).toBe(true);
+    const correction = 'New requirement: preserve the existing private repository.';
+    await store.appendEvent(sessionId, { time: Date.now(), source: 'extension', kind: 'user_message',
+      conversationId: CHAT_B, message: { text: correction, truncated: false, chars: correction.length } });
+    const work = 'The prior candidate was rejected by CI.';
+    await store.appendEvent(sessionId, { time: Date.now(), source: 'extension', kind: 'assistant_message',
+      final: true, message: { text: work, truncated: false, chars: work.length } });
+    const reopened = await reopenWithHandoffNow(sessionId, saved);
+    const claim = await claimContinuationNow(reopened!.token, 'page-c');
+    expect(claim?.summary).toContain('LATER RECORDED WORK');
+    expect(claim?.summary).toContain(correction);
+    expect(claim?.summary).toContain(work);
+    expect(claim?.summary).toContain('not proof of overall completion');
+    const retryId = (await getSession(sessionId))!.lastHandoffId!;
+    const retrySaved = (await store.readHandoff(sessionId, retryId))!;
+    expect(retrySaved.text.slice(0, retrySaved.briefChars)).not.toContain('LATER RECORDED WORK');
+    expect(await abortContinuationNow(reopened!.token, 'destination failed again')).toBe(true);
+    const again = await reopenWithHandoffNow(sessionId, retryId);
+    const second = await claimContinuationNow(again!.token, 'page-d');
+    expect(second?.summary.match(/LATER RECORDED WORK/g)).toHaveLength(1);
+    expect(second?.summary).toContain(correction);
+    expect(second?.summary).toContain(work);
+    expect(await commitContinuation(again!.token, CHAT_C)).toBe(true);
+  });
+
+  it('reuses a valid short brief after later history crosses the substantial-session threshold', async () => {
+    const session = await createSession({ title: 'history grew after capture', conversationId: CHAT_A });
+    const shortBrief = 'TASK: finish the outstanding checks. NEXT: inspect the actual state before repeating any operation. '.repeat(4);
+    expect(shortBrief.length).toBeLessThan(1000);
+    const opened = await openContinuationNow(session.id, CHAT_A);
+    const saved = await attachSummary(opened.token, shortBrief);
+    expect(saved).not.toBeNull();
+    expect(await abortContinuationNow(opened.token, 'replacement closed')).toBe(true);
+    const correction = 'Latest correction: do not publish until verification passes.';
+    await store.appendEvent(session.id, { kind: 'user_message', source: 'extension', time: Date.now(),
+      message: { text: correction, truncated: true, chars: 100_000 } });
+    expect((await getSession(session.id))!.estimatedTokens).toBeGreaterThan(20_000);
+    await expect(prepareHandoff({ sessionId: session.id, text: shortBrief })).rejects.toThrow();
+    const retries = await Promise.all([reopenWithHandoffNow(session.id, saved!.id), reopenWithHandoffNow(session.id, saved!.id)]);
+    const winner = retries.filter(Boolean);
+    expect(winner).toHaveLength(1);
+    expect((await claimContinuationNow(winner[0]!.token, 'retry-page'))?.summary).toContain(correction);
+    const reopened = await store.readHandoff(session.id, winner[0]!.handoffId!);
+    expect(reopened?.sourceTokens).toBe(saved?.sourceTokens);
+  });
+
+  it('recovers user corrections and work before a delayed handoff timeline publication', async () => {
+    const { buildHandoffReplayNotice } = await import('../src/main/session/emergency-history.js');
+    const session = await createSession({ title: 'delayed publication', conversationId: CHAT_A });
+    const original = 'Earlier request before the brief.';
+    await store.appendEvent(session.id, { time: Date.now(), source: 'extension', kind: 'user_message',
+      message: { text: original, truncated: false, chars: original.length } });
+    const saved = await prepareHandoff({ sessionId: session.id, text: SAMPLE_BRIEF });
+    const correction = 'Later correction: keep the verification gate enabled.';
+    const work = 'The candidate failed the integration tests.';
+    await store.appendEvent(session.id, { time: Date.now(), source: 'extension', kind: 'user_message',
+      message: { text: correction, truncated: false, chars: correction.length } });
+    await store.appendEvent(session.id, { time: Date.now(), source: 'extension', kind: 'assistant_message', final: true,
+      message: { text: work, truncated: false, chars: work.length } });
+    await store.appendEvent(session.id, { time: Date.now(), source: 'app', kind: 'handoff',
+      handoffId: saved.id, chars: saved.text.length, reason: 'late publication' });
+    const notice = await buildHandoffReplayNotice(session.id, saved.id);
+    expect(notice).toContain(correction);
+    expect(notice).toContain(work);
+    expect(notice).not.toContain(original);
+  });
+
+  it('supplements a normal handoff with exact user requirements missing from the model brief', async () => {
+    const session = await createSession({ title: 'authored requirements', conversationId: CHAT_A });
+    const original = 'Use the native connector, preserve all existing tests and never repeat the release.';
+    await store.appendEvent(session.id, { time: Date.now(), source: 'extension', kind: 'user_message',
+      message: { text: original, truncated: false, chars: original.length } });
+    const saved = await prepareHandoff({ sessionId: session.id, text: SAMPLE_BRIEF });
+    expect(saved.text).toContain('Recorded authored requests not quoted verbatim');
+    expect(saved.text).toContain(original);
+    expect(saved.briefChars).toBe(SAMPLE_BRIEF.trim().length);
+    const { handoffBriefText } = await import('../src/main/session/handoff-notices.js');
+    expect(handoffBriefText({ ...saved, briefChars: undefined })).toBe(SAMPLE_BRIEF.trim());
+  });
+
+  it('keeps original and intermediate requests even when many app messages preceded them', async () => {
+    const { buildEmergencyHandoff } = await import('../src/main/session/emergency-history.js');
+    const session = await createSession({ title: 'many requests', conversationId: CHAT_A });
+    for (let i = 0; i < 26; i++) {
+      const text = 'Automatic follow-up ' + i;
+      await store.appendEvent(session.id, { time: i + 1, source: 'extension', kind: 'user_message',
+        automatic: true, message: { text, truncated: false, chars: text.length } });
+    }
+    for (let i = 0; i < 80; i++) {
+      const text = 'Requirement ' + i + ': preserve this exact correction.';
+      await store.appendEvent(session.id, { time: i + 100, source: 'extension', kind: 'user_message',
+        message: { text, truncated: false, chars: text.length } });
+    }
+    const packet = await buildEmergencyHandoff(session.id);
+    const requests = packet.split('USER REQUESTS')[1]!.split('PREVIOUS SAVED HANDOFF')[0]!;
+    expect(requests).toContain('Requirement 0:');
+    expect(requests).toContain('Requirement 30:');
+    expect(requests).toContain('Requirement 79:');
+    expect(requests).not.toContain('Automatic follow-up');
+  });
+
+  it('identifies omitted rows rather than cutting through their sequence markers', async () => {
+    const { buildEmergencyHandoff } = await import('../src/main/session/emergency-history.js');
+    const session = await createSession({ title: 'long requests', conversationId: CHAT_A });
+    for (let i = 0; i < 30; i++) {
+      const text = 'Requirement ' + i + ': ' + 'x'.repeat(2400);
+      await store.appendEvent(session.id, { time: i + 1, source: 'extension', kind: 'user_message',
+        message: { text, truncated: false, chars: text.length } });
+    }
+    const packet = await buildEmergencyHandoff(session.id);
+    const requests = packet.split('USER REQUESTS')[1]!.split('PREVIOUS SAVED HANDOFF')[0]!;
+    expect(requests).toContain('Requirement 0:');
+    expect(requests).toContain('Requirement 29:');
+    expect(requests).toMatch(/Omitted \d+ rows between recorded positions/);
+    expect(requests.length).toBeLessThan(21_200);
+  });
+
+  it('retrieves the full saved handoff in exact history chunks', async () => {
+    const { querySessionHistory, buildEmergencyHandoff } = await import('../src/main/session/emergency-history.js');
+    const session = await createSession({ title: 'recover full brief', conversationId: CHAT_A });
+    const opened = await openContinuationNow(session.id, CHAT_A);
+    const handoff = await attachSummary(opened.token, 'TASK\\n' + 'abcdefghij'.repeat(3000) + '\\nNEXT');
+    expect(handoff).not.toBeNull();
+    const events = await store.readEvents(session.id, { kinds: ['handoff'] });
+    const event = events.find(row => row.kind === 'handoff' && row.handoffId === handoff!.id)!;
+    const first = JSON.parse(await querySessionHistory(session.id, { action: 'read', seq: event.seq }));
+    const second = JSON.parse(await querySessionHistory(session.id, { action: 'read', seq: event.seq, offset: first.nextOffset }));
+    expect(first.text).toBe(handoff!.text.slice(0, 12_000));
+    expect(first.retainedChars).toBe(handoff!.text.length);
+    expect(second.text).toBe(handoff!.text.slice(12_000, 24_000));
+    expect(first.incomplete).toBe(false);
+    expect(await buildEmergencyHandoff(session.id)).toContain(handoff!.id);
   });
 });
 
@@ -721,6 +915,26 @@ describe('committing', () => {
     expect((await getSession(sessionId))?.chatIds).toEqual([CHAT_A, CHAT_B]);
   });
 
+  it('keeps the manual title on Compact & Resume without offering a Web rename', async () => {
+    const { sessionId, token } = await readyContinuation();
+    const prior = getConfig();
+    const webTitle = await import('../src/main/web-chat-title.js');
+    const nativeRename = vi.spyOn(webTitle, 'renameWebChatTitle');
+    try {
+      await saveConfig({ ...prior, sessions: { ...prior.sessions, renameWebChatTitles: true } });
+      await store.renameSession(sessionId, 'My manual title', 'manual');
+      await claimContinuationNow(token, 'tab-1');
+      expect(await commitContinuation(token, CHAT_B)).toBe(true);
+      expect(await getSession(sessionId)).toMatchObject({
+        conversationId: CHAT_B, title: 'My manual title', titleSource: 'manual'
+      });
+      expect(nativeRename).not.toHaveBeenCalled();
+      expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+    } finally {
+      await saveConfig(prior);
+    }
+  });
+
   it('records the sent resume message of the committed chat when its first call committed first', async () => {
     // 2026-09-30, live: B's first attributed tool call committed the resume 50 ms before the
     // page reported the message it typed, and the report was refused as a conflict. Without
@@ -793,6 +1007,21 @@ describe('committing', () => {
     expect(await claimContinuationNow(token, 'new-command')).toBeNull();
   });
 
+  it('does not let a legacy ACK override an exact destination receipt before commit', async () => {
+    const { sessionId, token } = await readyContinuation();
+    await claimContinuationNow(token, 'tab-1');
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(token, CHAT_B, 'exact-message-b')).toBe(true);
+    const { commitContinuationResult } = await import('../src/main/session/continuation.js');
+    expect(await commitContinuationResult(token, CHAT_C)).toMatchObject({ status: 'retryable' });
+    expect(await attachedChat(sessionId)).toBe(CHAT_A);
+    expect(continuationByToken(token)).toMatchObject({ state: 'claimed',
+      destinationSend: { state: 'sent', conversationId: CHAT_B, messageId: 'exact-message-b' } });
+    expect(await commitContinuation(token, CHAT_B)).toBe(true);
+    expect(await attachedChat(sessionId)).toBe(CHAT_B);
+  });
+
   it('re-proves the exact destination message after the continuation already committed', async () => {
     const { token } = await readyContinuation();
     await claimContinuationNow(token, 'tab-1');
@@ -811,6 +1040,56 @@ describe('committing', () => {
 });
 
 describe('the commit lock', () => {
+  it('keeps the canonical Resume ID when a journal replay joins the first commit', async () => {
+    const { sessionId, token } = await readyContinuation();
+    const claimed = await claimContinuationNow(token, 'concurrent-resume-page');
+    expect(claimed).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(token, CHAT_B, 'checkpoint-bootstrap')).toBe(true);
+
+    let markEntered!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const rebind = store.rebindSession;
+    const spy = vi.spyOn(store, 'rebindSession').mockImplementation(async (...args) => {
+      markEntered();
+      await held;
+      return rebind(...args);
+    });
+
+    const commit = commitContinuationResult(token, CHAT_B);
+    try {
+      await Promise.race([entered, commit.then(() => { throw new Error('Commit completed without reaching the rebind'); })]);
+      expect(continuationByToken(token)?.state).toBe('committing');
+      expect(await attachedChat(sessionId)).toBe(CHAT_A);
+      const bootstrap = resumeBootstrapText(claimed!.summary, token);
+      const concurrent = recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap, true);
+      await expect(recoverContinuationFromRecordedBootstrap(CHAT_C, 'foreign-bootstrap', bootstrap))
+        .resolves.toMatchObject({ status: 'rejected' });
+
+      release();
+      await expect(commit).resolves.toMatchObject({ status: 'committed', conversationId: CHAT_B });
+      await expect(concurrent).resolves.toMatchObject({
+        status: 'committed', conversationId: CHAT_B, canonicalMessageId: 'checkpoint-bootstrap'
+      });
+      await expect(recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap, true))
+        .resolves.toMatchObject({ status: 'already-committed', canonicalMessageId: 'checkpoint-bootstrap' });
+      await expect(recoverContinuationFromRecordedBootstrap(CHAT_C, 'checkpoint-bootstrap', bootstrap))
+        .resolves.toMatchObject({ status: 'rejected' });
+      expect(continuationByToken(token)?.destinationSend).toMatchObject({
+        conversationId: CHAT_B, messageId: 'checkpoint-bootstrap'
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await attachedChat(sessionId)).toBe(CHAT_B);
+    } finally {
+      release();
+      await commit;
+      spy.mockRestore();
+    }
+  });
+
   it('keeps a commit behind an earlier automatic cancellation until its refusal is durable', async () => {
     const summary = await createSession({ title: 'cancel before commit', conversationId: CHAT_A });
     const ticket = await openContinuationNow(summary.id, CHAT_A, true);
@@ -1373,6 +1652,28 @@ describe('restart lifetime recovery', () => {
     expect(await attachedChat(summary.id)).toBe(CHAT_C);
   });
 
+  it('repairs an aged committing record even behind more than 32 other tickets', async () => {
+    const { sessionId, token } = await readyContinuation();
+    setGoalObjective(CHAT_A, 'finish the remaining verification without replaying completed work');
+    const snapshot = snapshotContinuations();
+    const active = snapshot.entries.find(entry => entry.token === token)!;
+    active.state = 'committing';
+    active.to = CHAT_B;
+    active.openedAt = Date.now() - CONTINUATION_TTL_MS * 3;
+    active.touchedAt = active.openedAt;
+    expect(await store.rebindSession(sessionId, CHAT_A, CHAT_B)).toBe(true);
+    const older = Array.from({length: 33}, (_, i) => ({ ...active,
+      token: 'old-terminal-token-' + String(i).padStart(2, '0'), sessionId: 'other-session-' + i,
+      from: 'other-source-' + i, to: null, state: 'aborted' as const, handoffId: null,
+      openedAt: Date.now() - 1000, touchedAt: Date.now() - 1000 }));
+    resetContinuationsForTests();
+    await restoreContinuations({ ...snapshot, entries: [...older, active] });
+    expect(await attachedChat(sessionId)).toBe(CHAT_B);
+    expect((await getSession(sessionId))?.lastCommittedResumeHandoffId).toBe(active.handoffId);
+    expect(goalObjectiveFor(CHAT_B)).toBe('finish the remaining verification without replaying completed work');
+    expect(goalObjectiveFor(CHAT_A)).toBe('');
+  });
+
   it('does not roll an expired pre-commit record back into a fresh transfer', async () => {
     vi.useFakeTimers();
     const now = Date.now();
@@ -1808,9 +2109,13 @@ describe('the window in which a replacement chat is expected', () => {
       conversationId: to,
       origin: { kind: 'resume', fromSessionId: source.id, agentId: null, task: '' }
     });
-    await recordChatObservations(to, [
-      { kind: 'user_message', time: Date.now(), text: resumeBootstrapText(handoff!.text), messageId: 'm-shadow-bootstrap' }
-    ]);
+    // The historical shadow can have a large exact bootstrap in an overflow asset.
+    const shadow = (await store.findSessionByConversation(to))!;
+    const bootstrap = resumeBootstrapText(handoff!.text);
+    const assetId = await store.writeOverflowText(shadow.id, bootstrap);
+    expect(assetId).toBeTruthy();
+    await store.appendEvent(shadow.id, { kind: 'user_message', source: 'extension', time: Date.now(),
+      message: { text: bootstrap.slice(0, 120), truncated: true, chars: bootstrap.length, assetId: assetId! } });
     expect(await commitContinuation(opened.token, to)).toBe(false);
     abortContinuation(opened.token, 'the replacement chat already belongs to another local session');
     expect(primeConversation()).toBe(from);

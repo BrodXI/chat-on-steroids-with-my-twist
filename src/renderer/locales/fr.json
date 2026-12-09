@@ -1,4 +1,5 @@
 {
+  "Connect this project to GitHub CLI to enable workflow controls and development context.": "Connectez ce projet à GitHub CLI pour activer les commandes de workflows et le contexte de développement.",
   "Unsent scheduled message cancelled after Compact & Resume.": "Le message planifié non envoyé a été annulé après « Compacter et reprendre ».",
   "Automatic Continue could not be sent within its 12-hour recovery window. Send Continue yourself to go on.": "La reprise automatique n’a pas pu être envoyée dans le délai de récupération de 12 heures. Envoyez Continuer pour poursuivre.",
   "Refresh ChatGPT Projects and choose only Projects listed in the current workspace": "Actualisez les projets ChatGPT et sélectionnez uniquement ceux de l’espace de travail actuel",
@@ -4329,5 +4330,22 @@
   "Add account": "Ajouter un compte",
   "Switch GitHub CLI account? Other apps using GitHub CLI will also be affected.": "Changer de compte GitHub CLI ? Les autres applications utilisant GitHub CLI seront également affectées.",
   "No matching repositories on loaded pages. Load more or enter a repository URL.": "Aucun dépôt correspondant sur les pages chargées. Chargez-en davantage ou saisissez une URL de dépôt.",
-  "No matching repositories. You can enter a repository URL.": "Aucun dépôt correspondant. Vous pouvez saisir une URL de dépôt."
+  "No matching repositories. You can enter a repository URL.": "Aucun dépôt correspondant. Vous pouvez saisir une URL de dépôt.",
+  "Saved session state left too little room for the handoff brief.": "L’état enregistré de la session laisse trop peu de place au résumé de reprise.",
+  "The complete handoff exceeds the browser message limit.": "La transmission complète dépasse la limite de taille des messages du navigateur.",
+  "Copy link address": "Copier l’adresse du lien",
+  "Copy image": "Copier l’image",
+  "Conversation at its maximum length": "La conversation a atteint sa longueur maximale",
+  "ChatGPT says this conversation reached its maximum length and accepts no more messages.": "ChatGPT indique que cette conversation a atteint sa longueur maximale et n’accepte plus de messages.",
+  "Rename open chats in ChatGPT": "Renommer les chats ouverts dans ChatGPT",
+  "When you rename a personal chat here, also rename it in its open ChatGPT tab if the previous title still matches.": "Lorsque vous renommez un chat ici, renommez-le aussi dans son onglet ChatGPT ouvert si le titre précédent correspond toujours. S’applique uniquement aux chats personnels.",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "Compacter et reprendre plus stable, des envois qui ne bloquent plus le chat, un menu contextuel dans le navigateur intégré et des renommages qui atteignent ChatGPT.",
+  "A steadier Compact & Resume": "Compacter et reprendre plus stable",
+  "A restored handoff and a repeated journal entry no longer stall it.": "Une passation restaurée et une entrée de journal répétée ne le bloquent plus.",
+  "Sends no longer block the chat": "Les envois ne bloquent plus le chat",
+  "A message whose delivery was never confirmed no longer stops every later message.": "Un message dont la remise n'a jamais été confirmée n'arrête plus tous les messages suivants.",
+  "Right-click in the built-in browser": "Clic droit dans le navigateur intégré",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Les pages du navigateur intégré ont maintenant un menu pour couper, copier, coller et sélectionner, et pour copier les liens et les images.",
+  "Renames reach ChatGPT": "Le renommage atteint ChatGPT",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Un réglage facultatif renomme le chat ChatGPT ouvert quand il est renommé ici."
 }

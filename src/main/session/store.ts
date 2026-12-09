@@ -3759,6 +3759,13 @@ export async function sessionDurableModifiedAt(id: string): Promise<number | nul
   return newest > 0 ? newest : null;
 }
 
+/** Durable journal watermark at capture, independent of the later handoff event. */
+export async function sessionHistoryCursor(id: string): Promise<number | null> {
+  assertSessionId(id);
+  await settleSessionWrites(id);
+  return open.get(id)?.historySeq ?? (await readDurableSnapshot(id))?.historySeq ?? null;
+}
+
 export async function getSession(id: string): Promise<SessionSummary | null> {
   assertSessionId(id);
   const summary = await readAuthoritativeSummary(id);
@@ -5148,6 +5155,11 @@ export async function readHandoff(sessionId: string, handoffId: string): Promise
     const raw = await fs.readFile(path.join(sessionDir(sessionId), 'handoffs', `${handoffId}.json`), 'utf8');
     const parsed = JSON.parse(raw) as Handoff;
     if (typeof parsed?.text !== 'string') return null;
+    // The brief boundary is optional presentation metadata, not continuation authority.
+    // A damaged hint must not discard intact text and independently validated provenance.
+    if (parsed.briefChars !== undefined && (!Number.isSafeInteger(parsed.briefChars) ||
+        parsed.briefChars < 1 || parsed.briefChars > parsed.text.length)) delete parsed.briefChars;
+    if (parsed.sourceSeq !== undefined && (!Number.isSafeInteger(parsed.sourceSeq) || parsed.sourceSeq < 0)) delete parsed.sourceSeq;
     // Legacy files had no version/provenance and remain readable. New files fail closed if
     // identity metadata is malformed; recovery must never repair a transaction from guessed
     // provenance.

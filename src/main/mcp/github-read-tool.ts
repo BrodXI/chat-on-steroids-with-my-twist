@@ -1,8 +1,7 @@
 import { z } from 'zod';
-import { nativeGitHubRepository } from '../github-native.js';
 import { fail, failIdentity, guard, ok, type SurfaceRegistrar } from './kernel.js';
 import { toolDeclaration } from './tool-declarations.js';
-import { sha, positive, page, branch, filePath, githubScope } from './github-scope.js';
+import { sha, positive, page, branch, filePath, githubScope, githubReadRepository } from './github-scope.js';
 
 const schema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('info') }).strict(),
@@ -27,7 +26,7 @@ const pullView = z.object({ number: positive, title: z.string(), state: z.string
   draft: z.boolean().optional(), head: z.object({ ref: z.string(), sha }), base: z.object({ ref: z.string() }) });
 const runView = z.object({ id: positive, name: z.string().nullable().optional(), status: z.string().nullable(),
   conclusion: z.string().nullable(), html_url: z.string(), head_sha: sha, head_branch: z.string().nullable(),
-  workflow_id: positive, created_at: z.string().optional() });
+  workflow_id: positive, run_attempt: positive.optional(), created_at: z.string().optional() });
 const perPage = (n: number) => 'per_page=25&page=' + n;
 function output(data: unknown) {
   const result = JSON.stringify(data);
@@ -36,12 +35,12 @@ function output(data: unknown) {
 
 export function registerNativeGitHubRead(reg: SurfaceRegistrar): void {
   reg.register('github_read', toolDeclaration('github_read', () => ({
-    description: 'Native GitHub reads, only in the current verified, explicitly connected GitHub-only CoS project. No local checkout. info, branches, head, tree and read (commit-pinned), pulls, issues, workflows, runs, run, jobs, artifacts, releases. Start with info/head; tree accepts prefix and offset. Use exact returned commit SHA. Connect/re-authorize in the repository picker if unavailable.',
+    description: 'GitHub reads through the verified CLI or legacy native binding of the current GitHub-only CoS project. No local checkout. info, branches, head, tree and read (commit-pinned), pulls, issues, workflows, runs, run, jobs, artifacts, releases. Start with info/head; tree accepts prefix and offset. Use exact returned commit SHA. Connect/re-authorize in the repository picker if unavailable.',
     inputSchema: schema, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
   })), input => guard('github_read', async () => {
     const selected = await githubScope(reg.sessionToolsLive, reg.ctx.readOnly);
     if (!selected) return failIdentity('A proven current CoS chat is required for native GitHub access.');
-    const repo = await nativeGitHubRepository(selected.url, selected.binding);
+    const repo = await githubReadRepository(reg.sessionToolsLive, reg.ctx.readOnly, selected);
     switch (input.action) {
       case 'info': return output(repo.info);
       case 'branches': return output(await repo.get('/branches?' + perPage(input.page), z.array(headView)));

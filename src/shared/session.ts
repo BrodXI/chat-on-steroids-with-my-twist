@@ -556,7 +556,7 @@ export type SessionEvent =
    * `retryAt` is the first time ChatGPT said a blocking history limit may be retried, kept for the
    * timeline to show. The live hold follows each newer deadline; this one is never an authority.
    */
-  | (BaseEvent & { kind: 'chat_error'; message: StoredText; recoverable?: boolean; blocking?: boolean; retryAt?: number; reason?: 'thinking_failed' | 'stream_gone' | 'conversation_length'; conversationId?: string; hardLimitProject?: string | null })
+  | (BaseEvent & { kind: 'chat_error'; message: StoredText; recoverable?: boolean; blocking?: boolean; retryAt?: number; reason?: 'thinking_failed' | 'stream_gone' | 'conversation_length' | 'recorder_stalled'; conversationId?: string; hardLimitProject?: string | null })
   | (BaseEvent & { kind: 'tool_call'; call: ToolCallRecord; origin?: number })
   /**
    * An app-authored line. `continuation` names the Compact & Resume it is about, so the
@@ -897,6 +897,8 @@ export interface HandoffProvenance {
    * instead of the raw token because handoffs are readable through ordinary session IPC.
    */
   continuationId: string | null;
+  /** ChatGPT project routing identity, when captured by the continuation. */
+  project?: string;
 }
 
 export interface Handoff {
@@ -905,10 +907,14 @@ export interface Handoff {
   id: string;
   sessionId: string;
   createdAt: number;
-  /** The continuation brief itself. */
+  /** The continuation brief plus the saved-state notices sent to the replacement chat. */
   text: string;
+  /** Exact end of the brief before generated notices. Absent in older handoffs. */
+  briefChars?: number;
   /** How the raw session looked when this was made, for honest staleness reporting. */
   sourceEvents: number;
+  /** Durable event watermark when captured; older files use their timeline anchor. */
+  sourceSeq?: number;
   sourceTokens: number;
   /** Set when the model stopped early or the pack dropped material. */
   notes: string[];

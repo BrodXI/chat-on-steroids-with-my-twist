@@ -84,3 +84,25 @@ it('renders bounded artifact metadata as text and persists only explicitly selec
   expect(api.githubCliClearContext).toHaveBeenCalledExactlyOnceWith(project.id, 7);
   expect(buttons('Clear development context')).toHaveLength(0);
 });
+
+
+it('explains CLI reconnection and hides legacy account data after a switch', async () => {
+  const { api, dashboard, switchAccount } = await setup();
+  const { githubCli: _, ...legacy } = project;
+  dashboard.show({ ...legacy, githubNative: { accountId: 7, repositoryId: 42, write: true, actions: true } });
+  api.githubCliDashboard.mockClear();
+  refresh().click(); await settle();
+  expect(api.githubCliDashboard).toHaveBeenCalledExactlyOnceWith(project.id, 7);
+  expect(document.getElementById('githubDashboardContent')!.textContent).toContain('Connect this project to GitHub CLI to enable workflow controls and development context.');
+  expect(buttons('Run workflow')).toHaveLength(0);
+  expect(buttons('Use as development context')).toHaveLength(0);
+  switchAccount(8);
+  expect(refresh().disabled).toBe(true);
+  expect(document.getElementById('githubDashboardContent')!.textContent).toBe('');
+  expect(status()).toContain('Reconnect');
+  refresh().click(); await settle();
+  expect(api.githubCliDashboard).toHaveBeenCalledTimes(1);
+  dashboard.show({ ...project, githubCli: { accountId: 8, repositoryId: 42 } });
+  refresh().click(); await settle();
+  expect(buttons('Run workflow')).toHaveLength(1);
+});

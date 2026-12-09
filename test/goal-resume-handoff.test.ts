@@ -140,7 +140,9 @@ it('sends the Compact & Resume handoff to Goal as chat B actually received it', 
   const transcript = referenceTranscript(requestMessages);
   expect(transcript).toEqual([
     { role: 'user', content: original },
-    { role: 'assistant', content: handoff.text },
+    // Generated state belongs only to the successor's actual bootstrap, not to the
+    // historical model answer. Preserve both distinct wire messages faithfully.
+    { role: 'assistant', content: handoffText.trim() },
     { role: 'user', content: bootstrap },
     { role: 'assistant', content: resumedAnswer }
   ]);

@@ -69,6 +69,8 @@ import { writeDurableNow, writeDurableSoon } from '../durable.js';
 import { retireCompactedSchedule } from '../scheduled-runs.js';
 import { retireUnsentCompactedScheduledInputs } from './input.js';
 import { handoffContinuationId, handoffMatchesContinuation, prepareHandoff, resumeBootstrapMatches } from './handoff.js';
+import { buildHandoffReplayNotice } from './emergency-history.js';
+import { EMERGENCY_HANDOFF_HEADER, handoffBriefText } from './handoff-notices.js';
 import { ensureHandoffRecorded, recordHandoff, recordNote, rebindConversation } from './recorder.js';
 import { endResumeClaim, noteResumeClaim, noteResumeDispatch, resetResumeGate } from './resume-gate.js';
 import {
@@ -77,6 +79,7 @@ import {
   getSession,
   readEvents,
   readHandoff,
+  readOverflowText,
   refuseAutomaticCompactionNow,
   rebindSession
 } from './store.js';
@@ -525,7 +528,7 @@ const expired = (entry: Continuation, now = Date.now()): boolean =>
     : now - entry.touchedAt >= manualWaitingTtlMs(entry.state, entry.requestedModel);
 
 const isOpen = (entry: Continuation): boolean =>
-  entry.state !== 'committed' && entry.state !== 'aborted' && !expired(entry);
+  entry.state === 'committing' || (entry.state !== 'committed' && entry.state !== 'aborted' && !expired(entry));
 
 function sweep(): void {
   for (const entry of [...byToken.values()]) {
@@ -703,9 +706,17 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   const handoff = await readHandoff(source.id, handoffId).catch(() => null);
   if (!handoff) return false;
   const targetUsers = await readEvents(target.id, { kinds: ['user_message'] }).catch(() => []);
-  const exactBootstrap = targetUsers.some(
-    (event) => event.kind === 'user_message' && !event.message.truncated && resumeBootstrapMatches(event.message.text, handoff.text)
-  );
+  let exactBootstrap = false;
+  for (const event of targetUsers) {
+    if (event.kind !== 'user_message') continue;
+    const text = event.message.truncated && event.message.assetId
+      ? await readOverflowText(target.id, event.message.assetId).catch(() => null)
+      : event.message.truncated ? null : event.message.text;
+    if (text !== null && resumeBootstrapMatches(text, handoff.text)) {
+      exactBootstrap = true;
+      break;
+    }
+  }
   if (!exactBootstrap) return false;
   const proof = failed ? `collision WAL + exact handoff ${handoffId}` : `exact handoff ${handoffId}`;
 
@@ -1034,7 +1045,7 @@ export async function beginContinuationDestinationSendNow(
 ): Promise<{ allowed: boolean; checkpoint: ContinuationDestinationCheckpoint } | null> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
-    if (!entry || !isOpen(entry) || !entry.handoffId || entry.state === 'awaiting-summary') return null;
+    if (!entry || !isOpen(entry) || !entry.handoffId || (entry.state !== 'awaiting-chat' && entry.state !== 'claimed')) return null;
     if (entry.destinationSend.state === 'attempted-unresolved') {
       return { allowed: true, checkpoint: { ...entry.destinationSend } };
     }
@@ -1056,7 +1067,7 @@ export async function beginContinuationDestinationSendNow(
 export async function dispatchContinuationDestinationSendNow(token: string): Promise<boolean> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
-    if (!entry || !isOpen(entry) || !entry.handoffId || entry.state === 'awaiting-summary') return false;
+    if (!entry || !isOpen(entry) || !entry.handoffId || (entry.state !== 'awaiting-chat' && entry.state !== 'claimed')) return false;
     if (entry.destinationSend.state !== 'attempted-unresolved') return false;
     await transitionNow(entry, (current) => ({
       ...current,
@@ -1081,7 +1092,7 @@ export function continuationClaimedBy(token: string, claimant: string): boolean 
 export async function releaseContinuationDestinationSendNow(token: string, unattemptedClaimant?: string): Promise<boolean> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
-    if (!entry || !isOpen(entry) || !entry.handoffId || entry.state === 'awaiting-summary') return false;
+    if (!entry || !isOpen(entry) || !entry.handoffId || (entry.state !== 'awaiting-chat' && entry.state !== 'claimed')) return false;
     // Command retirement has no page proof of loss. It can release only its own
     // still-unattempted claim, rechecked inside the same Send checkpoint lock.
     if (unattemptedClaimant !== undefined &&
@@ -1112,6 +1123,8 @@ export async function bindContinuationDestinationMessageNow(
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
     if (!entry || !entry.handoffId || conversationId === entry.from) return false;
+    // Check the destination again inside the checkpoint lock, not just at the journal caller.
+    if ((entry.state === 'committing' || entry.state === 'committed') && entry.to !== conversationId) return false;
     // Exact destination identity remains a proof after the transaction commits. A content
     // script can reload after B was durably attached but before it correlated the first tool
     // request; making `isOpen()` the first gate turned that harmless reload into an identity
@@ -1151,7 +1164,7 @@ export async function bindContinuationDestinationMessageNow(
  * the retry carries the identical text or a re-observed variant of it: there is one brief for
  * this compaction, and it is the one already stored.
  */
-export async function attachSummary(token: string, text: string): Promise<Handoff | null> {
+export async function attachSummary(token: string, text: string, replay?: { anchorId: string; notice: string; sourceTokens?: number; sourceEvents?: number }): Promise<Handoff | null> {
   const brief = text.trim();
   if (!brief) return null;
   return capture(token, brief, async (entry) =>
@@ -1161,7 +1174,9 @@ export async function attachSummary(token: string, text: string): Promise<Handof
       continuationToken: entry.token,
       sourceConversationId: entry.from,
       sourceTurnId: entry.sourceTurnId,
-      ...(entry.emergency ? { notes: ['emergency-conversation-length'] } : {})
+      project: entry.project,
+      notes: [...(entry.emergency ? ['emergency-conversation-length'] : []), ...(replay ? ['replay-from:' + replay.anchorId] : [])],
+      ...(replay ? { replayNotice: replay.notice, sourceTokens: replay.sourceTokens, sourceEvents: replay.sourceEvents } : {})
     })
   );
 }
@@ -1172,9 +1187,6 @@ export function earlierSummaryNote(createdAt: number): string {
     'Work may have continued after it in later chats. Before redoing anything, check the current state of the files, the version ' +
     'history, deployments and running services, and continue from what is actually there.';
 }
-
-/** The plan notice prepareHandoff appends; a reused brief gets the current one instead. */
-const PLAN_NOTICE_HEAD = '\n\nSaved task plan at handoff (reported progress, not verification evidence):\n';
 
 /**
  * Opens a new Compact & Resume from the summary an abandoned one already captured (#1215).
@@ -1193,18 +1205,32 @@ const PLAN_NOTICE_HEAD = '\n\nSaved task plan at handoff (reported progress, not
  * ChatGPT stopped serving it (2026-11-01: "temporarily limited access to this conversation history" for
  * hours, at about 400k tokens). Its brief then says that work went on after it.
  */
-async function usableSummary(sessionId: string, handoffId: string): Promise<{ saved: Handoff; brief: string } | null> {
+async function usableSummary(sessionId: string, handoffId: string): Promise<{ saved: Handoff; brief: string; sourceTokens?: number; sourceEvents?: number } | null> {
   const session = await getSession(sessionId);
   if (!session?.conversationId || session.lastHandoffId !== handoffId) return null;
   const saved = await readHandoff(sessionId, handoffId).catch(() => null);
   if (!saved || saved.id !== handoffId) return null;
-  const source = saved.provenance?.sourceConversationId;
+  const anchorId = saved.notes?.find(note => /^replay-from:[0-9a-z-]{8,64}$/i.test(note))?.slice('replay-from:'.length);
+  const original = anchorId ? await readHandoff(sessionId, anchorId).catch(() => null) : null;
+  const origin = original?.id === anchorId && original?.sessionId === sessionId ? original : saved;
+  const source = origin.provenance?.sourceConversationId;
   const earlier = !!source && source !== session.conversationId;
   if (earlier && !session.chatIds.includes(source)) return null;
-  const cut = saved.text.lastIndexOf(PLAN_NOTICE_HEAD);
-  const written = (cut >= 0 ? saved.text.slice(0, cut) : saved.text).trim();
+  const written = handoffBriefText(origin);
   if (!written) return null;
-  return { saved, brief: earlier ? `${earlierSummaryNote(saved.createdAt)}\n\n${written}` : written };
+  // A reused brief describes its original context, not the larger journal accumulated
+  // since capture. Keep its original validation baseline; later work is replayed separately.
+  const baseline = {
+    ...(Number.isSafeInteger(origin.sourceTokens) && origin.sourceTokens >= 0 ? { sourceTokens: origin.sourceTokens } : {}),
+    ...(Number.isSafeInteger(origin.sourceEvents) && origin.sourceEvents >= 0 ? { sourceEvents: origin.sourceEvents } : {})
+  };
+  if (!earlier) return { saved, brief: written, ...baseline };
+  const note = earlierSummaryNote(origin.createdAt);
+  // Preserve emergency framing when a previous emergency packet is reused later.
+  const brief = written.startsWith(EMERGENCY_HANDOFF_HEADER)
+    ? EMERGENCY_HANDOFF_HEADER + '\n\n' + note + written.slice(EMERGENCY_HANDOFF_HEADER.length)
+    : note + '\n\n' + written;
+  return { saved, brief, ...baseline };
 }
 
 /** Whether a new chat could start from this saved summary now, open continuations aside. */
@@ -1219,12 +1245,22 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
   if ([...byToken.values()].some((entry) => entry.sessionId === sessionId && isOpen(entry))) return null;
   const usable = await usableSummary(sessionId, handoffId);
   if (!usable) return null;
-  const { saved, brief } = usable;
+  const { saved, brief, sourceTokens, sourceEvents } = usable;
+  // Do not rely only on the older model's account of work. Recover evidence from
+  // after its exact durable handoff event, including user corrections it could not know.
+  const anchorId = saved.notes?.find(note => /^replay-from:[0-9a-z-]{8,64}$/i.test(note))?.slice('replay-from:'.length) ?? saved.id;
+  const replay = await buildHandoffReplayNotice(sessionId, anchorId).catch(() =>
+    '\n\nLater recorded activity could not be loaded. Check history_read before repeating work.');
   // Chat B belongs beside chat A: reuse the Project the abandoned run carried, when it is still known.
   const prior = saved.provenance?.continuationId
     ? [...byToken.values()].find((entry) => handoffContinuationId(entry.token) === saved.provenance?.continuationId)
     : undefined;
-  const opened = await openContinuationNow(sessionId, session.conversationId, false, prior?.project ?? null);
+  // History reconstruction above awaits disk reads. Recheck ownership immediately before
+  // opening: another manual/automatic ticket may have won during those reads.
+  const current = await getSession(sessionId);
+  if (current?.conversationId !== session.conversationId || current.lastHandoffId !== saved.id ||
+      openingBySession.has(sessionId) || [...byToken.values()].some(entry => entry.sessionId === sessionId && isOpen(entry))) return null;
+  const opened = await openContinuationNow(sessionId, session.conversationId, false, prior?.project ?? normalizeProjectId(saved.provenance?.project));
   const entry = byToken.get(opened.token);
   if (!entry || opened.state !== 'awaiting-summary') return null;
   const marked = await withCheckpointLock(entry.token, async () => {
@@ -1235,7 +1271,7 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
     return true;
   });
   if (!marked) return null;
-  const handoff = await attachSummary(entry.token, brief);
+  const handoff = await attachSummary(entry.token, brief, { anchorId, notice: replay, sourceTokens, sourceEvents });
   if (!handoff) {
     await abortContinuationNow(entry.token, 'the saved summary could not be stored again');
     return null;
@@ -1265,7 +1301,7 @@ async function capture(
   // even once the transaction it belonged to has expired or been abandoned. The brief is on
   // disk either way, and telling a retry "no such thing" would be a lie about durable state.
   if (entry.handoff) {
-    if (entry.handoff.text.trim() !== text.trim()) {
+    if (handoffBriefText(entry.handoff) !== text.trim()) {
       logWarn(`continuation ${entry.token.slice(0, 8)} re-captured a different brief; keeping handoff ${entry.handoffId}`);
     }
     try {
@@ -1618,6 +1654,13 @@ async function commitContinuationUnlocked(
   if (!toConversationId || toConversationId === entry.from) {
     return { status: 'rejected', reason: 'the replacement chat is not a distinct conversation' };
   }
+  // A legacy ACK without a message ID may race the exact journal receipt. The
+  // durable receipt, once bound, owns the destination even before the rebind starts.
+  // Retryable keeps a competing ACK from aborting the legitimate continuation.
+  if ((entry.state === 'awaiting-chat' || entry.state === 'claimed') &&
+      entry.destinationSend.state === 'sent' && entry.destinationSend.conversationId !== toConversationId) {
+    return { status: 'retryable', reason: 'the exact replacement message belongs to another conversation' };
+  }
   if (entry.state === 'committed') {
     if (entry.to && entry.to !== toConversationId) {
       return { status: 'rejected', reason: 'the continuation already committed to a different chat' };
@@ -1704,8 +1747,9 @@ export async function commitContinuationResult(
 export async function recoverContinuationFromRecordedBootstrap(
   toConversationId: string,
   messageId: string,
-  recorded: string
-): Promise<ContinuationCommitResult | null> {
+  recorded: string,
+  canAliasRoot = false
+): Promise<(ContinuationCommitResult & { canonicalMessageId?: string }) | null> {
   if (!toConversationId || !messageId || messageId.length > 200 || !recorded) return null;
   const marker = continuationMarkerOf(recorded);
   if (marker?.kind !== 'RESUME') return null;
@@ -1721,6 +1765,30 @@ export async function recoverContinuationFromRecordedBootstrap(
   if ((entry.state === 'committing' || entry.state === 'committed') &&
       entry.to !== toConversationId) {
     return { status: 'rejected', reason: 'another replacement chat already owns the continuation' };
+  }
+  const checkpoint = entry.destinationSend;
+  if ((entry.state === 'committing' || entry.state === 'committed') && checkpoint.state === 'sent' &&
+      checkpoint.conversationId === toConversationId && checkpoint.messageId && checkpoint.messageId !== messageId) {
+    // Text alone cannot distinguish the opening row from a new send with identical text.
+    // Leave uncertain observations to the recorder under their own identity.
+    if (!canAliasRoot) {
+      logInfo('continuation: journal kept a separate message ID — no unversioned root bootstrap evidence');
+      return null;
+    }
+    // The full prompt matched above. Reconcile a commit whose session moved before its
+    // completion record was saved; only confirmed attachment allows the second observation
+    // ID to replay under the checkpoint without replacing its receipt.
+    const outcome = await commitContinuationResult(marker.token, toConversationId);
+    // A replay can join the original commit and receive its fresh result. Confirm the
+    // attachment through the same recovery path before canonicalizing that replay.
+    const confirmed = outcome.status === 'committed'
+      ? await commitContinuationResult(marker.token, toConversationId)
+      : outcome;
+    if (confirmed.status === 'committed') {
+      return { status: 'retryable', reason: 'the recorded resume message is waiting for its destination confirmation' };
+    }
+    if (confirmed.status !== 'already-committed') return confirmed;
+    return { ...outcome, canonicalMessageId: checkpoint.messageId };
   }
   if (!await bindContinuationDestinationMessageNow(marker.token, toConversationId, messageId)) {
     return { status: 'rejected', reason: 'the recorded resume message conflicts with the destination checkpoint' };
@@ -1817,8 +1885,14 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
     'committed',
     'aborted'
   ]);
-  for (const raw of snapshot.entries.slice(0, 32)) {
-    if (!raw) continue;
+  // Never discard unfinished durable transactions merely because many older receipts exist.
+  const terminal = snapshot.entries.filter(raw => raw && (raw.state === 'committed' || raw.state === 'aborted'))
+    .sort((a, b) => (b.touchedAt ?? b.openedAt) - (a.touchedAt ?? a.openedAt)).slice(0, 32);
+  const unfinished = snapshot.entries.filter(raw => raw && raw.state !== 'committed' && raw.state !== 'aborted');
+  const retained = new Set([...unfinished, ...terminal]);
+  // Preserve the original journal order for projection replay and per-session ownership.
+  for (const raw of snapshot.entries) {
+    if (!raw || !retained.has(raw)) continue;
     // The retention window scales with the same per-ticket deadline the live sweep uses:
     // a Pro brief still inside its longer writing clock must survive a restart within it
     // rather than vanish silently at twice the ordinary TTL.
@@ -1832,7 +1906,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       !validStates.has(raw.state) ||
       !Number.isFinite(raw.openedAt) ||
       ((raw.state === 'committed' || raw.state === 'aborted') && now - lastTouchedAt >= retentionMs) ||
-      (raw.automatic !== true && now - lastTouchedAt >= retentionMs)
+      (raw.state !== 'committing' && raw.automatic !== true && now - lastTouchedAt >= retentionMs)
     ) {
       continue;
     }
@@ -1951,6 +2025,9 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
         }
         publishCommittedProjection(entry, entry.to, 'recovery');
         await retireCommittedSchedule(entry);
+        // A newly repaired commit gets a fresh duplicate-ACK receipt window. Do not
+        // renew already-committed receipts on every startup.
+        if (entry.state === 'committing') entry.touchedAt = now;
         entry.state = 'committed';
         entry.error = null;
         logInfo(`continuation ${entry.token.slice(0, 8)} recovered after durable commit`);

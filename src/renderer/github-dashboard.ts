@@ -24,7 +24,7 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
   let project: LocalProject | undefined, epoch = 0, busy = false, loadedAccount: number | undefined;
   let contextView: HTMLElement | undefined;
   const accountMatches = () => !!project && accountId() !== undefined &&
-    (!project.githubCli || project.githubCli.accountId === accountId());
+    (!(project.githubCli ?? project.githubNative) || (project.githubCli ?? project.githubNative)?.accountId === accountId());
   const canManage = () => accountMatches() && !!project?.githubCli;
   const update = () => {
     const id = accountId();
@@ -35,8 +35,9 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
     browser.disabled = !project || !api.githubCliDashboardOpen;
     for (const control of content.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('[data-github-management]'))
       control.disabled = busy || !canManage();
-    if (project?.githubCli && id !== undefined && !accountMatches())
+    if ((project?.githubCli ?? project?.githubNative) && id !== undefined && !accountMatches())
       status.textContent = t('GitHub account changed. Reconnect this project to continue.');
+    else if (accountMatches() && status.textContent === t('GitHub account changed. Reconnect this project to continue.')) status.textContent = '';
     // Expanding the dashboard is an explicit read request. No periodic dashboard polling.
     if (panel.open && !refresh.disabled && loadedAccount === undefined) void load();
   };
@@ -156,6 +157,11 @@ export function initGitHubDashboard(api: Partial<AppApi>, accountId: () => numbe
       if (epoch !== version || project?.id !== selected.id || accountId() !== id) return;
       if (!result.ok) { status.textContent = t(result.error); return; }
       status.textContent = result.data.repository.name + ' · ' + result.data.repository.defaultBranch + ' · ' + new Date(result.data.checkedAt).toLocaleTimeString();
+      if (!selected.githubCli) {
+        const hint = document.createElement('p');
+        hint.textContent = t('Connect this project to GitHub CLI to enable workflow controls and development context.');
+        content.append(hint);
+      }
       if (canManage() && (api.githubCliSetContext || api.githubCliClearContext)) {
         contextView = document.createElement('div'); content.append(contextView); renderContext();
       }

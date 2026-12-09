@@ -2391,7 +2391,7 @@ export interface ChatObservation {
   fiberConversationId?: string;
   outcome?: TurnOutcome;
   /** Thinking failed closes input; stream_gone only files a recoverable transport episode. */
-  reason?: 'thinking_failed' | 'stream_gone' | 'conversation_length';
+  reason?: 'thinking_failed' | 'stream_gone' | 'conversation_length' | 'recorder_stalled';
   hardLimitProject?: string | null;
   /** On `turn_end`: a message sent into the running answer ended this turn and the response went on (#1301). */
   continued?: true;
@@ -3136,7 +3136,7 @@ async function recordChatObservationsNow(
         await appendEvent(sessionId, {
           ...base,
           kind: 'chat_error',
-          ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' || item.reason === 'conversation_length' ? { reason: item.reason } : {}),
+          ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' || item.reason === 'conversation_length' || item.reason === 'recorder_stalled' ? { reason: item.reason } : {}),
           ...(item.reason === 'conversation_length' ? { conversationId, hardLimitProject: item.hardLimitProject ?? null } : {}),
           ...(typeof item.recoverable === 'boolean' ? { recoverable: item.recoverable } : {}),
           ...(typeof item.blocking === 'boolean' ? { blocking: item.blocking } : {}),
@@ -3520,13 +3520,14 @@ export async function closeConversation(conversationId: string, dismissBrowserRe
  * appending into a session that has moved; without the mapping its next observation starts
  * a fresh session of its own, which is the honest outcome.
  *
- * Pure map work and total, because the commit calls it only once the durable session write
- * has landed and nothing after that point is allowed to fail.
+ * Recovery can publish the move again after its durable completion write failed. If B
+ * already has this session's recorder, preserve B's own turns and page identities.
+ * Only initialize when B does not already have that recorder.
  */
 export function rebindConversation(sessionId: string, fromConversationId: string, toConversationId: string): void {
   const previous = conversations.get(fromConversationId);
   if (previous?.sessionId === sessionId) conversations.delete(fromConversationId);
-  conversations.set(toConversationId, {
+  if (conversations.get(toConversationId)?.sessionId !== sessionId) conversations.set(toConversationId, {
     conversationId: toConversationId,
     sessionId,
     turnStartedAt: null,

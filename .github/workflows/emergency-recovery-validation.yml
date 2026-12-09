@@ -49,6 +49,8 @@ jobs:
             files: test/continuation.test.ts test/handoff-answer-recovery.test.ts test/recorded-handoff-recovery.test.ts test/prompt-watches.test.ts
           - group: updater
             files: test/fork-releases.test.ts test/update.test.ts
+          - group: recorder
+            files: test/content-script.test.ts
           - group: browser
             files: test/chatgpt-dom-input.test.ts test/extension.test.ts test/firefox-extension-package.test.ts test/project-compact-send.test.ts
     steps:
@@ -62,3 +64,22 @@ jobs:
       - run: npm ci
       - run: npm run rg
       - run: npx vitest run --maxWorkers=1 ${{ matrix.files }}
+
+  process-restart:
+    if: github.event_name == 'workflow_dispatch'
+    name: Isolated Electron handoff restart and resumed work
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Execute isolated restart acceptance (no provider credentials)
+        run: node scripts/verify-handoff-restart.mjs
+      - name: Execute isolated stall and durable Continue acceptance (synthetic provider)
+        run: node scripts/verify-handoff-restart.mjs --stall
