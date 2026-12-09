@@ -619,7 +619,7 @@ async function load(): Promise<InputEntry[]> {
     if (row.scheduled && row.scheduledPickupSince !== undefined) row = { ...row, scheduledPickupSince: undefined };
     if (!row.scheduled || row.scheduled.completionWatch) return row;
     const occurrence = legacyCompletions.get(row.id);
-    if (occurrence?.sessionId === row.sessionId && occurrence.watchId === row.scheduled.scheduleId && canPromoteCompletion(row)) {
+    if (occurrence && occurrence.sessionId === row.sessionId && occurrence.watchId === row.scheduled.scheduleId && canPromoteCompletion(row)) {
       scheduledRoutingChanged = true; completionRepaired++;
       return promoteCompletion(row);
     }
@@ -1765,7 +1765,7 @@ async function matchesGitHubWatchProof(row: InputEntry, proof: GitHubWatchProof 
 }
 
 /** Authorize a native Stop of the exact active turn, not a Send. A completion
- * may steer while tools run, but may not cancel a running tool or approval. */
+ * must wait for executing tools and approval cards, for both steering and Stop. */
 export async function authorizeCompletionInterrupt(id: string, owner: string, conversationId: string, turnId: string,
   bridgeCurrent: () => boolean, recheck = false): Promise<boolean> {
   const githubProof = await githubWatchProof(id);
@@ -1819,7 +1819,10 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
     const current = await load();
     const row = current.find(row => row.id === id && row.owner === owner && row.state === 'browser' && row.conversationId === conversationId);
     if (!row || row.sendAuthorizedAt !== undefined || companionOf(current, row)) return false;
-    if (row.scheduled?.completionWatch && !completionCurrent()) return false;
+    if (row.scheduled?.completionWatch && !completionCurrent()) {
+      if (row.requiresAuthorization) await commit(current.map(entry => entry === row ? releaseCompletionClaim(entry, 'Browser or active work changed before Send.') : entry));
+      return false;
+    }
     if (row.scheduled && row.sessionId && hasPendingUserInput(current, row.sessionId)) {
       // Authored work can arrive after this scheduled row was claimed. The claim
       // has no Send authority yet, so release the same UUID and let user work go first.

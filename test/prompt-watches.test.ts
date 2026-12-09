@@ -71,6 +71,20 @@ it('polls GitHub silently, prompts the exact chat once on completed, and survive
   expect(queued).toHaveLength(1);
 });
 
+it('identifies legacy pending and already queued one-shot occurrences, but never intervals', async () => {
+  const { watches, deps, queued } = await setup();
+  const start = 1_700_000_000_000;
+  const signal = await watches.createPromptWatch(SESSION, { kind: 'signal', label: 'legacy', prompt: 'Resume' }, start);
+  await watches.createPromptWatch(SESSION, { kind: 'interval', prompt: 'Recurring', everyMinutes: 1 }, start);
+  await watches.completePromptWatch(SESSION, signal.id, 'success', start);
+  const before = await watches.pendingCompletionOccurrences();
+  expect([...before.values()]).toEqual([{ sessionId: SESSION, watchId: signal.id }]);
+  await watches.runDuePromptWatches(start + 60_000, deps);
+  expect(queued).toHaveLength(2);
+  const after = await watches.pendingCompletionOccurrences();
+  expect([...after.entries()]).toEqual([...before.entries()]);
+});
+
 it('keeps a deterministic event after an uncertain enqueue instead of sending twice', async () => {
   const { watches, deps, inputs, queued } = await setup();
   const start = 1_700_000_000_000;

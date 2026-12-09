@@ -779,13 +779,13 @@ describe('desktop input delivery and helper ownership', () => {
     expect(live.sent.filter(message => message.ack)).toHaveLength(change === 'accepted' ? 1 : 0);
     if (change === 'draft') expect(composerText(live.document)).toBe('My own draft');
   });
-  it.each(['steer', 'stop', 'denied', 'draft', 'approval', 'late-final'] as const)('delivers a one-shot completion with exact native authority (%s)', async scenario => {
+  it.each(['steer', 'stop', 'denied', 'draft', 'approval', 'late-final', 'manual-stop', 'check-denied', 'stop-timeout'] as const)('delivers a one-shot completion with exact native authority (%s)', async scenario => {
     let directTurn: { id: string; startedAt: number };
     let terminal = false;
     live = await nonProHarness(`https://chatgpt.com/c/${chatA}`, {
       desktop_input: message => {
         if (message.completionInterrupt) {
-          if (message.completionInterruptPhase) return { ok: true, data: { ok: true } };
+          if (message.completionInterruptPhase) return { ok: true, data: { ok: !(scenario === 'check-denied' && message.completionInterruptPhase === 'check') } };
           if (scenario === 'approval') {
             const card = live!.document.createElement('div');
             card.setAttribute('data-codex-approval-surface', 'true');
@@ -794,6 +794,7 @@ describe('desktop input delivery and helper ownership', () => {
             live!.document.body.append(card);
           }
           if (scenario === 'late-final') terminal = true;
+          if (scenario === 'manual-stop') { live!.trustedClick(live!.document.querySelector('[data-testid="stop-button"]')!); stopGenerating(live!.document); live!.hook.observe(); }
           return { ok: true, data: { ok: scenario !== 'denied' } };
         }
         if (message.authorize || message.ack || message.fail) return { ok: true, data: { ok: true } };
@@ -832,12 +833,12 @@ describe('desktop input delivery and helper ownership', () => {
     });
     const stop = live.document.querySelector('[data-testid="stop-button"]')!;
     Object.defineProperty(stop, 'getClientRects', { value: () => [{ width: 32, height: 32 }] });
-    const stops = vi.fn(() => { stopGenerating(live!.document); actions.append(send); live!.hook.observe(); });
+    const stops = vi.fn(() => { if (scenario !== 'stop-timeout') { stopGenerating(live!.document); actions.append(send); live!.hook.observe(); } });
     stop.addEventListener('click', stops);
     if (scenario !== 'steer') send.remove();
     if (scenario === 'draft') live.document.querySelector('#prompt-textarea')!.textContent = 'My own draft';
     await live.runtimeMessage({ type: 'clf-desktop-input', id: inputId, conversationId: chatA, directTurn });
-    expect(stops).toHaveBeenCalledTimes(scenario === 'stop' ? 1 : 0);
+    expect(stops).toHaveBeenCalledTimes(['stop', 'stop-timeout'].includes(scenario) ? 1 : 0);
     expect(sends()).toBe(['steer', 'stop'].includes(scenario) ? 1 : 0);
     expect(live.sent.filter(message => message.ack)).toHaveLength(['steer', 'stop'].includes(scenario) ? 1 : 0);
     if (scenario === 'draft') expect(composerText(live.document)).toBe('My own draft');

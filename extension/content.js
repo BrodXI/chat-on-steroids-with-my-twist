@@ -14397,9 +14397,11 @@
       // One-shot completion watches may steer the current response. When ChatGPT
       // exposes only Stop, request permission on this exact durable input claim
       // and native turn. Never use this path for recurring schedules or drafts.
-      let completionStopped = false;
+      let completionStopped = input.scheduled?.completionWatch === true && input.completionInterrupt?.clicked === true &&
+        input.completionInterrupt.conversationId === target && input.completionInterrupt.turnId === stoppedEnd?.turnId && !CLF_DOM.generating();
       const completionPageReady = () => input.scheduled?.completionWatch !== true ||
-        (pendingTools === 0 && !approvalHolding() && !nativeBusy && !job?.busy && (!stopRequestedAt || completionStopped));
+        (pendingTools === 0 && !approvalHolding() && !nativeBusy && !job?.busy && (!stopRequestedAt || completionStopped) &&
+          !CLF_DOM.errors().some(error => error.blocking === true));
       const stopForCompletion = async () => {
         if (input.scheduled?.completionWatch !== true || !message.directTurn || !sourceUser) return false;
         const safe = (ownStop = false) => onTarget() && (ownStop || !stopRequestedAt) && turnId === sourceTurn &&
