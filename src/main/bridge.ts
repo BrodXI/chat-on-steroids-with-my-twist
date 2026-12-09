@@ -9819,6 +9819,16 @@ async function assistantRepairCurrent(conversationId: string, repair: Repair): P
   const [start] = question ? [] : await readRecentEvents(repair.sessionId, 1, { kinds: ['turn_start'] });
   const key = question ? `user:${question.messageId}` : `turn:${start?.turnId ?? 'page'}`;
   if (key !== source.key) return false;
+  // The existing durable Continue row is also proof of a confirmed error reload.
+  // After a process restart, the volatile turnRepairSpent map is empty; replaying
+  // the same stall must not earn another reload while that exact obligation lives.
+  if (source.recorderStall && repair.state !== 'done') {
+    const receipts = (await listInputs()).filter(row => row.sessionId === repair.sessionId &&
+      row.recovery?.questionId === source.key.slice(5) && row.recovery?.postReloadError === true &&
+      row.recovery?.episode?.startsWith('assistant-error:'));
+    if (receipts.some(row => row.sendAuthorizedAt !== undefined ||
+        (lastAttributedCallAt.get(conversationId) ?? 0) <= row.createdAt)) return false;
+  }
   // A full answer first revealed after the failure retires the repair immediately.
   // An error originally filed for an already-completed stuck composer still owns its reload.
   if (!source.completed && await readCompletedFinal(repair.sessionId, conversationId, source.turnId)) return false;

@@ -79,3 +79,5 @@ jobs:
       - run: npm ci
       - name: Execute isolated restart acceptance (no provider credentials)
         run: node scripts/verify-handoff-restart.mjs
+      - name: Execute isolated stall and durable Continue acceptance (synthetic provider)
+        run: node scripts/verify-handoff-restart.mjs --stall
