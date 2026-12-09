@@ -10431,22 +10431,25 @@
   function currentRecorderStall() {
     try {
       if (!alive || !conversationId || CLF_DOM.conversationId() !== conversationId ||
-          !turnId || !stallReported || stopRequestedAt || CLF_DOM.approvalWaiting() ||
-          CLF_DOM.generating() || pendingTools > 0 || nativeBusy || desktopInputBusy || job?.busy ||
-          fiberTerminalMessageId || Date.now() - lastChangeAt <= STALL_MS || deliberateTurnLive() ||
-          !openedUserMessageId || CLF_DOM.messages().filter(userMessagePresent).at(-1)?.id !== openedUserMessageId) return false;
-      // A final can arrive after finishGeneration('stalled'). The existing reader
-      // refreshes before the repair check; do not mistake that final for partial prose.
+          !turnId || !openedUserMessageId) return 'unknown';
+      const question = CLF_DOM.messages().filter(userMessagePresent).at(-1)?.id;
+      if (!question) return 'unknown';
+      if (question !== openedUserMessageId || stopRequestedAt || fiberTerminalMessageId) return 'resolved';
       const latest = CLF_DOM.turns().at(-1);
       if (latest?.role === 'assistant') {
         const native = fiberTurnFor(latest);
-        // Unknown ownership, native terminal proof or unfinished native tool activity
-        // cannot establish a quiet broken page. The ordinary silence owner can recheck.
-        if (!native || native.conversationId !== conversationId || native.endMessageId ||
-            native.terminalWithoutFinal || (native.calls || []).some(call => !call.answered)) return false;
+        if (!native || native.conversationId !== conversationId) return 'unknown';
+        if (native.endMessageId || native.terminalWithoutFinal) return 'resolved';
+        if ((native.calls || []).some(call => !call.answered)) return 'held';
       }
-      return true;
-    } catch { return false; }
+      if (CLF_DOM.approvalWaiting() || pendingTools > 0 || nativeBusy || desktopInputBusy || job?.busy) return 'held';
+      // A real transport failure must not be mistaken for a resolved stall.
+      if (currentAssistantError()) return 'transport-error';
+      if (CLF_DOM.generating() || deliberateTurnLive()) return 'held';
+      if (!stallReported) return turnProgressSource && turnProgressSource !== 'adopted' ? 'resolved' : 'unknown';
+      if (Date.now() - lastChangeAt <= STALL_MS) return 'held';
+      return 'stalled';
+    } catch { return 'unknown'; }
   }
 
   /**
@@ -13934,8 +13937,8 @@
     if (!current()) return { safe: false, why: 'page-changed' };
     if (stopRequestedAt) return { safe: false, why: 'stop-requested' };
     const source = currentAssistantTurn();
-    if (source) await refreshFiber({ pageTurnId: source.id, pageTurn: source.node || source.nodes?.[0] });
-    await flush();
+    const nativeRead = source ? await refreshFiber({ pageTurnId: source.id, pageTurn: source.node || source.nodes?.[0] }) : true;
+    const journalFlushed = await flush();
     const questionId = CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id ?? null;
     const expected = message.expected;
     // Which part moved since the first check, and for progress what moved it, so a refused
@@ -13946,7 +13949,8 @@
       [desktopInputBusy, 'sending'], [nativeBusy, 'page-busy'], [job?.busy, 'compaction'], [draft(), 'draft'],
       [changed, 'changed']],
     { revision: turnProgressRevision, turnId, questionId,
-      ...(message.verifyRecorderStall === true ? { recorderStalled: currentRecorderStall() } : {}),
+      ...(message.verifyRecorderStall === true ? { recorderStallState: journalFlushed &&
+        (CLF_DOM.turns().at(-1)?.role !== 'assistant' || nativeRead) ? currentRecorderStall() : 'unknown' } : {}),
       ...(changed ? { changed, ...(changed === 'progress' && turnProgressSource ? { progressBy: turnProgressSource } : {}) } : {}) });
   }
 
@@ -15233,7 +15237,7 @@
           // Historical failed turns can remain mounted in the DOM and must not authorize a
           // reload of a newer response.
           assistantError,
-          recorderStalled: currentRecorderStall(),
+          recorderStalled: stallReported && currentRecorderStall() === 'stalled',
           recorderVersion: RECORDER_VERSION,
           runId: RUN_ID,
           conversationId,

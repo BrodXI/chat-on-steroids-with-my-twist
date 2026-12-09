@@ -98,12 +98,13 @@ async function seed() {
   const verdict = vm.runInNewContext(content.slice(start, content.indexOf('\n  }', start) + 4) + '\ncurrentRecorderStall', {
     alive: true, conversationId: CHAT, turnId: turn, stallReported: true, stopRequestedAt: 0,
     lastChangeAt: 1, STALL_MS: 600_000, Date: { now: () => 700_001 }, openedUserMessageId: question,
-    deliberateTurnLive: () => false, userMessagePresent: () => true, pendingTools: 0, nativeBusy: false,
+    deliberateTurnLive: () => false, currentAssistantError: () => false, turnProgressSource: 'page-text',
+    userMessagePresent: () => true, pendingTools: 0, nativeBusy: false,
     desktopInputBusy: false, job: null, fiberTerminalMessageId: null,
     CLF_DOM: { conversationId: () => CHAT, generating: () => false, approvalWaiting: () => false,
       turns: () => [{ role: 'user' }], messages: () => [{ id: question }] }, fiberTurnFor: () => null
   });
-  assert.equal(verdict(), true);
+  assert.equal(verdict(), 'stalled');
   const worker = (await fs.readFile('extension/background.js', 'utf8')).replace(/\r\n/g, '\n');
   const tab = { id: 76, url: 'https://chatgpt.com/c/' + CHAT };
   const perform = vm.runInNewContext(worker.slice(worker.indexOf('async function performBrowserRepairs('),
@@ -112,8 +113,8 @@ async function seed() {
     conversationFromUrl: () => CHAT, conversationForTab: () => CHAT,
     createChatTab: () => { throw Error('Unexpected duplicate tab'); },
     call, tabReply: async (_id: number, message: { type: string }) => message.type === 'clf-page-status'
-      ? { ok: true, conversationId: CHAT, streaming: false, assistantError: false, recorderStalled: verdict() }
-      : { safe: true, revision: 1, turnId: turn, questionId: question, recorderStalled: verdict() },
+      ? { ok: true, conversationId: CHAT, streaming: false, assistantError: false, recorderStalled: verdict() === 'stalled' }
+      : { safe: true, revision: 1, turnId: turn, questionId: question, recorderStallState: verdict() },
     chrome: { tabs: { query: async () => [tab], get: async () => tab, update: async () => {},
       reload: async () => writeOnce('reload.json', { count: 1, token: repair.token }) } },
     CHATGPT_TAB_URLS: ['https://chatgpt.com/*']

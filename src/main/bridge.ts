@@ -12667,12 +12667,16 @@ async function failRepairAttempt(
     // ChatGPT recovered by itself and is answering: the page keeps the reload for after the answer
     // instead of ending it. Nothing failed, so it is neither a warning nor a "Reload failed" row.
     const streaming = why === 'streaming';
+    const stallUnverified = why === 'stall-unverified' && repair.reason === 'assistant-error';
+    const stallHeld = why === 'stall-held' && repair.reason === 'assistant-error';
     const heldByApproval = repair.reason === 'unattributed' && streaming && approval;
     if (heldByApproval) {
       // The pre-navigation page check can see the card before the next activity poll.
       await noteApprovalCard(conversationId, true, repair.sessionId, approvalWaitDeps);
       if (repairsInFlight.get(conversationId) !== repair) return;
       logInfo(`bridge: holding the unattributed refresh for ${conversationId}: ChatGPT's tool approval card is waiting for the user`);
+    } else if (stallUnverified || stallHeld) {
+      if (!repair.awaitingStream) logInfo(`bridge: recorder stall recovery for ${conversationId} waits for fresh safe page proof`);
     } else if (streaming) {
       if (!repair.awaitingStream)
         logInfo(`bridge: ChatGPT is answering again in ${conversationId}; the ${repair.reason} repair waits until it finishes`);
@@ -12686,10 +12690,12 @@ async function failRepairAttempt(
       const detail = why && Object.hasOwn(REPAIR_FAIL_REASONS, why) ? `: ${REPAIR_FAIL_REASONS[why]}${exact ? ` — ${exact}` : ''}` : '';
       logWarn(`bridge: the browser reported failed ${repair.reason} recovery for ${conversationId} (${action ?? 'action unspecified'}${detail})`);
     }
-    repair.awaitingStream = streaming && !heldByApproval;
+    repair.awaitingStream = (streaming && !heldByApproval) || stallUnverified || stallHeld;
     await updateRepairProgress(
       conversationId,
       repair,
+      stallUnverified ? 'Stall recovery waits for a readable, unchanged page; nothing was reloaded.' :
+      stallHeld ? 'Stall recovery waits for active work or a draft to clear; nothing was reloaded.' :
       heldByApproval ? APPROVAL_REPAIR_DEFERRED_TEXT : streaming
         ? repair.attribution ? 'Not reloaded: ChatGPT is answering.' : 'ChatGPT is answering again; recovery waits until it finishes.'
         : `${action === 'reopened' ? 'Reopen' : action === 'resumed' ? 'Resume' : 'Reload'} failed while ${repairPurpose(repair).during}${repair.attribution ? '.' : '; will retry.'}`
@@ -12704,6 +12710,17 @@ async function failRepairAttempt(
     // Two real browser action failures (or the single terminal attribution attempt)
     // make this a recovery that cannot presently be carried out. Bring the exact tab
     // forward, but never turn that presentation into another reload or automatic Send.
+    if (stallUnverified || stallHeld) {
+      const tries = stallUnverified ? (repair.foregroundFailures = (repair.foregroundFailures ?? 0) + 1) : 0;
+      repair.notBefore = Math.max(repair.notBefore, Date.now() + (tries > 2 ? browserPickupDelay(tries - 3) : NAVIGATION_RECOVERY_COOLDOWN_MS));
+      if (tries >= 2) forceOpenStalledWorkTabOnce(conversationId, repair.sessionId,
+        `repair:${repair.sessionId}:${repair.episode}`, 'recovery-failed', () => repairsInFlight.get(conversationId) === repair);
+      if (tries >= BROWSER_PICKUP_ATTEMPT_LIMIT) {
+        repair.state = 'done'; repair.claimed = false;
+        await updateRepairProgress(conversationId, repair, 'Stopped trying to recover this chat: the browser could not prove the stalled source was safe to reload. Open ChatGPT to inspect it.');
+        return;
+      }
+    }
     if (why === 'error') {
       repair.foregroundFailures = (repair.foregroundFailures ?? 0) + 1;
       if (repair.foregroundFailures >= (repair.reason === 'unattributed' ? 1 : 2)) {

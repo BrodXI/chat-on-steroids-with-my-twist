@@ -4165,36 +4165,40 @@ async function performBrowserRepairs(repairs, policy) {
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=other-chat`);
           continue;
         }
-        // A recorder stall is distinct from a native transport error. Never let
-        // its local timer override a visible stream or an approval card.
-        const stalled = reason === 'assistant-error' && status?.ok === true &&
-          status.recorderStalled === true && status.streaming === false && status.approval !== true;
+        // A quiet recorder is not authority to interrupt a native stream.
         if (status?.ok === true && (status.approval === true ||
             (status.streaming === true &&
-              (reason !== 'assistant-error' || stallQuestionId || status.assistantError === false)))) {
-          // Not a failure: ChatGPT is answering, and the app says so instead of "Reload failed".
+              (reason !== 'assistant-error' || status.assistantError === false)))) {
           await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=streaming${status.approval === true ? '&approval=1' : ''}`);
           continue;
         }
-        if (reason === 'assistant-error' && (stallQuestionId ||
-            (status?.ok === true && status.assistantError === false))) {
-          // New stall notices carry their exact authored question. Older reports
-          // may use the same page proof, but neither can bypass the claimed source.
-          if (!stalled || !checkedSource || (stallQuestionId && checkedSource.questionId !== stallQuestionId)) {
-            await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
-            continue;
-          }
-          // Status was read after the ordinary two-phase claim. Recheck the same
-          // question, progress revision, drafts and fresh native final once more
-          // before navigation. A disappearing or unreadable proof is not authority.
+        if (reason === 'assistant-error' && (stallQuestionId || status?.recorderStalled === true)) {
+          const defer = why => call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=${why}`);
+          const preserve = () => call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
+          if (!status?.ok || !checkedSource || !checkedSource.questionId) { await defer('stall-unverified'); continue; }
+          if (stallQuestionId && checkedSource.questionId !== stallQuestionId) { await preserve(); continue; }
+          // Unknown or busy proof is not successful recovery. Recheck the exact
+          // question, native final, progress and draft immediately before reload.
           const proof = await tabReply(target.id, { type: 'clf-repair-check', conversationId,
-            expected: checkedSource, verifyRecorderStall: true }, documentId ? { documentId } : undefined);
-          if (proof?.safe !== true || proof.recorderStalled !== true ||
-              proof.questionId !== checkedSource.questionId || proof.turnId !== checkedSource.turnId ||
-              proof.revision !== checkedSource.revision) {
-            await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
+            expected: checkedSource, verifyRecorderStall: true,
+            ...(Array.isArray(ownSent) ? { ownSent } : {}) }, documentId ? { documentId } : undefined);
+          if (!proof || proof.safe !== true) {
+            if (proof?.why === 'changed' && ['question', 'turn', 'progress'].includes(proof.changed)) await preserve();
+            else await defer(proof && ['draft', 'tool-running', 'sending', 'page-busy', 'compaction'].includes(proof.why)
+              ? 'stall-held' : 'stall-unverified');
             continue;
           }
+          if (proof.questionId !== checkedSource.questionId || proof.turnId !== checkedSource.turnId ||
+              proof.revision !== checkedSource.revision || proof.recorderStallState === 'resolved') {
+            await preserve(); continue;
+          }
+          if (proof.recorderStallState !== 'stalled' && proof.recorderStallState !== 'transport-error') {
+            await defer(proof.recorderStallState === 'held' ? 'stall-held' : 'stall-unverified');
+            continue;
+          }
+        } else if (reason === 'assistant-error' && status?.ok === true && status.assistantError === false) {
+          await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=preserved`);
+          continue;
         }
       }
       if (target && reason === 'silence' && continueFollows) {
