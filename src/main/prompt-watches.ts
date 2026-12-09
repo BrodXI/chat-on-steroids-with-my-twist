@@ -59,7 +59,7 @@ export interface WatchInputSnapshot {
   deliveryProof?: 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
   deliveredAt?: number;
   sendAuthorizedAt?: number;
-  scheduled?: { completionWatch?: true };
+  scheduled?: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true };
 }
 
 export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null; runAttempt?: number };
