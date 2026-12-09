@@ -5,18 +5,21 @@ on:
     paths: ['.github/workflows/cos-sync-v2159.yml']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   inspect:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: a7bd77d596d12578d3bef5aa8f6e11511065a73f
           fetch-depth: 0
           persist-credentials: false
-      - name: Inspect pinned three-way integration
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Integrate pinned three-way delta
         shell: bash
         run: |
           set -euo pipefail
@@ -37,15 +40,103 @@ jobs:
           cat "$RUNNER_TEMP/merge.txt"
           tree=$(head -n1 "$RUNNER_TEMP/merge.txt")
           test "$(git cat-file -t "$tree")" = tree
-          echo 'Upstream changes:'
-          git diff --stat "$base" "$upstream"
-          echo 'Fork changes:'
-          git diff --stat "$base" "$ours"
-          echo 'Maximum length handling in fork:'
-          git grep -n -i -E 'maximum length|maximum.length|context.limit|conversation.limit' "$ours" -- extension src/main/session src/shared src/renderer/chat-error.ts test/recorded-handoff-recovery.test.ts | cut -c1-350 | head -n 100 || true
-          echo 'Conflicts (excluding locale catalogs):'
-          sed -n 's/^CONFLICT (content): Merge conflict in //p' "$RUNNER_TEMP/merge.txt" | while IFS= read -r path; do
-            case "$path" in src/renderer/locales/*|extension/_locales/*) continue;; esac
-            echo "===== $path ====="
-            git show "$tree:$path" | grep -n -B 8 -A 8 -E '^<<<<<<< |^=======$|^>>>>>>> ' | head -n 250 || true
-          done
+          export BASE="$base" OURS="$ours" UPSTREAM="$upstream" MERGE_TREE="$tree"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/merge-index"
+          git read-tree "$tree"
+          python3 - <<'PY'
+          import os, json, re, subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          base, ours, upstream, tree = (os.environ[k] for k in ('BASE','OURS','UPSTREAM','MERGE_TREE'))
+          conflicts = re.findall(r'^CONFLICT \(content\): Merge conflict in (.+)$', Path(os.environ['RUNNER_TEMP'], 'merge.txt').read_text(), re.M)
+          locales = [f'src/renderer/locales/{x}.json' for x in ['de','es','fr','ja','ko','pt-BR','pt-PT','ru','tr','vi','zh-CN','zh-TW']]
+          expected = set(locales + ['THIRD-PARTY-NOTICES.txt','extension/chatgpt-dom.js','extension/content.js','src/shared/goal.ts','test/chatgpt-dom-input.test.ts','test/packaging.test.ts'])
+          assert set(conflicts) == expected, conflicts
+          def read(ref, path):
+              return git('show', f'{ref}:{path}').decode()
+          def put(path, data):
+              sha = subprocess.check_output(['git','hash-object','-w','--stdin'], input=data.encode()).decode().strip()
+              git('update-index','--cacheinfo',f'100644,{sha},{path}')
+          missing = object()
+          for path in locales:
+              b,o,t = [json.loads(read(ref,path)) for ref in (base,ours,upstream)]
+              merged = {}
+              for key in dict.fromkeys([*o,*t,*b]):
+                  bv,ov,tv = [d.get(key,missing) for d in (b,o,t)]
+                  if ov == tv or tv == bv: value=ov
+                  elif ov == bv: value=tv
+                  else: raise ValueError((path,key,ov,tv))
+                  if value is not missing: merged[key]=value
+              put(path,json.dumps(merged,ensure_ascii=False,indent=2)+'\n')
+          marker = re.compile(r'^<<<<<<< '+ours+r'\n(.*?)^=======\n(.*?)^>>>>>>> '+upstream+r'\n',re.M|re.S)
+          def resolve(path, fn):
+              data=read(tree,path)
+              data,n=marker.subn(lambda m:fn(m[1],m[2]),data)
+              assert n == 1,(path,n)
+              assert not re.search(r'^<<<<<<< |^>>>>>>> ',data,re.M),path
+              put(path,data)
+              return data
+          def dom(o,t):
+              assert 'function conversationLengthNode' in o and 'function maximumLengthNotice' in t
+              t=re.sub(r'^  const MAXIMUM_LENGTH_NOTICE = .*;\n','',t,flags=re.M)
+              t=t.replace('MAXIMUM_LENGTH_NOTICE.test(notice)','conversationLengthFailure(notice)')
+              t=t.replace('!displayed(button) || onKeptPage(button)', '!conversationLengthNode(button)')
+              t=t.replace('if (!displayed(node) || !value.endsWith(label)) continue;', 'if (!conversationLengthNode(node) || !value.endsWith(label)) continue;')
+              return o+'  }\n'+t
+          data=resolve('extension/chatgpt-dom.js',dom)
+          card_start=data.index('      // Each visible card is its own occurrence')
+          card_end=data.index('      for (const turn of turns())',card_start)
+          cards=data[card_start:card_end].replace('recoverable: false });', "recoverable: false, reason: 'conversation_length' });")
+          assert "reason: 'conversation_length'" in cards
+          data=data[:card_start]+data[card_end:]
+          alert_start=data.index('      for (const node of document.querySelectorAll(\'[role="alert"]\')) {',data.index('  function errors()'))
+          data=data[:alert_start]+cards+data[alert_start:]
+          old="if (conversationLengthFailure(value) && conversationLengthNode(node)) {"
+          assert data.count(old)==1
+          data=data.replace(old,old+"\n          if (out.some(error => error.reason === 'conversation_length' && (error.node.contains(node) || node.contains(error.node)))) continue;")
+          put('extension/chatgpt-dom.js',data)
+          def content(o,t):
+              assert 'destinationMessageId: acceptedBootstrap.messageId' in o and 'waitForCheckpoint' in t
+              old="const report = { type: 'ack', id: boot.id, status: 'sent', conversationId: found, agent, client: RUN_ID };"
+              new="const report = { type: 'ack', id: boot.id, status: 'sent', conversationId: found, agent, client: RUN_ID,\n      ...(boot.type === 'resume' && acceptedBootstrap ? { destinationMessageId: acceptedBootstrap.messageId } : {}) };"
+              assert t.count(old)==1
+              return t.replace(old,new)
+          resolve('extension/content.js',content)
+          def goal(o,t):
+              assert 'Core prompt_watch' in o and 'only the user can take' in t
+              return o.splitlines(keepends=True)[0]+''.join(t.splitlines(keepends=True)[1:])
+          resolve('src/shared/goal.ts',goal)
+          resolve('test/chatgpt-dom-input.test.ts',lambda o,t: '  clearResumeResidue(): boolean;\n'+o)
+          resolve('test/packaging.test.ts',lambda o,t: o.replace('releaseTargets }','releaseTargets, verifyShards }'))
+          # The notices are generated from the integrated dependency graph below.
+          put('THIRD-PARTY-NOTICES.txt',read(ours,'THIRD-PARTY-NOTICES.txt'))
+          # Workflow modifications require the authenticated caller; keep the existing
+          # workflow in this commit and apply the exact upstream change separately.
+          for path in ['.github/workflows/release.yml']:
+              put(path,read(ours,path))
+          PY
+          tree=$(git write-tree)
+          unset GIT_INDEX_FILE
+          git read-tree --reset -u "$tree"
+          git diff --cached --check
+          if git grep --cached -nE '^<<<<<<< |^>>>>>>> ' -- src extension test; then exit 1; fi
+          npm ci
+          node scripts/generate-third-party-notices.mjs
+          git add THIRD-PARTY-NOTICES.txt
+          git diff --cached --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          candidate=$(printf 'Integrate official upstream v2.1.59 with durable recovery\n\nUpstream: %s\nUpstream base: %s\nFork base: %s\n' "$upstream" "$base" "$ours" | git commit-tree "$(git write-tree)" -p "$ours")
+          echo "$candidate" > "$RUNNER_TEMP/candidate.txt"
+          echo "candidate=$candidate"
+          git diff --stat "$ours" "$candidate"
+      - name: Publish isolated source candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=$(cat "$RUNNER_TEMP/candidate.txt")
+          gh auth setup-git
+          git push origin "$candidate:refs/heads/sync/upstream-v2.1.59-source-20261209"
