@@ -1,0 +1,51 @@
+name: Integrate upstream v2.1.59
+on:
+  push:
+    branches: [automation/upstream-v2.1.59-20261209]
+    paths: ['.github/workflows/cos-sync-v2159.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a7bd77d596d12578d3bef5aa8f6e11511065a73f
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Inspect pinned three-way integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=d78860a61b1b7e2dcd015cdf61a6fa0c13d4df25
+          ours=a7bd77d596d12578d3bef5aa8f6e11511065a73f
+          upstream=7546c4337409f1f174e1ee95056b78eceb87b009
+          test "$(git rev-parse HEAD)" = "$ours"
+          git fetch --no-tags https://github.com/totec448-spec/chat-on-steroids.git refs/tags/v2.1.58:refs/tags/upstream-v2.1.58 refs/tags/v2.1.59:refs/tags/upstream-v2.1.59
+          test "$(git rev-parse 'upstream-v2.1.58^{commit}')" = "$base"
+          test "$(git rev-parse 'upstream-v2.1.59^{commit}')" = "$upstream"
+          test "$(git rev-parse "$base^{tree}")" = 8c19030f45f42e9e7059c1640ce6ef9abc850db9
+          test "$(git rev-parse "$upstream^{tree}")" = bf37b0e51acf24747f9f9edf1e51f63888e28e77
+          set +e
+          git merge-tree --write-tree --merge-base="$base" "$ours" "$upstream" > "$RUNNER_TEMP/merge.txt"
+          result=$?
+          set -e
+          test "$result" -le 1
+          cat "$RUNNER_TEMP/merge.txt"
+          tree=$(head -n1 "$RUNNER_TEMP/merge.txt")
+          test "$(git cat-file -t "$tree")" = tree
+          echo 'Upstream changes:'
+          git diff --stat "$base" "$upstream"
+          echo 'Fork changes:'
+          git diff --stat "$base" "$ours"
+          echo 'Maximum length handling in fork:'
+          git grep -n -i -E 'maximum length|maximum.length|context.limit|conversation.limit' "$ours" -- extension src/main/session src/shared src/renderer/chat-error.ts test/recorded-handoff-recovery.test.ts | cut -c1-350 | head -n 100 || true
+          echo 'Conflicts (excluding locale catalogs):'
+          sed -n 's/^CONFLICT (content): Merge conflict in //p' "$RUNNER_TEMP/merge.txt" | while IFS= read -r path; do
+            case "$path" in src/renderer/locales/*|extension/_locales/*) continue;; esac
+            echo "===== $path ====="
+            git show "$tree:$path" | grep -n -B 8 -A 8 -E '^<<<<<<< |^=======$|^>>>>>>> ' | head -n 250 || true
+          done
