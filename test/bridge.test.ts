@@ -14007,6 +14007,36 @@ describe('unattributed activity recovery', () => {
     expect(getLog().at(-1)!.message).toMatch(/\(reloaded: the page changed before the action\)$/);
   });
 
+  it.each(['stall-unverified', 'stall-held'] as const)('keeps a recorder repair pending without navigation or a Continue when page proof is %s', async why => {
+    vi.useFakeTimers();
+    try {
+      await pair();
+      const chat = randomUUID(), turnId = 'stall-proof-turn';
+      await events(chat, [{ kind: 'user_message', time: Date.now(), messageId: 'stall-proof-question',
+        text: 'Continue the original task.' }, openTurn(turnId), {
+        kind: 'chat_error', time: Date.now(), turnId, reason: 'recorder_stalled',
+        text: 'No visible progress for ten minutes.', recoverable: true
+      }, endTurn(turnId, 'stalled')]);
+      const first = await maintenance();
+      expect(first).toMatchObject({ conversationId: chat, reason: 'assistant-error', stallQuestionId: 'stall-proof-question' });
+      expect((await request('POST', '/repairs/claim', { body: { token: first!.token } })).body.allowed).toBe(true);
+      const held = await request('GET', `/status?repairFailed=${first!.token}&repairAction=reloaded&why=${why}`);
+      expect(held.status).toBe(200);
+      expect(held.body.repairs).toEqual([]);
+      const session = (await findSessionByConversation(chat))!;
+      const { listInputs } = await import('../src/main/session/input.js');
+      expect((await listInputs()).filter(row => row.sessionId === session.id && row.recovery)).toHaveLength(0);
+      const expected = why === 'stall-unverified' ? 'Stall recovery waits for a readable, unchanged page; nothing was reloaded.'
+        : 'Stall recovery waits for active work or a draft to clear; nothing was reloaded.';
+      expect((await readEvents(session.id, { kinds: ['progress'] })).some(event =>
+        event.kind === 'progress' && event.message.text === expected)).toBe(true);
+      await vi.advanceTimersByTimeAsync(NAVIGATION_RECOVERY_COOLDOWN_MS);
+      const retry = await maintenance();
+      expect(retry).toMatchObject({ conversationId: chat, reason: 'assistant-error', stallQuestionId: 'stall-proof-question' });
+      expect((await request('POST', '/repairs/claim', { body: { token: retry!.token } })).body.allowed).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('binds a recorder stall to its exact unfinished question and files one durable recovery after reload', async () => {
     const input = await import('../src/main/session/input.js');
     const { recoveryHeldByCalls, recoveryInputAllowed, sessionInputActivity } = await import('../src/main/bridge.js');

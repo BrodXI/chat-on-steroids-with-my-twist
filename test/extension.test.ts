@@ -6687,7 +6687,8 @@ it.each([
   ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: true }, 1],
   ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false }, 0],
-  ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false, recorderStalled: true }, 1],
+  // An unbound recorder hint is not authority to reload an ordinary error repair.
+  ['assistant-error', { ok: true, draft: false, streaming: false, assistantError: false, recorderStalled: true }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: false, recorderStalled: true, approval: true }, 0],
   ['assistant-error', { ok: true, draft: false, streaming: true, assistantError: true, approval: true }, 0],
@@ -6719,7 +6720,7 @@ it.each([
   const reported = call.mock.calls.map((args: unknown[]) => String(args[0]));
   if ((reason === 'assistant-error' && status?.ok === true && status.streaming !== true &&
       'assistantError' in status && status.assistantError === false &&
-      !('recorderStalled' in status && status.recorderStalled === true) && !('approval' in status && status.approval === true)) ||
+      !('approval' in status && status.approval === true)) ||
       (reason === 'silence' && continueFollows && status?.ok === true && 'assistantError' in status && status.assistantError === true)) {
     expect(reported.some((url) => url.includes('repaired=') && url.includes('repairAction=preserved'))).toBe(true);
     expect(reported.filter((url) => url.includes('repairFailed='))).toHaveLength(0);
@@ -6747,6 +6748,7 @@ it.each([
   { name: 'final or no recorded stall', unreported: true, expected: false },
   { name: 'late final on a settled stall', final: true, expected: false },
   { name: 'native stream active', streaming: true, expected: false },
+  { name: 'native stream active with stale error banner', streaming: true, error: true, expected: false },
   { name: 'local tools pending', tools: true, expected: false },
   { name: 'native tools pending', nativeTools: true, expected: false },
   { name: 'native reader unavailable', unreadable: true, expected: false },
@@ -6761,7 +6763,7 @@ it.each([
     stopRequestedAt: scenario.stopped ? 1 : 0, lastChangeAt: scenario.recent ? now - 1 : 1,
     STALL_MS: 600_000, Date: { now: () => now }, openedUserMessageId: 'question',
     deliberateTurnLive: () => !!scenario.deliberate, userMessagePresent: () => true,
-    currentAssistantError: () => false, turnProgressSource: 'page-text',
+    currentAssistantError: () => !!scenario.error, turnProgressSource: 'page-text',
     pendingTools: scenario.tools ? 1 : 0, nativeBusy: false, desktopInputBusy: false, job: null, fiberTerminalMessageId: null,
     fiberTurnFor: () => scenario.unreadable ? null : { conversationId: 'chat', endMessageId: scenario.final ? 'final' : null,
       calls: scenario.nativeTools ? [{ answered: false }] : [] },
@@ -6770,9 +6772,10 @@ it.each([
       messages: () => { if (scenario.throws) throw Error('DOM changed'); return [{ id: scenario.newQuestion ? 'new' : 'question' }]; } }
   });
   expect(verdict === 'stalled').toBe(scenario.expected);
+  if (scenario.streaming && scenario.error) expect(verdict).toBe('held');
 });
 
-it.each(['final', 'progress', 'question', 'draft', 'unreadable', 'valid', 'native-error', 'missing-status', 'held'] as const)('rechecks the recorder stall after claim and status (%s)', async change => {
+it.each(['final', 'progress', 'question', 'draft', 'unreadable', 'valid', 'native-error', 'live-error', 'wrong-bound-question', 'missing-status', 'held'] as const)('rechecks the recorder stall after claim and status (%s)', async change => {
   const conversationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   const tab = { id: 76, url: `https://chatgpt.com/c/${conversationId}` };
   const reload = vi.fn(), call = vi.fn(async () => ({ ok: true, data: { allowed: true } }));
@@ -6784,7 +6787,7 @@ it.each(['final', 'progress', 'question', 'draft', 'unreadable', 'valid', 'nativ
     conversationFromUrl, conversationForTab: () => conversationId, createChatTab: vi.fn(), call,
     tabReply: async (_id: number, message: { type: string; verifyRecorderStall?: boolean }) => {
       if (message.type === 'clf-page-status') return change === 'missing-status' ? null :
-        { ok: true, conversationId, streaming: false, assistantError: change === 'native-error', recorderStalled: change !== 'native-error' };
+        { ok: true, conversationId, streaming: change === 'live-error', assistantError: change === 'native-error' || change === 'live-error', recorderStalled: change !== 'native-error' };
       checks++;
       if (message.verifyRecorderStall && change === 'unreadable') return null;
       return { safe: !message.verifyRecorderStall || change !== 'draft',
@@ -6796,13 +6799,14 @@ it.each(['final', 'progress', 'question', 'draft', 'unreadable', 'valid', 'nativ
     chrome: { tabs: { query: async () => [tab], reload, get: async () => tab, update: vi.fn() } },
     CHATGPT_TAB_URLS: ['https://chatgpt.com/*']
   });
-  await repair([{ conversationId, token: 'repair', reason: 'assistant-error', requiresClaim: true, stallQuestionId: 'question' }], {});
-  expect(checks).toBe(change === 'missing-status' ? 2 : 3);
+  await repair([{ conversationId, token: 'repair', reason: 'assistant-error', requiresClaim: true, stallQuestionId: change === 'wrong-bound-question' ? 'old-question' : 'question' }], {});
+  expect(checks).toBe(['missing-status', 'live-error', 'wrong-bound-question'].includes(change) ? 2 : 3);
   const reloaded = change === 'valid' || change === 'native-error';
   expect(reload).toHaveBeenCalledTimes(reloaded ? 1 : 0);
   const reports = call.mock.calls.map((args: unknown[]) => String(args[0]));
   if (change === 'draft' || change === 'held') expect(reports).toContain('/status?repairFailed=repair&repairAction=reloaded&why=stall-held');
   else if (change === 'unreadable' || change === 'missing-status') expect(reports).toContain('/status?repairFailed=repair&repairAction=reloaded&why=stall-unverified');
+  else if (change === 'live-error') expect(reports).toContain('/status?repairFailed=repair&repairAction=reloaded&why=streaming');
   else expect(reports).toContain('/status?repaired=repair&repairAction=' + (reloaded ? 'reloaded' : 'preserved'));
 });
 

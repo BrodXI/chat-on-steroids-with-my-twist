@@ -10443,9 +10443,10 @@
         if ((native.calls || []).some(call => !call.answered)) return 'held';
       }
       if (CLF_DOM.approvalWaiting() || pendingTools > 0 || nativeBusy || desktopInputBusy || job?.busy) return 'held';
-      // A real transport failure must not be mistaken for a resolved stall.
-      if (currentAssistantError()) return 'transport-error';
+      // A recorder stall cannot override a live native stream, even if a stale
+      // transport banner is still visible. The native error owner has its own policy.
       if (CLF_DOM.generating() || deliberateTurnLive()) return 'held';
+      if (currentAssistantError()) return 'transport-error';
       if (!stallReported) return turnProgressSource && turnProgressSource !== 'adopted' ? 'resolved' : 'unknown';
       if (Date.now() - lastChangeAt <= STALL_MS) return 'held';
       return 'stalled';

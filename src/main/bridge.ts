@@ -9388,6 +9388,8 @@ interface Repair {
   offers?: number;
   /** Browser-reported non-progress action failures on this exact repair episode. */
   foregroundFailures?: number;
+  /** Failed fresh proofs, distinct from attempted navigation failures. */
+  stallProofFailures?: number;
   /**
    * When a page last asked to claim this repair (#1922). A claim refused for the moment still proves
    * a page is there, so offers made while one asked recently are not counted toward the no-page
@@ -12676,14 +12678,14 @@ async function failRepairAttempt(
     // ChatGPT recovered by itself and is answering: the page keeps the reload for after the answer
     // instead of ending it. Nothing failed, so it is neither a warning nor a "Reload failed" row.
     const streaming = why === 'streaming';
-    const stallUnverified = why === 'stall-unverified' && repair.reason === 'assistant-error';
-    const stallHeld = why === 'stall-held' && repair.reason === 'assistant-error';
-    const heldByApproval = repair.reason === 'unattributed' && streaming && approval;
+    const stallUnverified = why === 'stall-unverified' && repair.assistantSource?.recorderStall === true;
+    const stallHeld = why === 'stall-held' && repair.assistantSource?.recorderStall === true;
+    const heldByApproval = (repair.reason === 'unattributed' || repair.assistantSource?.recorderStall === true) && streaming && approval;
     if (heldByApproval) {
       // The pre-navigation page check can see the card before the next activity poll.
       await noteApprovalCard(conversationId, true, repair.sessionId, approvalWaitDeps);
       if (repairsInFlight.get(conversationId) !== repair) return;
-      logInfo(`bridge: holding the unattributed refresh for ${conversationId}: ChatGPT's tool approval card is waiting for the user`);
+      logInfo(`bridge: holding the ${repair.reason === 'unattributed' ? 'unattributed refresh' : 'recorder stall recovery'} for ${conversationId}: ChatGPT's tool approval card is waiting for the user`);
     } else if (stallUnverified || stallHeld) {
       if (!repair.awaitingStream) logInfo(`bridge: recorder stall recovery for ${conversationId} waits for fresh safe page proof`);
     } else if (streaming) {
@@ -12719,8 +12721,9 @@ async function failRepairAttempt(
     // Two real browser action failures (or the single terminal attribution attempt)
     // make this a recovery that cannot presently be carried out. Bring the exact tab
     // forward, but never turn that presentation into another reload or automatic Send.
+    if (stallHeld || heldByApproval || streaming) repair.stallProofFailures = 0;
     if (stallUnverified || stallHeld) {
-      const tries = stallUnverified ? (repair.foregroundFailures = (repair.foregroundFailures ?? 0) + 1) : 0;
+      const tries = stallUnverified ? (repair.stallProofFailures = (repair.stallProofFailures ?? 0) + 1) : 0;
       repair.notBefore = Math.max(repair.notBefore, Date.now() + (tries > 2 ? browserPickupDelay(tries - 3) : NAVIGATION_RECOVERY_COOLDOWN_MS));
       if (tries >= 2) forceOpenStalledWorkTabOnce(conversationId, repair.sessionId,
         `repair:${repair.sessionId}:${repair.episode}`, 'recovery-failed', () => repairsInFlight.get(conversationId) === repair);

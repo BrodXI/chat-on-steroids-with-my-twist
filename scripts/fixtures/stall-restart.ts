@@ -46,8 +46,8 @@ const authorize = async (id: string, document: string, text: string) => {
   return result.data.ok;
 };
 const ack = (id: string, document: string, messageId: string) => post('/input/ack', { id, owner: document, conversationId: CHAT, messageId });
-async function checkpoint(name: string, value: unknown) {
-  await flushSessions(); await flushDurable();
+async function checkpoint(name: string, value: unknown, flush = true) {
+  if (flush) { await flushSessions(); await flushDurable(); }
   await fs.writeFile(file(name + '.tmp'), JSON.stringify(value));
   await fs.rename(file(name + '.tmp'), file(name));
 }
@@ -103,6 +103,8 @@ async function seed() {
     { kind: 'user_message', time: Date.now(), messageId: question, text: correction },
     { kind: 'turn_start', time: Date.now(), turnId: turn }, notice(),
     { kind: 'turn_end', time: Date.now(), turnId: turn, outcome: 'stalled' }])).status, 200);
+  // Persist setup, then let the repair HTTP response alone prove outbox custody.
+  await flushSessions(); await flushDurable();
   const status = await call('/status'); assert.equal(status.status, 200);
   const repair = status.data.repairs.find((row: { conversationId: string }) => row.conversationId === CHAT);
   assert.equal(repair?.stallQuestionId, question); assert.equal(repair?.reason, 'assistant-error');
@@ -118,7 +120,8 @@ async function seed() {
     userMessagePresent: () => true, pendingTools: 0, nativeBusy: false,
     desktopInputBusy: false, job: null, fiberTerminalMessageId: null,
     CLF_DOM: { conversationId: () => CHAT, generating: () => false, approvalWaiting: () => false,
-      turns: () => [{ role: 'user' }], messages: () => [{ id: question }] }, fiberTurnFor: () => null
+      turns: () => [{ role: 'user' }, { role: 'assistant' }], messages: () => [{ role: 'user', id: question }] },
+    fiberTurnFor: () => ({ conversationId: CHAT, endMessageId: null, calls: [] })
   });
   assert.equal(verdict(), 'stalled');
   const worker = (await fs.readFile('extension/background.js', 'utf8')).replace(/\r\n/g, '\n');
@@ -143,7 +146,7 @@ async function seed() {
   assert.equal(rows[0]!.recovery?.postReloadError, true);
   assert.equal(rows[0]!.state, 'queued');
   assert.equal((await post('/repairs/claim', { token: repair.token })).data.allowed, false);
-  await checkpoint('seed-ready.json', { sessionId, inputId: rows[0]!.id });
+  await checkpoint('seed-ready.json', { sessionId, inputId: rows[0]!.id }, false);
 }
 async function recover() {
   const { sessionId, inputId } = await read('seed-ready.json');
@@ -157,7 +160,9 @@ async function recover() {
   assert.ok(getLog().some(entry => entry.message.includes('recorder stall reload already confirmed')),
     'The durable reload guard must actually reject the stale repair, not pass vacuously');
   // Exercise the real grace, not a clock that goes backwards after restart.
-  const remaining = (row?.silenceBoundary?.listenUntil ?? 0) - Date.now();
+  const deadline = row?.silenceBoundary?.listenUntil;
+  assert.equal(typeof deadline, 'number', 'Confirmed reload must persist its grace deadline');
+  const remaining = deadline! - Date.now();
   if (remaining > 0) {
     assert.equal((await claim(inputId, owner)).data.input, null);
     await new Promise(resolve => setTimeout(resolve, remaining + 100));
@@ -170,7 +175,7 @@ async function recover() {
   assert.equal(await count('synthetic-sends.jsonl'), 1);
   // The synthetic provider accepted the exact frozen prompt. Interrupt before ACK.
   await writeOnce('provider-send.json', { id: inputId, text: claimed.text, messageId: 'continue-receipt' });
-  await checkpoint('recover-ready.json', { sessionId, inputId });
+  await checkpoint('recover-ready.json', { sessionId, inputId }, false);
 }
 async function finish() {
   const { sessionId, inputId } = await read('recover-ready.json');
