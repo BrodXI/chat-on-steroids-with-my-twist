@@ -59,6 +59,7 @@ export interface WatchInputSnapshot {
   deliveryProof?: 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
   deliveredAt?: number;
   sendAuthorizedAt?: number;
+  scheduled?: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true };
 }
 
 export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null; runAttempt?: number };
@@ -66,9 +67,10 @@ export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'
 export interface WatchDeps {
   session(id: string): Promise<{ id: string; conversationId: string | null; activeTurnId: string | null } | null>;
   enqueue(input: { id: string; sessionId: string; text: string; mode: 'auto' | 'after-turn'; dueAt: number;
-    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
+    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
     options?: { notify?: boolean }): Promise<unknown>;
   inputs(): Promise<WatchInputSnapshot[]>;
+  promoteCompletion?(inputId: string, sessionId: string, watchId: string): Promise<boolean>;
   inspectGithub(url: string, sessionId?: string, native?: NativeGitHubWatchScope, runAttempt?: number): Promise<GitHubWatchStatus>;
   inspectExecProcess?(processId: number, incarnation: number):
     { state: 'running' } | { state: 'completed'; exitCode: number | null } | { state: 'lost' };
@@ -212,6 +214,18 @@ export async function inspectGithubRun(raw: string, sessionId?: string, native?:
 function inputId(watch: PromptWatch, dueAt: number): string {
   const hash = createHash('sha256').update(`prompt-watch:${watch.id}:${dueAt}`).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-${((parseInt(hash[16]!, 16) & 3) | 8).toString(16)}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+/** Atomic read for outbox startup migration. Do not acquire the watch runner's
+ * lock: it may already be waiting for outbox admission. Only known one-shot
+ * occurrence IDs are promoted, not arbitrary scheduled rows or old failures. */
+export async function pendingCompletionOccurrences(): Promise<Map<string, { sessionId: string; watchId: string }>> {
+  const result = new Map<string, { sessionId: string; watchId: string }>();
+  for (const watch of await load()) {
+    if (watch.kind === 'interval') continue;
+    const id = watch.lastInputId ?? (watch.pendingDueAt !== undefined ? inputId(watch, watch.pendingDueAt) : undefined);
+    if (id) result.set(id, { sessionId: watch.sessionId, watchId: watch.id });
+  }
+  return result;
 }
 function blocking(input: WatchInputSnapshot | undefined): boolean {
   if (!input) return false;
@@ -376,7 +390,14 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
   let inputs: WatchInputSnapshot[];
   try { inputs = await deps.inputs(); } catch { deps.log('prompt watch: outbox unavailable; retrying'); return; }
   for (const original of originals) {
-    if (!original.active) continue;
+    if (!original.active) {
+      const existing = inputs.find(input => input.id === original.lastInputId);
+      // Upgrade only pending, provably unsent old watch occurrences. Never replay
+      // completed, cancelled or ambiguous historical deliveries on upgrade.
+      if (original.kind !== 'interval' && existing?.state === 'queued' && !existing.scheduled?.completionWatch)
+        await deps.promoteCompletion?.(existing.id, original.sessionId, original.id);
+      continue;
+    }
     const poll = await pollGitHubWatch(original, now, deps, inputs);
     await serial(async () => {
       let rows = await load();
@@ -451,8 +472,9 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
             `Monitored task "${row.label}" reported ${row.outcome ?? 'unknown'}.\n\n${row.prompt}`;
         if (text.length > MAX_CHATGPT_MESSAGE_CHARS) return;
         try {
-          await deps.enqueue({ id, sessionId: row.sessionId, text, mode: session.activeTurnId ? 'after-turn' : 'auto',
+          await deps.enqueue({ id, sessionId: row.sessionId, text, mode: row.kind === 'interval' && session.activeTurnId ? 'after-turn' : 'auto',
             dueAt, model: null, reasoningEffort: null, scheduled: { scheduleId: row.id, dueAt, late: now - dueAt > 120_000,
+              ...(row.kind !== 'interval' ? { completionWatch: true as const } : {}),
               ...(row.kind === 'github_run' && row.native ? { githubWatch: { url: row.url, scope: row.native, ...(row.runAttempt !== undefined ? { runAttempt: row.runAttempt } : {}) } } : {}) } });
         } catch {
           // An unknown enqueue result may already be persisted. Keep this exact ID and
@@ -463,6 +485,8 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
         inputs.push({ id, state: 'queued' });
       }
       if (row.kind !== 'interval') {
+        if (known?.state === 'queued' && !known.scheduled?.completionWatch)
+          await deps.promoteCompletion?.(known.id, row.sessionId, row.id);
         await replace({ ...row, active: false, lastInputId: id, pendingDueAt: undefined });
         deps.log('prompt watch: completion prompt queued');
       } else {

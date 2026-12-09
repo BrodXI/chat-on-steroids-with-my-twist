@@ -635,6 +635,104 @@ describe('durable user input ownership', () => {
     expect((await pendingBrowserInputs()).some(row => row.id === id)).toBe(true);
     expect(await claimBrowserInput(id, 'native-page', binding.conversationId, true)).toMatchObject({ id, state: 'browser' });
   });
+  it('retains a completion watch across pickup timeout, restart and proven pre-Send failures', async () => {
+    const scheduled = { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true as const };
+    const row = await enqueueInput(input({ scheduled }));
+    expect(await pendingBrowserInputs()).toContainEqual(expect.objectContaining({ id: row.id }));
+    now += 180_000;
+    resetInputForTests();
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'queued' });
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).not.toBeNull();
+    expect(await failBrowserInput(row.id, 'page', 'Existing user draft')).toBe(true);
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'queued', owner: null });
+    expect(await pendingBrowserInputs()).toEqual([]);
+    now += 30_001;
+    expect(await claimBrowserInput(row.id, 'new-page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(row.id, 'new-page', binding.conversationId)).toBe(true);
+    expect(await failBrowserInput(row.id, 'new-page', 'Native Send receipt was not confirmed.')).toBe(true);
+    resetInputForTests();
+    now += 180_000;
+    expect(await claimBrowserInput(row.id, 'third-page', binding.conversationId, true)).toBeNull();
+    expect((await listInputs()).find(entry => entry.id === row.id)?.state).toBe('cancelled');
+  });
+  it('offers a completion watch into the exact active turn, authorizes Stop once, and sends after Stop', async () => {
+    const { authorizeCompletionInterrupt, confirmCompletionInterrupt } = await import('../src/main/session/input.js');
+    binding.activeTurnId = 'completion-active';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'completion-active', time: now };
+    const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    expect(row.mode).toBe('auto');
+    expect(await pendingBrowserInputs()).toContainEqual(expect.objectContaining({ id: row.id, directTurn: { id: 'completion-active', startedAt: now } }));
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).toMatchObject({ directTurn: { id: 'completion-active' } });
+    expect(await authorizeCompletionInterrupt(row.id, 'other-page', binding.conversationId, 'completion-active', () => true)).toBe(false);
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'wrong-turn', () => true)).toBe(false);
+    await trackInFlight({ startedAt: now, transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(), caller: { conversationId: binding.conversationId, requestId: 'tool', transportKey: null } }, async () => {
+      expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true)).toBe(false);
+    });
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true)).toBe(true);
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true)).toBe(false);
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active', () => true, true)).toBe(true);
+    expect(await confirmCompletionInterrupt(row.id, 'other-page', binding.conversationId, 'completion-active')).toBe(false);
+    expect(await confirmCompletionInterrupt(row.id, 'page', binding.conversationId, 'completion-active')).toBe(true);
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'completion-active', time: ++now };
+    expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(true);
+    expect(await acknowledgeBrowserInput(row.id, 'page', binding.conversationId, 'completion-receipt')).toBe(true);
+    expect(await claimBrowserInput(row.id, 'another-page', binding.conversationId, true)).toBeNull();
+  });
+  it.each([false, true])('does not deliver a completion after manual Stop even with an unspent permit (%s)', async granted => {
+    const { authorizeCompletionInterrupt } = await import('../src/main/session/input.js');
+    binding.activeTurnId = 'manual-stop';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'manual-stop', time: now };
+    const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    if (granted) {
+      expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).not.toBeNull();
+      expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'manual-stop', () => true)).toBe(true);
+    }
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'manual-stop', time: ++now };
+    if (granted) expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(false);
+    expect(await pendingBrowserInputs()).not.toContainEqual(expect.objectContaining({ id: row.id }));
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).toBeNull();
+    resetInputForTests(); now += 300_000;
+    expect((await listInputs()).find(entry => entry.id === row.id)?.state).toBe('queued');
+    expect(await pendingBrowserInputs()).not.toContainEqual(expect.objectContaining({ id: row.id }));
+    binding.activeTurnId = 'new-work';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'new-work', time: now };
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).toMatchObject({ directTurn: { id: 'new-work' } });
+  });
+  it('keeps a held completion from blocking other completion claims without allowing concurrent custody', async () => {
+    const first = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    const second = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    expect(await claimBrowserInput(first.id, 'page', binding.conversationId, true)).not.toBeNull();
+    expect(await claimBrowserInput(second.id, 'other-page', binding.conversationId, true)).toBeNull();
+    expect(await failBrowserInput(first.id, 'page', 'Temporary hold')).toBe(true);
+    expect(await pendingBrowserInputs()).toContainEqual(expect.objectContaining({ id: second.id }));
+    expect(await claimBrowserInput(second.id, 'other-page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(second.id, 'other-page', binding.conversationId)).toBe(true);
+    expect(await failBrowserInput(second.id, 'other-page', 'Native Send was withdrawn before its click.')).toBe(true);
+    now += 30_001;
+    expect(await claimBrowserInput(second.id, 'page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(second.id, 'page', binding.conversationId)).toBe(true);
+    expect(await failBrowserInput(second.id, 'page', 'Native Send did not take the message.')).toBe(true);
+    expect((await listInputs()).find(entry => entry.id === second.id)).toMatchObject({ state: 'queued', owner: null });
+  });
+  it('upgrades only the exact durable legacy completion before its old pickup budget expires', async () => {
+    const watch = await promptWatches.createPromptWatch(sessionId, { kind: 'signal', label: 'legacy', prompt: 'Resume' }, now);
+    await promptWatches.completePromptWatch(sessionId, watch.id, 'success', now);
+    const snapshot = await promptWatches.pendingCompletionOccurrences();
+    const id = [...snapshot.keys()][0]!;
+    const legacy: InputEntry = { ...input({ id, scheduled: { scheduleId: watch.id, dueAt: now, late: false } }), state: 'queued', owner: null,
+      createdAt: now, conversationId: binding.conversationId, scheduledPickupMs: 60_000, transportIntent: 'browser' };
+    const unrelated = { ...legacy, id: randomUUID() };
+    const alreadyFailed: InputEntry = { ...legacy, id: randomUUID(), state: 'failed', error: 'Not sent: the browser did not pick up this message within 60 seconds.' };
+    await writeDurableNow('session-input', [legacy, unrelated, alreadyFailed]);
+    resetInputForTests();
+    const rows = await listInputs();
+    expect(rows.find(entry => entry.id === id)).toMatchObject({ state: 'queued', scheduled: { completionWatch: true } });
+    expect(rows.find(entry => entry.id === unrelated.id)?.scheduled?.completionWatch).toBeUndefined();
+    expect(rows.find(entry => entry.id === alreadyFailed.id)?.state).toBe('failed');
+    expect(await claimBrowserInput(id, 'page', binding.conversationId, true)).not.toBeNull();
+  });
   it('keeps a scheduled row behind pending user input and releases it after that input is acknowledged', async () => {
     const user = await enqueueInput(input({ text: 'User instruction first', dueAt: 0 }));
     const scheduled = { scheduleId: randomUUID(), dueAt: now, late: false };

@@ -66,7 +66,7 @@ export interface ScheduledInputSnapshot {
   sendAuthorizedAt?: number;
   /** The outbox's authoritative receipt classification, including terminal ambiguity. */
   deliveryProof?: 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
-  scheduled?: { scheduleId: string; dueAt: number; late: boolean };
+  scheduled?: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true };
 }
 
 /** What the runner needs from the rest of the app; injected so its rules are testable alone. */

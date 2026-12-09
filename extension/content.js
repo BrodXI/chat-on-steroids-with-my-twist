@@ -14334,7 +14334,7 @@
       if (!input) return false;
       if (!onTarget()) { noteWithdraw(offTarget()); return false; }
       withdrawableRecoveryDraft = Boolean(input.recovery) && !(input.images || []).length && !(input.attachments || []).length;
-      withdrawableRotationDraft = input.purpose === 'rotation' && !(input.images || []).length && !(input.attachments || []).length;
+      withdrawableRotationDraft = (input.purpose === 'rotation' || input.scheduled?.completionWatch === true) && !(input.images || []).length && !(input.attachments || []).length;
       // A chat ChatGPT deleted fails every check after it (its tab moves home); say why instead.
       const fail = async (error, detail) => {
         const why = target && deletedConversations.has(target.toLowerCase()) ? CONVERSATION_DELETED : error;
@@ -14394,6 +14394,61 @@
           'The chat changed before delivery.'
         ));
       }
+      // One-shot completion watches may steer the current response. When ChatGPT
+      // exposes only Stop, request permission on this exact durable input claim
+      // and native turn. Never use this path for recurring schedules or drafts.
+      let completionStopped = input.scheduled?.completionWatch === true && input.completionInterrupt?.clicked === true &&
+        input.completionInterrupt.conversationId === target && input.completionInterrupt.turnId === stoppedEnd?.turnId && !CLF_DOM.generating();
+      const completionPageReady = () => input.scheduled?.completionWatch !== true ||
+        (pendingTools === 0 && !approvalHolding() && !nativeBusy && !job?.busy && (!stopRequestedAt || completionStopped) &&
+          !CLF_DOM.errors().some(error => error.blocking === true));
+      const stopForCompletion = async () => {
+        if (input.scheduled?.completionWatch !== true || !message.directTurn || !sourceUser) return false;
+        const safe = (ownStop = false) => onTarget() && (ownStop || !stopRequestedAt) && turnId === sourceTurn &&
+          CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id === sourceUser &&
+          pendingTools === 0 && !approvalHolding() && !nativeBusy && !job?.busy &&
+          CLF_DOM.composerVisible() && !CLF_DOM.hasComposerAttachments() &&
+          (draft ? draft.current() : CLF_DOM.composerBlank() || sendText(CLF_DOM.composerText()) === sendText(input.text)) &&
+          !CLF_DOM.errors().some(error => error.blocking === true);
+        const live = () => safe() && generating && CLF_DOM.generating();
+        if (!CLF_DOM.generating()) return onTarget();
+        if (!live() || !await refreshFiber() || !live()) return false;
+        const native = fiberTurnFor(currentAssistantTurn());
+        if (!native || native.endMessageId || native.terminalWithoutFinal || native.calls?.some(call => !call.answered)) return false;
+        await flush();
+        if (!live()) return false;
+        const permission = await ask({ type: 'desktop_input', id: input.id, owner: input.owner,
+          conversationId: target, completionInterrupt: sourceTurn });
+        if (permission?.data?.ok !== true || !live()) return false;
+        // A final or approval can arrive while the app writes the Stop permit.
+        if (!await refreshFiber() || !live()) return false;
+        const latest = fiberTurnFor(currentAssistantTurn());
+        if (!latest || latest.endMessageId || latest.terminalWithoutFinal || latest.calls?.some(call => !call.answered)) return false;
+        // Recheck app-side call custody after the asynchronous native scan, as
+        // close to the actual click as possible. The DOM fence remains synchronous.
+        const checked = await ask({ type: 'desktop_input', id: input.id, owner: input.owner,
+          conversationId: target, completionInterrupt: sourceTurn, completionInterruptPhase: 'check' });
+        if (checked?.data?.ok !== true || !live()) return false;
+        const currentNative = fiberTurnFor(currentAssistantTurn());
+        if (!currentNative || currentNative.endMessageId || currentNative.terminalWithoutFinal || currentNative.calls?.some(call => !call.answered)) return false;
+        // requestNativeStop stamps its own Stop before checking/clicking the native control.
+        // The callback must permit that stamp, not an earlier user Stop.
+        if (!live() || !requestNativeStop(() => safe(true) && generating && CLF_DOM.generating())) return false;
+        // A user's Stop is not proof of our click. Record our own exact click,
+        // independently from Send authorization. Repeat only this receipt if lost.
+        let confirmed = null;
+        for (let attempt = 0; attempt < 3 && onTarget(); attempt++) {
+          confirmed = await ask({ type: 'desktop_input', id: input.id, owner: input.owner,
+            conversationId: target, completionInterrupt: sourceTurn, completionInterruptPhase: 'clicked' }).catch(() => null);
+          if (confirmed?.data?.ok === true) break;
+        }
+        if (confirmed?.data?.ok !== true) return false;
+        completionStopped = true;
+        if (!await waitPageView(() => !CLF_DOM.generating(), onTarget, INTERRUPT_WAIT_MS)) return false;
+        observe();
+        await flush();
+        return onTarget() && !CLF_DOM.generating();
+      };
       // A message for the running turn keeps that turn's model: the picker belongs to the next turn.
       const intoRunningTurn = () => !!message.directTurn && CLF_DOM.generating();
       const temporary = input.lifetime === 'temporary-planner';
@@ -14440,7 +14495,8 @@
       }
       // Native picker closure can precede re-enabling the same editor. Wait before
       // its one insertion; a disabled editing host is not a rejected helper prompt.
-      if (!await waitPageView(writableComposer, () => onTarget() && (!!message.directTurn || !CLF_DOM.generating()), 15000)) return fail(t(
+      if (!await waitPageView(writableComposer, () => onTarget() && (!!message.directTurn || !CLF_DOM.generating()), 15000) &&
+          !(await stopForCompletion() && await waitPageView(writableComposer, onTarget, 15000))) return fail(t(
         'content_delivery_editor_not_writable',
         'The ChatGPT editor did not become writable before sending.'
       ));
@@ -14530,6 +14586,11 @@
       // The app sends a continue while the call it is due at still waits for its answer; offered
       // no Send, this page sends nothing and the app withdraws it.
       const intoTurn = !!message.directTurn;
+      if (intoTurn && input.scheduled?.completionWatch === true && CLF_DOM.generating() &&
+          !await waitPageView(() => { const button = CLF_DOM.sendButton(); return button && !button.disabled && button.getAttribute('aria-disabled') !== 'true'; }, onTarget, 3000)) {
+        if (!await stopForCompletion()) return fail('Completion delivery is waiting for a safe native Send or Stop.');
+        if (!draftCurrent()) return fail('Completion composer changed after Stop; retrying the same message.');
+      }
       if (intoTurn && input.purpose === 'rotation' && CLF_DOM.generating() &&
           !await waitPageView(() => !!CLF_DOM.sendButton(), onTarget, 3000)) {
         noteWithdraw('no-send');
@@ -14542,13 +14603,14 @@
       const nativeSend = () => sendSubmittedText(sendingTarget, false, async sendCurrent => {
         // Preserve the outbox's revocable claim until the actual native Send is ready.
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
+        if (!completionPageReady()) return false;
         authorizing = true;
         authorization = ask({ type: 'desktop_input', id: input.id, owner: input.owner, conversationId: target, authorize: true,
           ...(collectSelectionCatalog && catalogPageCurrent() && sendCurrent() && draft.current()
             ? selectionCatalog ? { selectionCatalog } : { selectionCatalogStatus } : {}) });
         const authorized = await authorization;
         if (authorized?.data?.ok !== true) noteWithdraw('app-refused');
-        if (!sendCurrent() || authorized?.data?.ok !== true || !onTarget() || !draft.current()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
+        if (!sendCurrent() || authorized?.data?.ok !== true || !onTarget() || !draft.current() || !completionPageReady()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
         sendAttempted = true;
         return true;
@@ -14600,7 +14662,7 @@
           // question, and the continue sat in the composer until the person's next message failed
           // on "an unsent draft" (2.1.40 release round). Still uncertain, so never resent, but an
           // exact copy of it is taken out of the composer.
-          if ((input.purpose === 'rotation' || input.recovery) && onTarget() &&
+          if ((input.purpose === 'rotation' || input.recovery || input.scheduled?.completionWatch === true) && onTarget() &&
               sendText(CLF_DOM.composerText()) === submittedText) {
             try { await draft.clear(); } catch { /* An unclearable draft stays where it is. */ }
           }

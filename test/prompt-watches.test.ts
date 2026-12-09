@@ -62,12 +62,27 @@ it('polls GitHub silently, prompts the exact chat once on completed, and survive
   expect(queued[0]).toMatchObject({ sessionId: SESSION, text: expect.stringContaining('failure'), scheduled: { scheduleId: watch.id,
     dueAt: start + 120_000, late: false } });
   expect(queued[0]!.text).toContain('Review the results');
+  expect(queued[0]).toMatchObject({ mode: 'auto', scheduled: { completionWatch: true } });
   expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({ active: false, outcome: 'failure' });
   vi.resetModules();
   (await import('../src/main/durable.js')).initDurableStore(dir);
   const restarted = await import('../src/main/prompt-watches.js');
   await restarted.runDuePromptWatches(start + 900_000, deps);
   expect(queued).toHaveLength(1);
+});
+
+it('identifies legacy pending and already queued one-shot occurrences, but never intervals', async () => {
+  const { watches, deps, queued } = await setup();
+  const start = 1_700_000_000_000;
+  const signal = await watches.createPromptWatch(SESSION, { kind: 'signal', label: 'legacy', prompt: 'Resume' }, start);
+  await watches.createPromptWatch(SESSION, { kind: 'interval', prompt: 'Recurring', everyMinutes: 1 }, start);
+  await watches.completePromptWatch(SESSION, signal.id, 'success', start);
+  const before = await watches.pendingCompletionOccurrences();
+  expect([...before.values()]).toEqual([{ sessionId: SESSION, watchId: signal.id }]);
+  await watches.runDuePromptWatches(start + 60_000, deps);
+  expect(queued).toHaveLength(2);
+  const after = await watches.pendingCompletionOccurrences();
+  expect([...after.entries()]).toEqual([...before.entries()]);
 });
 
 it('keeps a deterministic event after an uncertain enqueue instead of sending twice', async () => {
@@ -129,6 +144,7 @@ it('completes a local terminal watch only for the exact process incarnation, wit
   const now = 1_700_100_000_000;
   const first = await watches.createPromptWatch(SESSION, { kind: 'exec_process', prompt: 'Review this test output',
     processId: 1234, incarnation: 77 }, now);
+  deps.session = async id => ({ id, conversationId: 'this-conversation', activeTurnId: 'running-turn' });
   deps.inspectExecProcess = () => ({ state: 'running' });
   await watches.runDuePromptWatches(now + 30_000, deps);
   expect(queued).toHaveLength(0);
@@ -140,6 +156,7 @@ it('completes a local terminal watch only for the exact process incarnation, wit
   expect(queued[0]).toMatchObject({ scheduled: { scheduleId: first.id, dueAt: now + 31_000, late: false },
     text: expect.stringContaining('exited with code 1') });
   expect(queued[0]!.text).toContain('Review this test output');
+  expect(queued[0]).toMatchObject({ mode: 'auto', scheduled: { completionWatch: true } });
   expect((await watches.listPromptWatches(SESSION))[0]).toMatchObject({ active: false, outcome: 'failure', exitCode: 1 });
   await watches.runDuePromptWatches(now + 600_000, deps);
   expect(queued).toHaveLength(1);
