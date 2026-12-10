@@ -972,7 +972,8 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
     mcp: {
       instructions: previous.mcp?.instructions ?? '',
       persistentUrls: $<HTMLInputElement>('mcpPersistentUrls').checked,
-      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked
+      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked,
+      manageCos: $<HTMLInputElement>('mcpManageCos').checked
     }
   };
   requestedSettings = patch;
@@ -1062,6 +1063,9 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     }
     if (state && (!requestedSettings || requestedSettings.mcp?.suppressUnattributedNotices === patch.mcp?.suppressUnattributedNotices)) {
       $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked = state.config.mcp?.suppressUnattributedNotices === true;
+    }
+    if (state && (!requestedSettings || requestedSettings.mcp?.manageCos === patch.mcp?.manageCos)) {
+      $<HTMLInputElement>('mcpManageCos').checked = state.config.mcp?.manageCos === true;
     }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
     if (state && (!requestedSettings || requestedSettings.ui.secretsShield === patch.ui.secretsShield)) {
@@ -2025,6 +2029,7 @@ function apply(next: AppState): void {
   // saveSnapshot restores the persisted value explicitly if a save is refused.
   if (!requestedSettings) {
     applyChecked($<HTMLInputElement>('mcpSuppressUnattributedNotices'), config.mcp?.suppressUnattributedNotices === true, previousState?.config.mcp?.suppressUnattributedNotices);
+    applyChecked($<HTMLInputElement>('mcpManageCos'), config.mcp?.manageCos === true, previousState?.config.mcp?.manageCos);
   }
   // Stable URLs live only in the OS-backed secret store; without it they keep rotating.
   $<HTMLInputElement>('mcpPersistentUrls').disabled = next.secureStorage?.available === false && config.mcp?.persistentUrls !== true;
@@ -3165,6 +3170,7 @@ for (const id of [
   'codeCheckpoints',
   'mcpPersistentUrls',
   'mcpSuppressUnattributedNotices',
+  'mcpManageCos',
   'privacyScreenshots',
   'phonePushEnabled',
   'phonePushTopic',

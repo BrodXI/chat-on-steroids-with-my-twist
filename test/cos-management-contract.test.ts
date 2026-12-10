@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest';
+import { cosInspectSchema, cosManageSchema, pluginInventory } from '../src/main/mcp/cos-management-contract.js';
+import type { PluginSnapshot } from '../src/shared/plugins.js';
+
+describe('CoS management contract', () => {
+  it('has strict, bounded actions and never accepts arbitrary plugin commands or credentials', () => {
+    expect(cosManageSchema.safeParse({ action: 'plugin_install', catalogId: 'blender' }).success).toBe(true);
+    expect(cosManageSchema.safeParse({ action: 'plugin_install', catalogId: 'blender', command: 'cmd.exe' }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'plugin_install', catalogId: 'blender', credentials: { key: 'secret' } }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'plugin_enable', id: 'x' }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'set_permissions' }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'chat_send', sessionId: 'session-123', id: 'bad', text: 'test' }).success).toBe(false);
+    expect(cosInspectSchema.safeParse({ action: 'chat', sessionId: '../secret' }).success).toBe(false);
+    expect(cosInspectSchema.safeParse({ action: 'chat', sessionId: 'session-123', limit: 1000 }).success).toBe(false);
+  });
+
+  it('projects allowlisted metadata instead of exposing plugin configuration or errors', () => {
+    const snapshot = {
+      schemaRevision: 2, catalog: [], plugins: [{
+        id: 'p', name: 'Test', version: '1', enabled: true, status: 'error',
+        source: { kind: 'remote', url: 'https://user:password@example.com' },
+        config: { apiKey: 'raw-secret-value' }, credentialKeys: ['key'],
+        error: 'raw-secret-error', tools: [{ name: 'test', exposedName: 'test', enabled: true, description: 'private' }]
+      }]
+    } as unknown as PluginSnapshot;
+    const result = pluginInventory(snapshot);
+    expect(result.installed[0]).toMatchObject({ id: 'p', status: 'error', hasError: true, toolCount: 1 });
+    const serialized = JSON.stringify(result);
+    for (const value of ['raw-secret', 'password', 'credentialKeys', 'private', 'apiKey']) expect(serialized).not.toContain(value);
+  });
+});
