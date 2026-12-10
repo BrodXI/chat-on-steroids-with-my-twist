@@ -366,7 +366,8 @@ const settingsPatch = z.object({
   mcp: z.object({
     instructions: z.string().trim().max(MAX_MCP_INSTRUCTIONS_CHARS),
     persistentUrls: z.boolean().optional(),
-    suppressUnattributedNotices: z.boolean().optional()
+    suppressUnattributedNotices: z.boolean().optional(),
+    manageCos: z.boolean().optional()
   }).strict().optional(),
   controlApi: z.object({ enabled: z.boolean(), allowActions: z.boolean().optional() }).strict().optional(),
   projects: z.object({ codeCheckpoints: z.boolean() }).strict().optional(),
@@ -480,7 +481,9 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       persistentUrls: pick(current.mcp.persistentUrls === true, base.mcp?.persistentUrls === true, wanted.mcp.persistentUrls ?? current.mcp.persistentUrls === true),
       suppressUnattributedNotices: wanted.mcp.suppressUnattributedNotices === undefined
         ? current.mcp.suppressUnattributedNotices === true
-        : pick(current.mcp.suppressUnattributedNotices === true, base.mcp?.suppressUnattributedNotices === true, wanted.mcp.suppressUnattributedNotices)
+        : pick(current.mcp.suppressUnattributedNotices === true, base.mcp?.suppressUnattributedNotices === true, wanted.mcp.suppressUnattributedNotices),
+      manageCos: wanted.mcp.manageCos === undefined ? current.mcp.manageCos
+        : pick(current.mcp.manageCos === true, base.mcp?.manageCos === true, wanted.mcp.manageCos)
     } : current.mcp,
     controlApi,
     projects,

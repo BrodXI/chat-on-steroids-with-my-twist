@@ -1,0 +1,71 @@
+import { z } from 'zod';
+import type { PluginSnapshot } from '../../shared/plugins.js';
+import type { ManagedSkill } from '../../shared/skills.js';
+import type { LocalProject } from '../../shared/projects.js';
+import { SKILL_ID_PATTERN } from '../../shared/skills.js';
+
+const id = z.string().min(1).max(80);
+const sessionId = z.string().regex(/^[0-9a-z-]{8,64}$/);
+const uuid = z.string().uuid().refine(value => value === value.toLowerCase());
+const skillId = z.string().regex(SKILL_ID_PATTERN);
+const offset = z.number().int().min(0).max(10000).default(0);
+const count = z.number().int().min(1).max(20).default(10);
+const text = z.string().trim().min(1).max(64000);
+
+export const cosInspectSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('status') }).strict(),
+  z.object({ action: z.literal('plugins') }).strict(),
+  z.object({ action: z.literal('plugin'), id, offset }).strict(),
+  z.object({ action: z.literal('skills'), offset }).strict(),
+  z.object({ action: z.literal('projects') }).strict(),
+  z.object({ action: z.literal('chats'), cursor: z.object({ updatedAt: z.number().int().nonnegative(), id: sessionId }).strict().optional(), limit: count }).strict(),
+  z.object({ action: z.literal('chat'), sessionId, before: z.number().int().positive().max(10000000).optional(), limit: count }).strict(),
+  z.object({ action: z.literal('receipt'), id: uuid }).strict()
+]);
+
+export const cosManageSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('plugin_install'), catalogId: id }).strict(),
+  z.object({ action: z.literal('plugin_restart'), id }).strict(),
+  z.object({ action: z.literal('plugin_update'), id }).strict(),
+  z.object({ action: z.literal('plugin_remove'), id }).strict(),
+  z.object({ action: z.literal('plugin_enable'), id, enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('plugin_tool_enable'), id, name: z.string().min(1).max(256), enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('plugin_refresh') }).strict(),
+  z.object({ action: z.literal('skill_refresh') }).strict(),
+  z.object({ action: z.literal('skill_enable'), id: skillId, enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('skill_import'), url: z.string().url().max(2048) }).strict(),
+  z.object({ action: z.literal('skill_update'), id: skillId }).strict(),
+  z.object({ action: z.literal('skill_remove'), id: skillId }).strict(),
+  z.object({ action: z.literal('chat_create'), id: uuid, text }).strict(),
+  z.object({ action: z.literal('chat_send'), id: uuid, sessionId, text, interrupt: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('project_add'), folder: z.string().min(1).max(4096) }).strict(),
+  z.object({ action: z.literal('project_github_add'), url: z.string().url().max(300) }).strict(),
+  z.object({ action: z.literal('project_native_create') }).strict()
+]);
+
+/** Never forward the renderer's full snapshot. Config values, launch commands,
+ * URLs, credentials, errors and tool descriptions can contain private material. */
+export function pluginInventory(snapshot: PluginSnapshot) {
+  return {
+    schemaRevision: snapshot.schemaRevision,
+    installed: snapshot.plugins.map(p => ({
+      id: p.id, name: p.name, catalogId: p.catalogId, version: p.version, enabled: p.enabled,
+      status: p.status, toolCount: p.tools.length, publishedCount: p.tools.filter(t => t.published).length,
+      hasError: !!p.error
+    })),
+    catalog: snapshot.catalog.map(p => ({ id: p.id, name: p.name, version: p.source.version,
+      requiresConfiguration: p.fields.some(f => f.required) }))
+  };
+}
+
+export function skillInventory(rows: ManagedSkill[], start = 0) {
+  const entries = rows.slice(start, start + 50).map(s => ({
+    id: s.id, name: s.name, enabled: s.enabled !== false, githubImported: s.origin?.kind === 'github'
+  }));
+  return { entries, total: rows.length, nextOffset: start + entries.length < rows.length ? start + entries.length : null };
+}
+
+export function projectView(project: LocalProject) {
+  return { id: project.id, name: project.name, githubOnly: project.githubOnly === true,
+    nativeProjectState: project.chatgpt?.state ?? 'unlinked' };
+}
