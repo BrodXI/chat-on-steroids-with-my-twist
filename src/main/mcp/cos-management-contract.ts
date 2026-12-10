@@ -29,6 +29,7 @@ export const cosManageSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('plugin_update'), id }).strict(),
   z.object({ action: z.literal('plugin_remove'), id }).strict(),
   z.object({ action: z.literal('plugin_enable'), id, enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('plugin_tool_enable'), id, name: z.string().min(1).max(256), enabled: z.boolean() }).strict(),
   z.object({ action: z.literal('plugin_refresh') }).strict(),
   z.object({ action: z.literal('skill_refresh') }).strict(),
   z.object({ action: z.literal('skill_enable'), id: skillId, enabled: z.boolean() }).strict(),
@@ -38,6 +39,7 @@ export const cosManageSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('chat_create'), id: uuid, text }).strict(),
   z.object({ action: z.literal('chat_send'), id: uuid, sessionId, text, interrupt: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('project_add'), folder: z.string().min(1).max(4096) }).strict(),
+  z.object({ action: z.literal('project_github_add'), url: z.string().url().max(300) }).strict(),
   z.object({ action: z.literal('project_native_create') }).strict()
 ]);
 

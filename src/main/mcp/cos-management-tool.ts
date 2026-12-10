@@ -11,7 +11,9 @@ import { requestWorkspacePluginRefresh, workspacePluginRefreshSteps } from '../w
 import { listManagedSkills, removeSkill, setManagedSkillEnabled } from '../skills.js';
 import { importGitHubSkill, updateGitHubSkill } from '../skill-github.js';
 import { parseGitHubSkillUrl } from '../../shared/skills.js';
-import { addProject, createChatgptProjectFor, getProject } from '../projects.js';
+import { addProject, addGitHubProject, createChatgptProjectFor, getProject } from '../projects.js';
+import { githubCli } from '../github-cli.js';
+import { parseGitHubRepository } from '../github-project.js';
 import { resolvePath } from '../sandbox.js';
 import { conversationAttachment } from '../session/store.js';
 import { readSession, readSessionList } from '../session/read-model.js';
@@ -135,7 +137,7 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
   }));
 
   reg.register('cos_manage', toolDeclaration('cos_manage', () => ({
-    description: 'Manage CoS through its existing owners: catalog plugin install, restart/update/remove/enable, connector refresh, managed skill refresh/enable/import/update/remove, create chat or send to a same-project chat, add project from approved folder, request native project for current project. Supply a fresh lowercase UUID for a new chat/message, reuse it only to reconcile that exact input. Chat sends require Local control API actions. Native confirmation protects installations, removals and updates. No raw commands, credentials, root grants, or permission changes.',
+    description: 'Manage CoS through its existing owners: catalog plugin install, restart/update/remove/enable, connector refresh, managed skill refresh/enable/import/update/remove, create chat or send to a same-project chat, add project from approved folder or verified GitHub repository, request native project for current project. Supply a fresh lowercase UUID for a new chat/message, reuse it only to reconcile that exact input. Chat sends require Local control API actions. Native confirmation protects installations, removals and updates. No raw commands, credentials, root grants, or permission changes.',
     inputSchema: cosManageSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   })), input => guard('cos_manage', () => serial(async () => {
@@ -173,6 +175,11 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         return response(pluginInventory(snapshot));
       }
       case 'plugin_enable': plugin(input.id); await stillOwner(); return response(pluginInventory(await pluginManager.setEnabled(input.id, input.enabled)));
+      case 'plugin_tool_enable': {
+        if (!plugin(input.id).tools.some(t => t.name === input.name)) return fail('Plugin tool not found.');
+        await stillOwner();
+        return response(pluginInventory(await pluginManager.setToolEnabled(input.id, input.name, input.enabled)));
+      }
       case 'plugin_update':
       case 'plugin_remove': {
         const selected = plugin(input.id);
@@ -237,6 +244,24 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         await confirmation('Add CoS project?', resolved.real);
         await stillOwner();
         return response(projectView(await addProject(resolved.real)));
+      }
+      case 'project_github_add': {
+        if (!source.projectId) return fail('Start in a GitHub CLI-connected CoS project to select its verified account.');
+        const current = await getProject(source.projectId);
+        const accountId = current?.githubCli?.accountId;
+        if (!current?.githubOnly || current.ungrouped || !accountId) return fail('Connect the GitHub account in the repository picker first.');
+        const url = parseGitHubRepository(input.url).url;
+        const verified = await githubCli.verifyRepository(url, accountId);
+        await confirmation('Add GitHub-only CoS project?', verified.repository.url + '\nVerified GitHub account ID: ' + accountId);
+        await stillOwner();
+        const live = await getProject(source.projectId);
+        if (!live?.githubOnly || live.ungrouped || live.githubCli?.accountId !== accountId || live.githubCli.repositoryId !== current.githubCli?.repositoryId)
+          return fail('The selected GitHub project/account changed.');
+        const checked = await githubCli.verifyRepository(verified.repository.url, accountId);
+        if (checked.binding.accountId !== accountId || checked.binding.repositoryId !== verified.binding.repositoryId)
+          return fail('The GitHub repository identity changed.');
+        await stillOwner();
+        return response(projectView(await addGitHubProject(checked.repository.url, undefined, checked.binding, { preserveExistingBinding: true })));
       }
       case 'project_native_create': {
         if (!source.projectId) return fail('Open a chat inside the CoS project first.');

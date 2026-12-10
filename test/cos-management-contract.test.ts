@@ -9,6 +9,9 @@ describe('CoS management contract', () => {
     expect(cosManageSchema.safeParse({ action: 'plugin_install', catalogId: 'blender', credentials: { key: 'secret' } }).success).toBe(false);
     expect(cosManageSchema.safeParse({ action: 'plugin_enable', id: 'x' }).success).toBe(false);
     expect(cosManageSchema.safeParse({ action: 'set_permissions' }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'project_github_add', url: 'https://github.com/owner/repo', accountId: 123 }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'project_github_add', url: 'https://github.com/owner/repo' }).success).toBe(true);
+    expect(cosManageSchema.safeParse({ action: 'plugin_tool_enable', id: 'p', name: 'tool', enabled: false }).success).toBe(true);
     expect(cosManageSchema.safeParse({ action: 'chat_send', sessionId: 'session-123', id: 'bad', text: 'test' }).success).toBe(false);
     expect(cosInspectSchema.safeParse({ action: 'chat', sessionId: '../secret' }).success).toBe(false);
     expect(cosInspectSchema.safeParse({ action: 'chat', sessionId: 'session-123', limit: 1000 }).success).toBe(false);
