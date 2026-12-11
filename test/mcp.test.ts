@@ -1072,7 +1072,7 @@ describe('surface boundaries', () => {
     everything();
     const names = toolNames(await core('tools/list'));
     // find is absent because exec_command is present — they are mutually exclusive.
-    expect(names).toEqual(['agents', 'apply_patch', 'ask_user_to_run', 'exec', 'exec_command', 'github_read', 'github_write', 'history_read', 'prompt_watch', 'read', 'save_image', 'update_plan', 'usage', 'user_request_status', 'view_image', 'write_stdin']);
+    expect(names).toEqual(['agents', 'apply_patch', 'ask_user_to_run', 'cos_inspect', 'cos_manage', 'exec', 'exec_command', 'github_read', 'github_write', 'history_read', 'prompt_watch', 'read', 'save_image', 'update_plan', 'usage', 'user_request_status', 'view_image', 'write_stdin']);
     for (const name of surfaceDefinition('desktop').tools.filter(name => name !== 'exec')) expect(names, name).not.toContain(name);
   });
 
@@ -1462,7 +1462,10 @@ describe('surface boundaries', () => {
     const history = coreTools.filter(tool => tool.name === 'history_read');
     expect(history).toHaveLength(1);
     expect(Buffer.byteLength(JSON.stringify(history), 'utf8')).toBeLessThan(2_000);
-    const originalCore = coreTools.filter(tool => !nativeGitHub.includes(tool) && !history.includes(tool));
+    const management = coreTools.filter(tool => tool.name === 'cos_inspect' || tool.name === 'cos_manage');
+    expect(management).toHaveLength(2);
+    expect(Buffer.byteLength(JSON.stringify(management), 'utf8')).toBeLessThan(13_000);
+    const originalCore = coreTools.filter(tool => !nativeGitHub.includes(tool) && !history.includes(tool) && !management.includes(tool));
     const coreBytes = Buffer.byteLength(JSON.stringify(originalCore), 'utf8');
     const nativeBytes = Buffer.byteLength(JSON.stringify(nativeGitHub), 'utf8');
     // Preserve the old Core budget; native schemas add separate bounded, typed operations.
@@ -1517,8 +1520,9 @@ describe('surface boundaries', () => {
                 // to trim to fit a budget. The non-Windows number is the one that says whether *our* additions have
                 // grown, so both are asserted rather than one loose bound covering both.
                 ? (process.platform === 'win32' ? 3_800 : 3_500)
-                : tool.name === 'github_read' || tool.name === 'github_write'
-                  ? 4_500 : 3_000;
+                : tool.name === 'cos_manage' ? 10_000 : tool.name === 'cos_inspect' ? 4_000
+                  : tool.name === 'github_read' || tool.name === 'github_write'
+                    ? 4_500 : 3_000;
       expect(bytes, `${tool.name} schema is ${bytes} bytes`).toBeLessThan(budget);
     }
   });

@@ -120,12 +120,18 @@ export function addProject(folderPath: string, options: { chatgpt?: 'later'; git
 /** A cloud-only GitHub project. The only persistent data is the catalog's repo URL and identity.
  * No Git process, folder picker, disk I/O or filesystem root approval is involved.
  */
-export function addGitHubProject(repositoryUrl: string, binding?: GitHubNativeBinding, cliBinding?: GitHubCliBinding): Promise<LocalProject> {
+export function addGitHubProject(repositoryUrl: string, binding?: GitHubNativeBinding, cliBinding?: GitHubCliBinding, options: { preserveExistingBinding?: boolean } = {}): Promise<LocalProject> {
   const repository = parseGitHubRepository(repositoryUrl);
   const operation = mutations.then(async () => {
     const projects = await listProjects();
     const existing = projects.find(row => row.githubOnly && row.github?.toLowerCase() === repository.url.toLowerCase());
     if (existing) {
+      // Model-created projects never relink or restore an existing project. The picker owns those choices.
+      if (options.preserveExistingBinding) {
+        if (existing.ungrouped || !cliBinding || !existing.githubCli || !matchingGitHubIdentity(existing.githubCli, cliBinding))
+          throw new Error('This repository already has a different or ungrouped project. Use the repository picker.');
+        return existing;
+      }
       if (cliBinding && [existing.githubCli?.repositoryId, existing.githubNative?.repositoryId].some(id => id !== undefined && id !== cliBinding.repositoryId))
         throw new Error('GitHub repository identity changed. Refresh and select the repository again.');
       if (!existing.ungrouped && !binding && !cliBinding) return existing;

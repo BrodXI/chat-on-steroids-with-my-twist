@@ -841,6 +841,20 @@
   const WORKER_RECEIPT_WAIT_MS = 10 * 60_000;
   /** Waits before asking the worker again for a send acknowledgement whose reply was lost. */
   const ACK_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
+  /** Retry only the exact receipt, never the native Send. A non-null worker
+   * response is not custody (e.g. a temporarily full receipt journal). */
+  async function handOffDesktopReceipt(payload) {
+    for (let attempt = 0; attempt <= ACK_RETRY_DELAYS_MS.length && alive; attempt++) {
+      if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
+      if (!alive) break;
+      let reply;
+      try { reply = await ask(payload); } catch { /* Worker or storage is temporarily unavailable. */ }
+      if (reply?.data?.ok === true) return true;
+      if (['stale_send_receipt', 'conflicting_send_receipt', 'missing_send_receipt'].includes(reply?.error) ||
+          (reply?.status >= 400 && reply.status < 500 && ![401, 408, 426, 429].includes(reply.status))) return false;
+    }
+    return false;
+  }
   let userSendReceipt = null;
   const pageViewChecks = new Set(); // Existing readiness waits also observe accepted MAIN-world snapshots.
   const sendText = (value) => String(value || '').replace(/\s+/g, '');
@@ -14162,13 +14176,7 @@
         return users.find(row => !before.has(row.id) && matchesSubmittedBootstrap(row, input.text)) || null;
       }, onTarget, DESKTOP_RECEIPT_MS);
       if (!receipt) return fail('Native Send receipt was not confirmed.');
-      let acknowledged = null;
-      for (let attempt = 0; attempt < ACK_RETRY_DELAYS_MS.length + 1 && alive; attempt++) {
-        if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
-        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: target, messageId: receipt.id, owner: input.owner, ack: true });
-        if (acknowledged !== null && acknowledged !== undefined) break;
-      }
-      return acknowledged?.data?.ok === true;
+      return handOffDesktopReceipt({ type: 'desktop_input', id: message.id, conversationId: target, messageId: receipt.id, owner: input.owner, ack: true });
     } finally {
       // Never sent: close ChatGPT's editor so the question stays as it was.
       if (editor && !sendAttempted) { try { editor.cancel(); } catch { /* A closed editor needs nothing. */ } }
@@ -14768,13 +14776,7 @@
       // sat in "browser" for hours with its chat and queue blocked (2026-10-16).
       // The wait between attempts uses this script's own timer: a plain one was never seen to fire
       // in a background Firefox window, so the second attempt never went out.
-      let acknowledged = null;
-      for (let attempt = 0; attempt < ACK_RETRY_DELAYS_MS.length + 1 && alive; attempt++) {
-        if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
-        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ack: true });
-        if (acknowledged !== null && acknowledged !== undefined) break;
-      }
-      const accepted = acknowledged?.data?.ok === true;
+      const accepted = await handOffDesktopReceipt({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ack: true });
       if (accepted && deliveredConversation && receipt.user?.id && sendingTarget() &&
           userSendReceipt === witnessedSendReceipt && witnessedSendReceipt?.text === submittedText &&
           (witnessedSendReceipt.conversationId === target ||
