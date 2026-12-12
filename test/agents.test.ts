@@ -3667,7 +3667,9 @@ describe('through the MCP endpoint', () => {
     const sent = await structuredAsChat(PRIME_CHAT, 'message', { to: 'worker-1', text: 'receipt test assignment' });
     expect(sent).toMatchObject({ action: 'message', queued: [{ to: 'worker-1' }],
       receipts: [{ message_id: expect.stringMatching(/^[0-9a-f]{8}$/), to: 'worker-1', state: 'queued' }] });
-    const [{ message_id }] = sent.receipts as Array<{ message_id: string }>;
+    const receipt = (sent.receipts as Array<{ message_id: string }>)[0];
+    if (!receipt) throw new Error('Expected a queued message receipt');
+    const { message_id } = receipt;
     const read = await structuredAsChat(PRIME_CHAT, 'receipt', { receipt_id: message_id });
     expect(read).toMatchObject({ action: 'receipt', receipt: { message_id, state: 'queued' } });
     const status = await structuredAsChat(PRIME_CHAT, 'status');
