@@ -2587,6 +2587,29 @@ describe('native conversation length notice', () => {
     main.append(notice); document.body.append(main);
     expect(api.errors()).toContainEqual(expect.objectContaining({ text: message, reason: 'conversation_length', recoverable: false }));
   });
+  it('recognizes the native maximum-length alert card with a separate Start new chat action', () => {
+    const main = document.createElement('main');
+    main.innerHTML = '<aside role="alert"><div aria-hidden="true"></div><div><div><div><div><div></div></div></div><div><button type="button">Start new chat</button></div></div></div></aside>';
+    const card = main.querySelector('aside')!;
+    card.querySelector('div > div > div > div > div')!.textContent = message;
+    document.body.append(main);
+    expect(api.errors()).toEqual([expect.objectContaining({
+      text: message, reason: 'conversation_length', node: card.querySelector('button')!.parentElement!.parentElement,
+      recoverable: false
+    })]);
+  });
+  it.each([
+    '<aside><div>{{notice}}</div><button>Start new chat</button></aside>',
+    '<aside><aside role="alert"><div>{{notice}}</div><button>Start new chat</button></aside></aside>',
+    '<nav><aside role="alert"><div>{{notice}}</div><button>Start new chat</button></aside></nav>',
+    '<div data-message-author-role="assistant"><aside role="alert"><div>{{notice}}</div><button>Start new chat</button></aside></div>',
+    '<aside role="alert" hidden><div>{{notice}}</div><button>Start new chat</button></aside>'
+  ])('rejects maximum-length lookalikes in excluded surfaces: %s', markup => {
+    const main = document.createElement('main');
+    main.innerHTML = markup.replace('{{notice}}', message);
+    document.body.append(main);
+    expect(api.errors()).not.toContainEqual(expect.objectContaining({ reason: 'conversation_length' }));
+  });
   it('detects a split notice in the current shell after a hidden old main', () => {
     const stale = document.createElement('main');
     stale.hidden = true;
