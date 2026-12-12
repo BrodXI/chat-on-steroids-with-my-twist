@@ -22136,6 +22136,42 @@ describe('the goal loop', () => {
   const peeks = (harnessed: Harness): number =>
     harnessed.sent.filter((message) => message.type === 'activity').length;
 
+  it('releases a settling lock on navigation so the next chat can collect its own durable final', async () => {
+    const other = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+    const pending = { replyId: 'other-final', turnId: 'g-other', acceptedAt: 1000, eventSeq: 12 };
+    live = await harness(`https://chatgpt.com/c/${CHAT}`, {
+      ...goalReplies(),
+      activity: message => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null,
+        goal: { enabled: true, own: true, mode: 'loop', hasKey: true, model: MODEL,
+          pending: message.conversationId === other ? pending : null, draft: null } } }),
+      goal_draft: () => goalReplies().goal_draft()
+    });
+    await live.hook.pullActivity();
+    const timer = live.window.setTimeout;
+    const wakes: Array<() => void> = [];
+    live.window.setTimeout = ((fn: () => void, ms?: number) => {
+      if (ms === 1000) { wakes.push(fn); return 0; }
+      return timer(fn, ms);
+    }) as typeof live.window.setTimeout;
+    // The old watch owns the lock before its first poll. Navigate without
+    // letting that suspended continuation exit first.
+    live.hook.noteGoalTurn(null, 'completed', 'g-old');
+    expect(wakes.length).toBeGreaterThan(0);
+    live.window.history.pushState({}, '', `/c/${other}`);
+    live.hook.observe();
+    await settle();
+    await live.hook.pullActivity();
+    await settle();
+    expect(drafts(live)).toEqual([expect.objectContaining({
+      conversationId: other, turnId: pending.turnId, terminalRequired: true
+    })]);
+    for (const wake of wakes.splice(0)) wake();
+    await settle();
+    await live.hook.pullActivity();
+    await settle();
+    expect(drafts(live)).toHaveLength(1);
+  });
+
   it('restores a saved chat goal without replaying a historical finished answer as fresh work', async () => {
     let requested = 0;
     live = await harness(`https://chatgpt.com/c/${CHAT}`, {

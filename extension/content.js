@@ -11610,7 +11610,10 @@
         }
         const nativeGenerating = CLF_DOM.generating();
         const durable = goalConfig?.pending;
-        if (goalDraft?.turnId === forTurn) return;
+        if (goalDraft?.turnId === forTurn) {
+          setGoalPhase('drafting');
+          return;
+        }
         if (nativeGenerating && pending === 0 && durable?.replyId && durable.turnId === forTurn) {
           // The app already recorded this exact final. A stale Stop control
           // must go through its existing terminal-proof/deadline/Stop-claim
@@ -11726,15 +11729,18 @@
   }
 
   async function requestGoalDraft(forTurn, current, terminalRequired = false) {
+    const target = conversationId;
+    const onSource = () => current() && CLF_DOM.conversationId() === target;
+    if (!onSource()) return;
     goalTypingSince = 0;
     setGoalPhase('requesting');
     const reply = await ask({
       type: 'goal_draft',
-      conversationId,
+      conversationId: target,
       turnId: forTurn,
       ...(terminalRequired ? { terminalRequired: true } : {})
-    });
-    if (!current()) return;
+    }, onSource);
+    if (!onSource()) return;
     if (!reply || reply.ok !== true) {
       // HTTP failures retain call()'s { ok, status, data } envelope; worker/transport
       // failures have top-level fields. Keep the machine code separate from display text.

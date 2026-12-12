@@ -23,7 +23,7 @@ const watcherSource = script.slice(start, end) + '\n' + script.slice(idleStart, 
 type OwedTurn = { ended: unknown; outcome: string; endedTurnId: string; forId: string; forEpoch: number };
 
 function harness(toolDurationMs: number, abandonAtMs = Infinity, compactAtMs = Infinity, navigateAtMs = Infinity,
-  options: { nativeStop?: boolean; durableTurn?: string; terminal?: boolean; queuePending?: boolean } = {}) {
+  options: { nativeStop?: boolean; durableTurn?: string; terminal?: boolean; queuePending?: boolean; queueOnPermit?: boolean } = {}) {
   let clock = 0;
   let busy = false;
   let draftCalls = 0;
@@ -68,7 +68,7 @@ function harness(toolDurationMs: number, abandonAtMs = Infinity, compactAtMs = I
     peekPendingTools: async () => clock < toolDurationMs ? 1 : 0,
     CLF_DOM: {
       generating: () => nativeStop,
-      conversationId: () => context.conversationId,
+      conversationId: (): string => context.conversationId,
       composerVisible: () => true,
       composerText: () => '',
       hasComposerAttachments: () => false,
@@ -78,6 +78,7 @@ function harness(toolDurationMs: number, abandonAtMs = Infinity, compactAtMs = I
     ask: async (message: { nativeBusy?: boolean; turnId?: string }) => {
       if (!message.nativeBusy || message.turnId !== options.durableTurn) throw new Error('Unexpected recovery request');
       recoveryRequests++;
+      if (options.queueOnPermit) context.goalConfig.queuePending = true;
       return { data: { recovery: { stop: allowStop } } };
     },
     stopAutomationGeneration: async (safe: () => boolean) => {
@@ -145,6 +146,28 @@ describe('Goal/Loop page settling', () => {
       expect(test.recovery()).toEqual({ requests: 0, stops: 0 });
       expect(test.snapshot().draftCalls).toBe(0);
     }
+  });
+
+  it('preserves queued user input even if it arrives during the Stop permission request', async () => {
+    const test = harness(0, 3000, Infinity, Infinity, {
+      nativeStop: true, durableTurn: 'turn-A', terminal: true, queueOnPermit: true
+    });
+    test.permitStop();
+    await test.run();
+    await test.recover();
+    expect(test.recovery()).toEqual({ requests: 1, stops: 0 });
+    expect(test.snapshot().draftCalls).toBe(0);
+  });
+
+  it('does not draft or Stop when user input already owns the queue', async () => {
+    const test = harness(0, 3000, Infinity, Infinity, {
+      nativeStop: true, durableTurn: 'turn-A', terminal: true, queuePending: true
+    });
+    test.permitStop();
+    await test.run();
+    await test.recover();
+    expect(test.recovery()).toEqual({ requests: 0, stops: 0 });
+    expect(test.snapshot().draftCalls).toBe(0);
   });
 
   it('uses the durable pickup for a normally settled final without a second request', async () => {
