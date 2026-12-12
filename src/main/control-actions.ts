@@ -137,8 +137,10 @@ function chosenModel(model: string | undefined, effort: ReasoningEffort | undefi
   return { model: choice.id, reasoningEffort: effort };
 }
 
-async function send(rawBody: unknown): Promise<ActionReply> {
+/** Shared durable input admission. Model callers supply an additional live authority check; HTTP callers retain their original gate. */
+export async function sendControlInput(rawBody: unknown, authorize?: () => Promise<void>): Promise<ActionReply> {
   const body = parse(sendBody, rawBody);
+  await authorize?.();
   const text = body.text.trim();
   const selection = chosenModel(body.model, body.reasoningEffort);
 
@@ -151,6 +153,7 @@ async function send(rawBody: unknown): Promise<ActionReply> {
         existing.model !== selection.model || existing.reasoningEffort !== selection.reasoningEffort) {
       throw new RequestError(409, 'id_conflict', 'this id belongs to a different message');
     }
+    await authorize?.();
     const replay: ControlApiSendResult = { input: projectInput(existing), replayed: true };
     return { status: 200, body: replay };
   }
@@ -197,6 +200,7 @@ async function send(rawBody: unknown): Promise<ActionReply> {
     authoredSource: 'text'
   };
   // The switch can flip while the lookups above run; this is the last point before the outbox.
+  await authorize?.();
   if (!actionsAllowed()) throw new RequestError(403, 'actions_disabled');
   let row: InputEntry;
   try {
@@ -288,7 +292,7 @@ export async function serveAction(method: string, route: string, body: unknown):
     if (!actionsAllowed()) throw new RequestError(403, 'actions_disabled');
   });
   if (worker) return worker;
-  if (route === '/v1/inputs') return send(body);
+  if (route === '/v1/inputs') return sendControlInput(body);
   const watchMatch = COMPLETE_WATCH_ROUTE.exec(route);
   if (watchMatch) {
     const input = parse(completeWatchBody, body);

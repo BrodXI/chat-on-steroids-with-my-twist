@@ -664,7 +664,8 @@ const configSchema = z.object({
         .catch(DEFAULT_MCP.instructions),
       // Opt-in only: a malformed value repairs to off, the rotating default.
       persistentUrls: z.boolean().optional().default(false).catch(false),
-      suppressUnattributedNotices: z.boolean().optional().default(false).catch(false)
+      suppressUnattributedNotices: z.boolean().optional().default(false).catch(false),
+      manageCos: z.boolean().optional().catch(undefined)
     })
     .optional()
     .default({ ...DEFAULT_MCP })

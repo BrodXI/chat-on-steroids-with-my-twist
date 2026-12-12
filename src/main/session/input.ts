@@ -254,6 +254,12 @@ const STATE = 'session-input';
 const TOOL_INPUT_TEXT_BYTES = 128000;
 /** A confirmed send receipt lands in seconds. This only bounds one that is never reported. */
 const UNCERTAIN_SEND_MS = 15 * 60_000;
+// The companion's normal native receipt wait is two minutes. A one-shot
+// completion should not hold all later work for six hours if its page dies.
+// This retires custody only; the original owner remains the only late ACK owner.
+const COMPLETION_UNCERTAIN_SEND_MS = 5 * 60_000;
+const UNCERTAIN_RECEIPT_RETENTION_MS = 24 * 60 * 60_000;
+const UNCERTAIN_RECEIPT_RETENTION_LIMIT = 100;
 const UNCLAIMED_PICKUP_RETRY_MIN_MS = 2 * 60_000;
 const UNCLAIMED_PICKUP_RETRY_MAX_AGE_MS = 30 * 60_000;
 /**
@@ -935,7 +941,8 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
     // first send is retired the same way: held for hours it was invisible and kept
     // every automatic extension update waiting (2.1.41 release round).
     if (row.state === 'browser' && row.sendAuthorizedAt !== undefined && !row.recovery &&
-        !row.companionInputId && manualInput(row) && Date.now() - row.sendAuthorizedAt >= UNCERTAIN_SEND_MS)
+        !row.companionInputId && ((row.scheduled?.completionWatch && Date.now() - row.sendAuthorizedAt >= COMPLETION_UNCERTAIN_SEND_MS) ||
+          (manualInput(row) && Date.now() - row.sendAuthorizedAt >= UNCERTAIN_SEND_MS)))
       return { ...row, state: 'cancelled', error: UNCONFIRMED_SEND };
     if (row.state === 'browser' && row.sendAuthorizedAt !== undefined && Date.now() - row.sendAuthorizedAt >= ABANDONED_SEND_MS)
       return { ...row, state: 'cancelled', error: UNCONFIRMED_SEND };
@@ -1080,7 +1087,21 @@ function append(current: InputEntry[], entry: InputEntry, stackDirect = false): 
   const imageBytes = (row: InputEntry): number => [...row.images ?? [], ...row.toolImages ?? []].reduce((sum, image) => sum + image.dataUrl.length, 0) +
     (row.attachments ?? []).reduce((sum, file) => sum + (file.preview?.length ?? 0), 0);
   if ([...active, entry].reduce((sum, row) => sum + imageBytes(row), 0) > 4 * 1024 * 1024) throw new Error('The image queue is full');
-  const history = current.filter((row) => terminal(row) && !needsHistory(row) && !pendingStages(row)).slice(-50);
+  const finished = current.filter((row) => terminal(row) && !needsHistory(row) && !pendingStages(row));
+  // High-throughput multi-chat work used to evict a lost Send's owner after
+  // 50 unrelated finished inputs, so the browser's eventual exact ACK got 409.
+  // Give these inert, never-replayable receipts a separate bounded retention
+  // priority within the existing byte budget. No new queue or delivery authority.
+  const now = Date.now();
+  const companions = new Set(current.flatMap(row => row.companionInputId ? [row.companionInputId] : []));
+  const uncertain = finished.filter(row => row.state === 'cancelled' && row.error === UNCONFIRMED_SEND &&
+    row.requiresAuthorization === true && row.sendAuthorizedAt !== undefined && row.deliveredAt === undefined &&
+    !row.cancelledByUser && row.purpose !== 'decision' && !row.companionInputId && !companions.has(row.id) &&
+    now >= row.sendAuthorizedAt && now - row.sendAuthorizedAt < UNCERTAIN_RECEIPT_RETENTION_MS)
+    .sort((a, b) => a.sendAuthorizedAt! - b.sendAuthorizedAt!).slice(-UNCERTAIN_RECEIPT_RETENTION_LIMIT);
+  const protectedIds = new Set(uncertain.map(row => row.id));
+  // Ordinary history is evicted first when the existing byte limit is reached.
+  const history = [...finished.filter(row => !protectedIds.has(row.id)).slice(-50), ...uncertain];
   const bytes = (row: InputEntry): number => Buffer.byteLength(row.text) + Buffer.byteLength(row.deliveryText ?? '') + Buffer.byteLength(row.response ?? '') + Buffer.byteLength(JSON.stringify(row.stages ?? [])) + imageBytes(row);
   let retainedBytes = [...history, ...active, entry].reduce((sum, row) => sum + bytes(row), 0);
   while (history.length && retainedBytes > 2048000) retainedBytes -= bytes(history.shift()!);

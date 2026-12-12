@@ -107,11 +107,12 @@ const CORE: SurfaceDefinition = {
     'and saving images and files ChatGPT generates onto this computer. ' +
     'Create recurring follow-up prompts or monitor a GitHub Actions run and resume the same chat when it completes. ' +
     'Native GitHub repository reads, branch commits, draft PRs and Actions for explicitly connected cloud projects. ' +
+    'Inspect and manage CoS itself: plugins, skills, connector refreshes, project chats, and new projects (user opt-in). ' +
     'Also displays task plans and — when the user has ' +
     'enabled it — spawns and coordinates worker agents, subagents or a parallel swarm across several ChatGPT conversations.',
   cardSummary: 'Files, plans, task watchers and terminal.',
   required: true,
-  tools: ['read', 'view_image', 'find', 'apply_patch', 'save_image', 'exec_command', 'write_stdin', 'ask_user_to_run', 'user_request_status', 'update_plan', 'prompt_watch', 'github_read', 'github_write', 'history_read', 'agents', 'session_finish', 'usage', 'exec']
+  tools: ['read', 'view_image', 'find', 'apply_patch', 'save_image', 'exec_command', 'write_stdin', 'ask_user_to_run', 'user_request_status', 'update_plan', 'prompt_watch', 'cos_inspect', 'cos_manage', 'github_read', 'github_write', 'history_read', 'agents', 'session_finish', 'usage', 'exec']
 };
 
 /**

@@ -210,6 +210,15 @@ let closing = false;
  */
 let commandAckOutbox = [];
 let ackingCommands = false;
+// A receipt for one chat must not monopolize recovery for unrelated chats. A
+// bounded rotating sweep also keeps maintenance responsive when the bridge is slow.
+const ACK_SWEEP_LIMIT = 8;
+const ACK_SWEEP_BUDGET_MS = 12_000;
+let ackSweepCursor = 0;
+function ackScope(entry) {
+  return entry.conversationId ? `chat:${entry.conversationId}`
+    : entry.provisional ? `page:${entry.provisional}` : `id:${entry.id}`;
+}
 
 /**
  * Which ChatGPT conversation each browser tab currently represents.
@@ -1442,12 +1451,24 @@ async function drainCommandAcks(targetId = null) {
   let targetResult = null;
   let changed = false;
   try {
-    for (const entry of [...commandAckOutbox]) {
-      if (!entry || typeof entry.id !== 'string' || !entry.id) {
-        commandAckOutbox = commandAckOutbox.filter((candidate) => candidate !== entry);
-        changed = true;
-        continue;
-      }
+    const valid = commandAckOutbox.filter(entry => entry && typeof entry.id === 'string' && entry.id);
+    if (valid.length !== commandAckOutbox.length) { commandAckOutbox = valid; changed = true; }
+    const scopes = [...new Set(commandAckOutbox.map(ackScope))];
+    const target = targetId === null ? null : commandAckOutbox.find(entry => entry.id === targetId);
+    const targetScope = target ? ackScope(target) : null;
+    const start = scopes.length ? ackSweepCursor % scopes.length : 0;
+    // A live page reporting a new receipt gets its own lane first. Keep FIFO
+    // within that lane, including command/bootstrap ACKs which gate observations.
+    // Other lanes are serviced by the already-standing retry alarm.
+    const remaining = targetScope ? [targetScope] : [...scopes.slice(start), ...scopes.slice(0, start)];
+    const deadline = Date.now() + ACK_SWEEP_BUDGET_MS;
+    let attempts = 0;
+    while (remaining.length && attempts < ACK_SWEEP_LIMIT && (attempts === 0 || Date.now() < deadline)) {
+      const scope = remaining.shift();
+      const entry = commandAckOutbox.find(candidate => ackScope(candidate) === scope);
+      if (!entry) continue;
+      attempts++;
+      if (!targetScope) ackSweepCursor = (scopes.indexOf(scope) + 1) % scopes.length;
       const inputReceipt = entry.kind === 'input';
       const payload = inputReceipt ? { id: entry.id, owner: entry.owner, conversationId: entry.conversationId, messageId: entry.messageId } : commandAckPayload(
         entry.id,
@@ -1478,6 +1499,8 @@ async function drainCommandAcks(targetId = null) {
           // blacklist a valid superseding resume command for the rest of the browser session.
           settled = [...new Set([...settled, payload.id])].slice(-40);
         }
+        if (entry.id === targetId) break;
+        if (commandAckOutbox.some(candidate => ackScope(candidate) === scope)) remaining.push(scope);
         continue;
       }
 
@@ -1487,10 +1510,17 @@ async function drainCommandAcks(targetId = null) {
       if (result.status >= 400 && result.status < 500 && ![401, 408, 426, 429].includes(result.status)) {
         commandAckOutbox = commandAckOutbox.filter((candidate) => candidate !== entry);
         changed = true;
+        if (entry.id === targetId) break;
+        if (commandAckOutbox.some(candidate => ackScope(candidate) === scope)) remaining.push(scope);
         continue;
       }
       scheduleRetry();
-      break;
+      // This lane stays pending, not its later ACKs and not another chat's.
+      // Common connection/auth/rate-limit failures do stop this pass: don't
+      // hammer an unavailable bridge. The rotating cursor gives other lanes
+      // their turn on subsequent maintenance passes.
+      if (entry.id === targetId || !token || [401, 426, 429].includes(result.status) ||
+          result.error === 'app_not_found') break;
     }
     if (changed) await persistLive();
     if (commandAckOutbox.length > 0) scheduleRetry();

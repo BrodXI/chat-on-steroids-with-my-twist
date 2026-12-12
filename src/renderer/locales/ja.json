@@ -4177,5 +4177,15 @@
   "Right-click in the built-in browser": "内蔵ブラウザーで右クリック",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "内蔵ブラウザーのページで、切り取り・コピー・貼り付け・選択、リンクや画像のコピーができるメニューが使えます。",
   "Renames reach ChatGPT": "名前変更が ChatGPT にも届く",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "オプションの設定で、ここで名前を変更すると開いている ChatGPT のチャットも変更されます。"
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "オプションの設定で、ここで名前を変更すると開いている ChatGPT のチャットも変更されます。",
+  "Let GPT manage CoS": "GPT に CoS の管理を許可",
+  "Allow proven CoS chats to manage plugins and skills and inspect their project chats. Chat sends also require Local control API and Allow actions. New software installs and destructive changes need local confirmation.": "確認済みの CoS チャットにプラグインやスキルの管理と同じプロジェクトのチャットの閲覧を許可します。送信にはローカル制御 API とアクションの許可も必要です。新規インストールや破壊的な変更にはローカルでの確認が必要です。",
+  "This repository already has a different or ungrouped project. Use the repository picker.": "このリポジトリには別のプロジェクトまたはグループ化されていないプロジェクトが既にあります。リポジトリ選択画面を使用してください。",
+  "CoS management": "CoS の管理",
+  "Install {0}?": "{0} をインストールしますか？",
+  "CoS will install and start the catalog integration ({0}). Review its source and requirements in Plugins if unsure.": "CoS はカタログの連携機能 ({0}) をインストールして起動します。不明な点があればプラグインでソースと要件を確認してください。",
+  "Import GitHub skill?": "GitHub スキルをインポートしますか？",
+  "Add CoS project?": "CoS プロジェクトを追加しますか？",
+  "Add GitHub-only CoS project?": "GitHub 専用の CoS プロジェクトを追加しますか？",
+  "Verified GitHub account ID: {0}": "確認済み GitHub アカウント ID: {0}"
 }

@@ -4177,5 +4177,15 @@
   "Right-click in the built-in browser": "Nhấp chuột phải trong trình duyệt tích hợp",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Các trang trong trình duyệt tích hợp giờ có menu để cắt, sao chép, dán, chọn và sao chép liên kết, hình ảnh.",
   "Renames reach ChatGPT": "Đổi tên đến được ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Một tùy chọn đổi tên cuộc trò chuyện đang mở trong ChatGPT khi tên được đổi ở đây."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Một tùy chọn đổi tên cuộc trò chuyện đang mở trong ChatGPT khi tên được đổi ở đây.",
+  "Let GPT manage CoS": "Cho phép GPT quản lý CoS",
+  "Allow proven CoS chats to manage plugins and skills and inspect their project chats. Chat sends also require Local control API and Allow actions. New software installs and destructive changes need local confirmation.": "Cho phép các cuộc trò chuyện CoS đã xác minh quản lý plugin và kỹ năng, đồng thời xem các cuộc trò chuyện trong dự án. Gửi tin nhắn cũng cần API điều khiển cục bộ và Cho phép hành động. Cài đặt mới và thay đổi mang tính phá hủy cần xác nhận cục bộ.",
+  "This repository already has a different or ungrouped project. Use the repository picker.": "Kho lưu trữ này đã có dự án khác hoặc dự án chưa được nhóm. Hãy dùng bộ chọn kho lưu trữ.",
+  "CoS management": "Quản lý CoS",
+  "Install {0}?": "Cài đặt {0}?",
+  "CoS will install and start the catalog integration ({0}). Review its source and requirements in Plugins if unsure.": "CoS sẽ cài đặt và khởi chạy tích hợp từ danh mục ({0}). Nếu chưa chắc chắn, hãy xem nguồn và yêu cầu trong mục Plugin.",
+  "Import GitHub skill?": "Nhập kỹ năng GitHub?",
+  "Add CoS project?": "Thêm dự án CoS?",
+  "Add GitHub-only CoS project?": "Thêm dự án CoS chỉ dùng GitHub?",
+  "Verified GitHub account ID: {0}": "ID tài khoản GitHub đã xác minh: {0}"
 }

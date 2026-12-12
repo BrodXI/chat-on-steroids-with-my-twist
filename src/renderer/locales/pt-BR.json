@@ -4347,5 +4347,15 @@
   "Right-click in the built-in browser": "Clique direito no navegador integrado",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "As páginas do navegador integrado agora têm um menu para recortar, copiar, colar e selecionar, e para copiar links e imagens.",
   "Renames reach ChatGPT": "A renomeação chega ao ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Uma configuração opcional renomeia a conversa aberta no ChatGPT quando ela é renomeada aqui."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Uma configuração opcional renomeia a conversa aberta no ChatGPT quando ela é renomeada aqui.",
+  "Let GPT manage CoS": "Permitir que o GPT gerencie o CoS",
+  "Allow proven CoS chats to manage plugins and skills and inspect their project chats. Chat sends also require Local control API and Allow actions. New software installs and destructive changes need local confirmation.": "Permite que chats verificados do CoS gerenciem plugins e habilidades e consultem os chats do projeto. O envio também exige a API de controle local e Permitir ações. Novas instalações e alterações destrutivas exigem confirmação local.",
+  "This repository already has a different or ungrouped project. Use the repository picker.": "Este repositório já tem um projeto diferente ou não agrupado. Use o seletor de repositórios.",
+  "CoS management": "Gerenciamento do CoS",
+  "Install {0}?": "Instalar {0}?",
+  "CoS will install and start the catalog integration ({0}). Review its source and requirements in Plugins if unsure.": "O CoS instalará e iniciará a integração do catálogo ({0}). Em caso de dúvida, confira a origem e os requisitos em Plugins.",
+  "Import GitHub skill?": "Importar habilidade do GitHub?",
+  "Add CoS project?": "Adicionar projeto do CoS?",
+  "Add GitHub-only CoS project?": "Adicionar projeto do CoS somente do GitHub?",
+  "Verified GitHub account ID: {0}": "ID da conta verificada do GitHub: {0}"
 }
