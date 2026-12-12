@@ -1144,6 +1144,27 @@ const workerStampReady = (async () => {
   }
 })();
 
+/**
+ * The proof the app minted for this worker, when it runs in the app's own browser (#2356). The app hands it over the
+ * worker's own channel, so no other process or page can present it. Empty until the app has answered; polls without it
+ * are simply not verified. It travels only on authenticated browser-control requests, never on discovery probes or
+ * pairing, so a listener that merely answers `/hello` never sees it.
+ */
+let workerInstance = '';
+let workerInstanceFlight = null;
+function loadWorkerInstance() {
+  if (!globalThis.__cosBrowserWorker || workerInstance || workerInstanceFlight) return;
+  workerInstanceFlight = globalThis.__cosBrowserWorker.call('cos.workerInstance', [])
+    .then(value => { if (typeof value === 'string') workerInstance = value; })
+    .catch(() => {})
+    .finally(() => { workerInstanceFlight = null; });
+}
+
+function workerInstanceHeaders(path) {
+  loadWorkerInstance();
+  return workerInstance && path === '/browser-control' ? { 'x-extension-instance': workerInstance } : {};
+}
+
 /** Lets the app say plainly when the two halves are out of step. */
 function versionHeaders() {
   let version = '0';
@@ -1265,6 +1286,7 @@ async function call(path, init = {}, retried = false) {
         headers: {
           ...(init.body ? { 'content-type': 'application/json' } : {}),
           ...versionHeaders(),
+          ...workerInstanceHeaders(path),
           authorization: `Bearer ${token}`
         }
       },

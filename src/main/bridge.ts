@@ -5,6 +5,9 @@ import { armRotationFence, clearRotationFence, FENCE_MS, restoreRotationFences, 
 import { clearOwedContinue, noteOwedActivity, noteOwedContinue, type OwedDeps } from './owed-continue.js';
 import { conversationProgress } from './session/progress.js';
 import { cosSignInTransfer, SignInTransferError } from './cos-browser/sign-in-transfer.js';
+import { isWorkerInstance } from './cos-browser/worker-instance.js';
+import { isAnnotationOnly, noteAnnotationOnly } from './session/annotation-marker.js';
+import { APP_NOTES } from '../shared/app-notes.js';
 import { externalBrowserProof, noteExternalInstalled, noteExternalSignedIn, resetBrowserProofForTests } from './browser-proof.js';
 import { notePluginInstalled, notePluginMissing } from './connector-proof.js';
 import { connectorNames } from '../shared/connector-names.js';
@@ -135,6 +138,7 @@ import {
   recordChatObservations,
   recordRequestEvidence,
   notifyChanged,
+  recordAppNote,
   recordNote,
   recordProgress,
   ResumeDestinationPendingError,
@@ -174,7 +178,7 @@ import { inFlightMcpRequests, inFlightToolCalls, onRunningToolChange, runningToo
 import { automaticSendRefusal, chatsAtOnceStatus, noteChatLimit, restoreChatsAtOnce, setWorkingChatsSource } from './chats-at-once.js';
 import { nativeHandoffPrompt } from './session/handoff-prompt.js';
 import { buildEmergencyHandoff } from './session/emergency-history.js';
-import { DEFAULT_HANDOFF_PROMPT } from '../shared/handoff.js';
+import { DEFAULT_HANDOFF_PROMPT, MAX_COMPACT_FOCUS_CHARS } from '../shared/handoff.js';
 import { briefShortfall, resumeBootstrapText } from './session/handoff.js';
 import { ownCoreHint,
   PRIME_ID,
@@ -793,6 +797,21 @@ const WITHHELD_LOG_MS = 60_000;
 const withheldLoggedAt = new Map<string, number>();
 function chosenBuiltInBrowser(req: http.IncomingMessage): boolean {
   return getConfig().ui.chatBrowser === 'cos' && req.headers['x-extension-host'] === 'cos';
+}
+
+const unprovenLoggedAt = new Map<string, number>();
+/** A verified built-in browser's id was polled without its proof: no work is handed out. One line a minute per browser, never the proof. */
+function logUnprovenPoll(browserId: string): void {
+  const now = Date.now();
+  if (now - (unprovenLoggedAt.get(browserId) ?? 0) < WITHHELD_LOG_MS) return;
+  if (unprovenLoggedAt.size >= 64) unprovenLoggedAt.clear();
+  unprovenLoggedAt.set(browserId, now);
+  logWarn(`bridge: a poll for the verified built-in browser ${browserId} carried no valid worker proof; it was given no work and changed nothing`);
+}
+
+/** The proof the app minted for its built-in browser's worker, when a poll carries a live one (#2356); otherwise null. */
+function workerProof(value: string | string[] | undefined): string | null {
+  return typeof value === 'string' && isWorkerInstance(value) ? value : null;
 }
 /**
  * Which browser a companion request comes from. Every browser shares one pairing token, so each
@@ -1742,7 +1761,7 @@ function json(res: http.ServerResponse, status: number, body: unknown, origin: s
   };
   if (origin) {
     headers['access-control-allow-origin'] = origin;
-    headers['access-control-allow-headers'] = 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-engine';
+    headers['access-control-allow-headers'] = 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine';
     headers['access-control-allow-methods'] = 'GET, POST, OPTIONS';
   }
   res.writeHead(status, headers);
@@ -3253,26 +3272,39 @@ export async function setSessionAutomation(sessionId: string, automation: Sessio
   return sessionControlsFor(sessionId);
 }
 /** One ticket publication boundary shared by browser and app controls. */
-async function fileCompactionTicket(sessionId: string, id: string, automatic = false) {
+async function fileCompactionTicket(sessionId: string, id: string, automatic = false, focus?: string | null) {
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
   if (goalWorkerChat(id)) throw new Error('worker_compaction_disabled');
   if (isChatBlocked(id)) throw new Error('chat_blocked');
   const existing = continuationForSession(sessionId);
+  const normalizedFocus = typeof focus === 'string' && focus.trim() ? focus.trim() : null;
+  if (existing && normalizedFocus && existing.focus !== normalizedFocus) {
+    logInfo(`bridge: refused conflicting compaction focus for ${sessionId} while continuation ${existing.token.slice(0, 8)} is already open`);
+    throw new Error('compaction_focus_conflict');
+  }
   const limit = await currentConversationLengthError(sessionId, id);
   if (limit && (!automatic || getConfig().compaction.auto)) {
-    const recovered = await startEmergencyCompaction(sessionId, id, limit.hardLimitProject ?? null, !automatic);
+    const recovered = await startEmergencyCompaction(sessionId, id, limit.hardLimitProject ?? null, !automatic, normalizedFocus);
     if (recovered) return { opened: recovered, started: !existing };
     throw new Error('emergency_compaction_not_eligible');
   }
   if (automatic && !automaticCompactionAllowed(await getSession(sessionId))) throw new Error('automatic_compaction_disabled');
-  const opened = existing ?? await openContinuationNow(sessionId, id, automatic);
+  const opened = existing ?? await openContinuationNow(sessionId, id, automatic, null, normalizedFocus);
+  if (normalizedFocus && opened.focus !== normalizedFocus) {
+    logInfo(`bridge: refused conflicting compaction focus for ${sessionId} after joining in-flight continuation ${opened.token.slice(0, 8)}`);
+    throw new Error('compaction_focus_conflict');
+  }
   rememberToken(sessionId, opened.token);
   notifyBrowserActivity(id);
   changed();
   return { opened, started: !existing };
 }
-export async function compactSession(sessionId: string): Promise<SessionControlsView> {
-  const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId));
+export async function compactSession(sessionId: string, focus?: string | null): Promise<SessionControlsView> {
+  if (typeof focus === 'string' && focus.trim().length > MAX_COMPACT_FOCUS_CHARS) {
+    logInfo(`bridge: refused compaction focus for ${sessionId} (${focus.trim().length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
+    throw new Error(`Compaction focus can be at most ${MAX_COMPACT_FOCUS_CHARS} characters.`);
+  }
+  const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId), false, focus);
   if (opened.state === 'awaiting-summary' && !opened.emergency) {
     // The companion owns exact-tab discovery/opening even when Chrome is already
     // running. A cold process start alone cannot deliver a manual desktop request.
@@ -3424,7 +3456,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (!origin) return json(res, 403, { error: 'forbidden_origin' }, null);
     res.writeHead(204, {
       'access-control-allow-origin': origin,
-      'access-control-allow-headers': 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-engine',
+      'access-control-allow-headers': 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine',
       'access-control-allow-methods': 'GET, POST, OPTIONS',
       // Chrome asks for this before letting an extension reach a loopback address.
       'access-control-allow-private-network': 'true',
@@ -3596,7 +3628,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       return json(res, 400, { error: 'invalid_browser_request' }, origin);
     if (body.action === 'poll' && typeof body.enabled === 'boolean' && typeof body.name === 'string') {
       const caps = effectiveCapabilities(getConfig());
-      return json(res, 200, { ...browserControl.poll(body.browserId, body.name, body.enabled, req.headers['x-extension-host']), policy: { read: caps.screen, write: caps.control } }, origin);
+      const { unproven, ...polled } = browserControl.poll(body.browserId, body.name, body.enabled, req.headers['x-extension-host'], workerProof(req.headers['x-extension-instance']));
+      if (unproven) logUnprovenPoll(body.browserId);
+      return json(res, 200, { ...polled, policy: { read: caps.screen, write: caps.control } }, origin);
     }
     if (typeof body.id !== 'string' || typeof body.epoch !== 'string' || body.id.length > 100 || body.epoch.length > 100)
       return json(res, 400, { error: 'invalid_browser_request' }, origin);
@@ -4310,6 +4344,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (traces.length) noteRequestTraces(id, traces);
     const observations = parsed.filter(item => item.kind !== 'app_sightings' && item.kind !== 'request_trace');
     for (const item of observations) if (item.reason === 'conversation_length') item.hardLimitProject = normalizeProjectId(body['chatgptProject']);
+    for (const item of observations) {
+      if (item.kind === 'assistant_message' && item.final === true && typeof item.text === 'string' && isAnnotationOnly(item.text)) noteAnnotationOnly(id, item.messageId, logInfo);
+    }
     if (!observations.length && parsed.length) return json(res, 200, { ok: true, stored: 0 }, origin);
     observationWritesInFlight += 1;
     let committed: { sessionId: string | null; stored: number; wake: boolean } | undefined;
@@ -5348,6 +5385,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
     }
 
+    const requestedFocus = typeof body['focus'] === 'string' ? body['focus'].trim() : null;
+    if (typeof body['summary'] !== 'string' && requestedFocus && requestedFocus.length > MAX_COMPACT_FOCUS_CHARS) {
+      logInfo(`bridge: refused /compact focus for ${sessionId} (${requestedFocus.length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
+      return json(res, 400, { error: 'focus_too_long', maxChars: MAX_COMPACT_FOCUS_CHARS, sessionId }, origin);
+    }
+
     // File the ticket before the browser interrupts or settles anything. This endpoint does
     // not hand out the prompt: a page that dies after this durable 202 leaves work to collect,
     // while a page that survives must still pass the existing stop/tool barrier below and ask
@@ -5355,9 +5398,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (body['ticket'] === true) {
       let ticket: Awaited<ReturnType<typeof fileCompactionTicket>>;
       try {
-        ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true);
+        ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true, requestedFocus);
       } catch (err) {
-        logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
+        const message = err instanceof Error ? err.message : String(err);
+        if (message === 'compaction_focus_conflict') {
+          return json(res, 409, { error: 'compaction_focus_conflict', sessionId }, origin);
+        }
+        logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${message}`);
         return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
       }
       const { opened, started } = ticket;
@@ -5404,15 +5451,21 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (await conversationWasSuperseded(id)) {
       return json(res, 409, { error: 'conversation_superseded' }, origin);
     }
+
     const already = continuationForSession(sessionId);
     if (already) {
+      if (requestedFocus && already.focus !== requestedFocus) {
+        logInfo(`bridge: refused conflicting /compact focus for ${sessionId} while continuation ${already.token.slice(0, 8)} is already open`);
+        return json(res, 409, { error: 'compaction_focus_conflict', sessionId }, origin);
+      }
       const prompt =
         already.state === 'awaiting-summary' && sendUnattempted(already.sourceSend)
           ? nativeHandoffPrompt(
               already.token,
               getConfig().goal.includeToolCalls === true,
               getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-              getConfig().compaction.handoffLength
+              getConfig().compaction.handoffLength,
+              { focus: already.focus }
             )
           : null;
       return json(
@@ -5432,10 +5485,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
     let opened;
     try {
-      opened = (await fileCompactionTicket(sessionId, id, false)).opened;
+      opened = (await fileCompactionTicket(sessionId, id, false, requestedFocus)).opened;
     } catch (err) {
-      logWarn(`bridge: could not durably open Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      if (message === 'compaction_focus_conflict') return json(res, 409, { error: 'compaction_focus_conflict', sessionId }, origin);
+      logWarn(`bridge: could not durably open Compact & Resume for ${sessionId} — ${message}`);
       return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
+    }
+    if (requestedFocus && opened.focus !== requestedFocus) {
+      logInfo(`bridge: refused conflicting /compact focus for ${sessionId} after joining in-flight continuation ${opened.token.slice(0, 8)}`);
+      return json(res, 409, { error: 'compaction_focus_conflict', sessionId }, origin);
     }
     // Remembered from the press, not from the queued chat: a transaction that fails before
     // anything is queued still has to be reportable, or the page polls a button that says
@@ -5456,7 +5515,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           opened.token,
           getConfig().goal.includeToolCalls === true,
           getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-          getConfig().compaction.handoffLength
+          getConfig().compaction.handoffLength,
+          { focus: opened.focus }
         ),
         job: resumeJobFor(sessionId)
       },
@@ -8986,7 +9046,10 @@ async function advanceEmergencyCompaction(entry: ContinuationView): Promise<bool
     if (!current?.emergency || current.state !== 'awaiting-summary' || goalFencedChat(entry.from) ||
         stopRequestedFor(entry.from) || runningToolCalls(entry.from) > 0 || settlingToolCalls(entry.from) > 0 ||
         (current.automatic && !getConfig().compaction.auto)) return false;
-    const handoff = await attachSummary(entry.token, brief);
+    const focusedBrief = current.focus
+      ? brief.replace('\n', `\nCompaction focus (one-off user instruction): ${current.focus}\n`)
+      : brief;
+    const handoff = await attachSummary(entry.token, focusedBrief);
     const captured = continuationByToken(entry.token);
     if (!handoff || captured?.state !== 'awaiting-chat' || captured.handoffId !== handoff.id) return false;
     queueResumeCommand(entry.sessionId, entry.token);
@@ -9004,7 +9067,7 @@ async function advanceEmergencyCompaction(entry: ContinuationView): Promise<bool
   }
 }
 
-async function startEmergencyCompaction(sessionId: string, id: string, project: string | null, manual = false): Promise<ContinuationView | null> {
+async function startEmergencyCompaction(sessionId: string, id: string, project: string | null, manual = false, focus: string | null = null): Promise<ContinuationView | null> {
   const session = await getSession(sessionId);
   const existing = continuationForSession(sessionId);
   if (!session || session.conversationId !== id || session.endedAt !== null || session.origin?.kind === 'worker' ||
@@ -9012,7 +9075,8 @@ async function startEmergencyCompaction(sessionId: string, id: string, project: 
   if (!manual && ((!getConfig().compaction.auto && (!existing || existing.automatic)) ||
       session.browserRecoveryDismissedAt !== undefined ||
       (!existing && ((session.autoCompactionRefusal?.conversationId === id && session.autoCompactionRefusal.emergency === true) || (!session.activeTurnId && session.lastTurnOutcome === 'stopped'))))) return null;
-  const opened = existing ?? await openContinuationNow(sessionId, id, !manual, project, true);
+  const opened = existing ?? await openContinuationNow(sessionId, id, !manual, project, focus, true);
+  if (focus && opened.focus !== focus) throw new Error('compaction_focus_conflict');
   const entry = await markEmergencyContinuationNow(opened.token, project);
   if (!entry) return null;
   rememberToken(sessionId, entry.token);
@@ -10033,7 +10097,7 @@ function showUnclaimedChatOnce(conversationId: string, repair: Repair): boolean 
   if (unclaimedChatShownFor.size > 500) unclaimedChatShownFor.delete(unclaimedChatShownFor.keys().next().value!);
   repair.offers = 1;
   logWarn(`bridge: ${conversationId} never claimed ${UNCLAIMED_REPAIR_OFFERS} ${repair.reason} repair offer(s) — showing its tab once before giving up`);
-  void recordNote(repair.sessionId, 'The browser did not pick up this chat\'s recovery, so the app is showing its tab to go on.')
+  void recordAppNote(repair.sessionId, APP_NOTES.recoveryTabShown)
     .catch(() => undefined);
   void revealChatInBrowser(conversationId).then(shown => {
     if (shown) return;
@@ -11139,14 +11203,8 @@ function finishSilentChats(conversationIds: readonly string[], inspected?: Spent
         `stopped:${sessionId}:${outcome}:${seen?.grant.evidenceAt ?? 'unknown'}`,
         'stopped-without-followup', () => !activeUntil.has(conversationId) || activeUntil.get(conversationId) === seen?.grant);
       failedTurnQuiet.delete(conversationId);
-      void recordNote(
-        sessionId,
-        outcome === 'stalled'
-          ? 'This chat stopped: its last turn ran for ten minutes without producing anything and nothing ' +
-            'followed it. Send a message here to start a fresh turn, or continue in a new chat.'
-          : 'This chat stopped: its last turn ended in a transport failure and nothing followed it. ' +
-            'Send a message here to start a fresh turn, or continue in a new chat.'
-      ).catch(() => undefined);
+      void recordAppNote(sessionId, outcome === 'stalled' ? APP_NOTES.chatStoppedStalled : APP_NOTES.chatStoppedTransport)
+        .catch(() => undefined);
       noticeChatStopped(
         'A chat stopped',
         outcome === 'stalled'
@@ -11654,11 +11712,7 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         // the app is told once that the handoff is stuck rather than left with a silent card.
         watch.told = true;
         logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} is still without its brief after ${schedule.attempts} pickups`);
-        void recordNote(
-          entry.sessionId,
-          `Compact & Resume is still waiting for this chat's handoff: ${schedule.attempts} reloads did not collect it. ` +
-            'The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.'
-        ).catch(() => undefined);
+        void recordAppNote(entry.sessionId, APP_NOTES.compactionWaiting, [String(schedule.attempts)]).catch(() => undefined);
       }
       // An automatic ticket whose summary request is out keeps collecting it, once an hour after the quick
       // tries: while it is open it owns the chat's recovery, so stopping here left a Goal chat idle until the
@@ -12465,11 +12519,7 @@ async function takePendingRepairs(
           if (unclaimedRepairTold.size > 500) {
             for (const old of [...unclaimedRepairTold].slice(0, 100)) unclaimedRepairTold.delete(old);
           }
-          void recordNote(
-            repair.sessionId,
-            `Stopped trying to recover this chat: ${repair.offers - 1} attempts were offered to the browser and ` +
-              'none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.'
-          ).catch(() => undefined);
+          void recordAppNote(repair.sessionId, APP_NOTES.recoveryGivenUp, [String(repair.offers - 1)]).catch(() => undefined);
           noticeChatStopped(
             'Recovery stopped',
             'The browser did not pick up this chat\'s repair, so the app stopped retrying. Open its tab again and recovery resumes.',
