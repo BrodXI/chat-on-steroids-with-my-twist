@@ -70,6 +70,8 @@ const {
   noteAgentAlive,
   noteAgentContextTokens,
   failWorkerRevival,
+  workerRevivalFailureRecorded,
+  resumeWorkerRevivalRetry,
   isWorkerConversation,
   WAKE_FAILURES_BEFORE_GIVING_UP,
   TRANSIENT_WAKE_RETRIES,
@@ -2634,19 +2636,69 @@ describe('a worker that is sleeping', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('forgives a single failed wake once the chat has been heard from since', () => {
+  it('retains an exact assignment revival strike across restart and page attachment, but forgives proven work', () => {
     startSwarm(1);
     const worker = startWorker('worker-1');
     finishAgent(worker.caller, 'done');
 
     stageMessages(prime, [{ to: 'worker-1', text: 'more work' }]).commit();
-    failWorkerRevival('worker-1', 'browser could not reopen the chat');
-    // The worker's page reports in between: the count starts over.
+    const first = pendingWorkerRevivals()[0]!;
+    const scope = { conversationId: first.conversationId, assignmentId: first.assignmentId };
+    failWorkerRevival('worker-1', 'browser could not reopen the chat', first.runId, { ...scope, commandId: 'wake-first' });
+    const saved = snapshotSwarm();
+    resetAgentsForTests();
+    restoreSwarm(saved);
     noteAgentAlive('c-worker-1', 'page');
 
     stageMessages(prime, [{ to: 'worker-1', text: 'again' }]).commit();
-    failWorkerRevival('worker-1', 'browser could not reopen the chat');
-    expect(swarmState().agents.find((agent) => agent.id === 'worker-1')?.state).toBe('sleeping');
+    const second = pendingWorkerRevivals()[0]!;
+    expect(second.assignmentId).toBe(first.assignmentId);
+    expect(workerRevivalFailureRecorded(second.id, second.conversationId, second.runId, 'wake-first', second.assignmentId)).toBe(true);
+    expect(failWorkerRevival(second.id, 'duplicate failure', second.runId, { ...scope, commandId: 'wake-first' })).toBeNull();
+    expect(failWorkerRevival(second.id, 'foreign assignment', second.runId, { ...scope, commandId: 'foreign', assignmentId: 'not-current' })).toBeNull();
+    expect(failWorkerRevival(second.id, 'foreign conversation', second.runId, { ...scope, commandId: 'foreign-chat', conversationId: 'c-other' })).toBeNull();
+    expect(workerReportStatus(prime)[0]?.revival_recovery?.strikes).toBe(1);
+    expect(failWorkerRevival(second.id, 'second failure', second.runId, { ...scope, commandId: 'wake-second' })?.text).toMatch(/2 revivals in a row/);
+    expect(swarmState().agents.find(agent => agent.id === second.id)?.state).toBe('failed');
+    expect(noteAgentAlive(second.conversationId, 'call')?.revived).toBe(true);
+    expect(workerReportStatus(prime)[0]?.revival_recovery?.strikes).toBe(0);
+    expect(workerRevivalFailureRecorded(second.id, second.conversationId, second.runId, 'wake-second', second.assignmentId)).toBe(true);
+  });
+
+  it('retains transient command cooldown and deduplicates a failed receipt across a crash', () => {
+    vi.useFakeTimers();
+    try {
+      startSwarm(1);
+      const worker = startWorker('worker-1');
+      finishAgent(worker.caller, 'done');
+      const revivals: string[][] = [];
+      onReviveRequest(rows => revivals.push(rows.map(row => row.id)));
+      stageMessages(prime, [{ to: 'worker-1', text: 'next task' }]).commit();
+      const first = pendingWorkerRevivals()[0]!;
+      const options = { commandId: 'exact-command', conversationId: first.conversationId,
+        assignmentId: first.assignmentId, transient: true };
+      const dueAt = Date.now() + TRANSIENT_WAKE_RETRY_MS;
+      failWorkerRevival(first.id, 'composer missing', first.runId, options);
+      expect(workerReportStatus(prime)[0]?.revival_recovery).toMatchObject({ strikes: 0, transient_retries: 1, retry_at: dueAt });
+      // The real command owner has not settled the old receipt yet, so no automatic
+      // retry timer can publish another command from this failure call alone.
+      vi.advanceTimersByTime(5000);
+      expect(revivals).toEqual([]);
+      const saved = snapshotSwarm();
+      resetAgentsForTests();
+      restoreSwarm(saved);
+      const restored = pendingWorkerRevivals()[0]!;
+      expect(restored.assignmentId).toBe(first.assignmentId);
+      failWorkerRevival(restored.id, 'duplicate old command', restored.runId, options);
+      expect(workerReportStatus(prime)[0]?.revival_recovery).toMatchObject({ transient_retries: 1, retry_at: dueAt });
+      onReviveRequest(rows => revivals.push(rows.map(row => row.id)));
+      resumeWorkerRevivalRetry(restored.id, restored.conversationId, restored.runId);
+      vi.advanceTimersByTime(dueAt - Date.now() - 1);
+      expect(revivals).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(revivals).toEqual([[restored.id]]);
+      expect(workerReportStatus(prime)[0]?.revival_recovery?.transient_retries).toBe(1);
+    } finally { vi.useRealTimers(); }
   });
 
   /**

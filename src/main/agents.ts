@@ -345,8 +345,18 @@ interface WorkerReportPlan {
   body: string;
 }
 
+interface WorkerRevivalRecovery {
+  assignmentId: string;
+  conversationId: string;
+  strikes: number;
+  transientRetries: number;
+  retryAt: number | null;
+  failedCommands: string[];
+}
+
 interface Agent {
   info: AgentInfo;
+  revivalRecovery?: WorkerRevivalRecovery;
   reportState?: WorkerReportState;
   /** Projections of the existing message/wake acceptance transaction, not another queue. */
   stagedReportState?: WorkerReportState;
@@ -1820,7 +1830,6 @@ function endRun(run: Run, reason: string): void {
   retiredPersist?.();
   const what = `${run.runId} (${[...run.agents.keys()].join(', ')})`;
   runs.delete(run.runId);
-  for (const worker of retired) { consecutiveWakeFailures.delete(worker.conversationId); transientWakeRetries.delete(worker.conversationId); }
   logInfo(`multi-agent: ended run ${what} — ${reason}`);
   for (const listener of endListeners) listener(reason, retired, run.runId);
   announceRetired(retired.map((worker) => worker.conversationId));
@@ -3232,7 +3241,10 @@ function projectWorkerReport(state: WorkerReportState, plan: WorkerReportPlan, m
 }
 
 function settleWorkerAssignment(agent: Agent, accepted: boolean): void {
-  if (accepted && agent.stagedAssignmentState) agent.reportState = agent.stagedAssignmentState;
+  if (accepted && agent.stagedAssignmentState) {
+    agent.reportState = agent.stagedAssignmentState;
+    delete agent.revivalRecovery;
+  }
   delete agent.stagedAssignmentState;
 }
 
@@ -3257,6 +3269,10 @@ export function workerReportStatus(input: Caller) {
       return [{
         worker_id: agent.info.id, assignment_id: state.assignmentId,
         next_sequence: (last?.sequence ?? 0) + 1,
+        revival_recovery: currentRevivalRecovery(agent) ? {
+          strikes: currentRevivalRecovery(agent)!.strikes, transient_retries: currentRevivalRecovery(agent)!.transientRetries,
+          retry_at: currentRevivalRecovery(agent)!.retryAt
+        } : null,
         last_report: last ? { id: last.id, kind: last.kind, message_id: last.messageId, time: last.time } : null,
         checkpoint: checkpoint ? { id: checkpoint.id, message_id: checkpoint.messageId, time: checkpoint.time,
           text: checkpoint.text.slice(0, max), truncated: checkpoint.text.length > max } : null
@@ -4104,6 +4120,7 @@ export interface WorkerRevival {
   runId: string;
   text: string;
   messageIds: string[];
+  assignmentId?: string;
 }
 
 let reviveRequest: ((revivals: WorkerRevival[]) => void) | null = null;
@@ -4116,7 +4133,7 @@ let reviveRequest: ((revivals: WorkerRevival[]) => void) | null = null;
  */
 export function onReviveRequest(handler: (revivals: WorkerRevival[]) => void): () => void {
   reviveRequest = handler;
-  const owed = pendingWorkerRevivals();
+  const owed = pendingWorkerRevivals().filter(row => !workerRevivalRetryPending(row.id, row.conversationId, row.runId));
   if (owed.length > 0) {
     handler(owed);
     logInfo(`multi-agent: ${owed.length} worker chat(s) still owed a revival`);
@@ -4138,7 +4155,8 @@ export function pendingWorkerRevivals(): WorkerRevival[] {
       runId: run.runId,
       primeConversationId: run.primeConversationId,
       text: plan.text,
-      messageIds: plan.messageIds
+      messageIds: plan.messageIds,
+      assignmentId: agent.reportState?.assignmentId
     });
   }
   return out;
@@ -4395,7 +4413,8 @@ export function requestWorkerRevivals(ids: readonly string[], runId?: string): n
   const run = scopedRun(runId);
   if (!run || ids.length === 0) return 0;
   const wanted = new Set(ids);
-  const owed = pendingWorkerRevivals().filter((revival) => revival.runId === run.runId && wanted.has(revival.id));
+  const owed = pendingWorkerRevivals().filter((revival) => revival.runId === run.runId && wanted.has(revival.id) &&
+    !workerRevivalRetryPending(revival.id, revival.conversationId, revival.runId));
   if (owed.length === 0) return 0;
   if (reviveRequest) reviveRequest(owed);
   else logWarn('multi-agent: no browser extension is paired, so sleeping worker chats cannot be reopened');
@@ -4515,8 +4534,6 @@ function returnWakingWorkerToStopped(agent: Agent, sleptAt: number, reason: stri
 
 /** Consecutive failed wakes, with no sign of life from the chat between them, that end a worker. */
 export const WAKE_FAILURES_BEFORE_GIVING_UP = 2;
-/** Failed wakes per worker conversation since that chat last proved alive. Memory-only: a restart forgives one. */
-const consecutiveWakeFailures = new Map<string, number>();
 /**
  * Wakes the app repeats by itself after a page that redeemed the wake and failed before Send
  * (#1086: no message box after choosing the model, or its own draft refused as changed). Those
@@ -4525,7 +4542,84 @@ const consecutiveWakeFailures = new Map<string, number>();
  */
 export const TRANSIENT_WAKE_RETRIES = 2;
 export const TRANSIENT_WAKE_RETRY_MS = 15_000;
-const transientWakeRetries = new Map<string, number>();
+const MAX_FAILED_REVIVAL_COMMANDS = 16;
+const revivalRetryTimers = new WeakMap<Agent, { dueAt: number; runId: string; timer: ReturnType<typeof setTimeout> }>();
+
+function currentRevivalRecovery(agent: Agent): WorkerRevivalRecovery | undefined {
+  const state = agent.revivalRecovery;
+  return state && state.assignmentId === agent.reportState?.assignmentId &&
+    state.conversationId === agent.info.conversationId ? state : undefined;
+}
+
+function clearRevivalBudget(agent: Agent): void {
+  const state = currentRevivalRecovery(agent);
+  if (!state || (!state.strikes && !state.transientRetries && state.retryAt === null)) return;
+  state.strikes = 0;
+  state.transientRetries = 0;
+  state.retryAt = null;
+  // Keep the exact failed-command tombstones through this assignment. A delayed
+  // receipt for an already-accounted command cannot spend the budget again.
+  changed();
+}
+
+export function workerRevivalAssignmentMatches(id: string, conversationId: string, runId: string, assignmentId?: string): boolean {
+  const agent = scopedRun(runId)?.agents.get(id);
+  return Boolean(agent?.info.role === 'worker' && agent.info.conversationId === conversationId &&
+    !agent.stagedAssignmentState && (!assignmentId || agent.reportState?.assignmentId === assignmentId));
+}
+
+export function workerRevivalFailureRecorded(id: string, conversationId: string, runId: string, commandId: string, assignmentId?: string): boolean {
+  const agent = scopedRun(runId)?.agents.get(id);
+  return Boolean(agent && workerRevivalAssignmentMatches(id, conversationId, runId, assignmentId) &&
+    currentRevivalRecovery(agent)?.failedCommands.includes(commandId));
+}
+
+/** Use the existing revival callback/timer, with an absolute deadline restored from the broker.
+ * A real browser failure calls this after its receipt/retirement barrier, not before it. */
+export function resumeWorkerRevivalRetry(id: string, conversationId: string, runId: string): void {
+  const agent = scopedRun(runId)?.agents.get(id);
+  if (!agent || agent.info.state !== 'waking' || agent.info.conversationId !== conversationId) return;
+  const state = currentRevivalRecovery(agent);
+  if (!state || state.retryAt === null) return;
+  const dueAt = state.retryAt;
+  const previous = revivalRetryTimers.get(agent);
+  if (previous?.dueAt === dueAt && previous.runId === runId) return;
+  if (previous) clearTimeout(previous.timer);
+  const timer = setTimeout(() => {
+    const registered = revivalRetryTimers.get(agent);
+    if (registered?.timer !== timer) return;
+    revivalRetryTimers.delete(agent);
+    if (scopedRun(runId)?.agents.get(id) !== agent || agent.info.state !== 'waking' ||
+        currentRevivalRecovery(agent) !== state || state.retryAt !== dueAt) return;
+    requestWorkerRevivals([id], runId);
+  }, Math.max(0, dueAt - Date.now()));
+  timer.unref?.();
+  revivalRetryTimers.set(agent, { dueAt, runId, timer });
+}
+
+export function workerRevivalRetryPending(id: string, conversationId: string, runId: string): boolean {
+  const agent = scopedRun(runId)?.agents.get(id);
+  if (!agent || agent.info.conversationId !== conversationId || agent.info.state !== 'waking') return false;
+  const dueAt = currentRevivalRecovery(agent)?.retryAt;
+  if (dueAt == null || dueAt <= Date.now()) return false;
+  resumeWorkerRevivalRetry(id, conversationId, runId);
+  return true;
+}
+
+function parseWorkerRevivalRecovery(raw: unknown, agent: Agent): WorkerRevivalRecovery | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = raw as Partial<WorkerRevivalRecovery>;
+  if (typeof row.assignmentId !== 'string' || row.assignmentId !== agent.reportState?.assignmentId ||
+      typeof row.conversationId !== 'string' || row.conversationId !== agent.info.conversationId ||
+      !Number.isInteger(row.strikes) || row.strikes! < 0 || row.strikes! > WAKE_FAILURES_BEFORE_GIVING_UP ||
+      !Number.isInteger(row.transientRetries) || row.transientRetries! < 0 || row.transientRetries! > TRANSIENT_WAKE_RETRIES ||
+      (row.retryAt !== null && (!receiptTimestamp(row.retryAt) || row.retryAt > Date.now() + TRANSIENT_WAKE_RETRY_MS)) ||
+      !Array.isArray(row.failedCommands) || row.failedCommands.length > MAX_FAILED_REVIVAL_COMMANDS ||
+      row.failedCommands.some(id => typeof id !== 'string' || !id || id.length > 64)) return undefined;
+  return { assignmentId: row.assignmentId, conversationId: row.conversationId,
+    strikes: row.strikes!, transientRetries: row.transientRetries!, retryAt: row.retryAt,
+    failedCommands: [...new Set(row.failedCommands)] };
+}
 
 /**
  * The browser could not wake this worker, so the slot it was holding goes back.
@@ -4535,29 +4629,38 @@ const transientWakeRetries = new Map<string, number>();
  * moment ago — so it returns to `sleeping` and the prime can try again. The prime is told,
  * because it is holding a message it believes was delivered.
  */
-export function failWorkerRevival(id: string, why: string, runId?: string, options: { transient?: boolean } = {}): AgentMessage | null {
+export function failWorkerRevival(id: string, why: string, runId?: string, options: {
+  transient?: boolean; commandId?: string; conversationId?: string; assignmentId?: string
+} = {}): AgentMessage | null {
   const run = scopedRun(runId);
   const agent = run?.agents.get(id);
-  if (!agent || agent.info.state !== 'waking') return null;
-  const chat = agent.info.conversationId ?? id;
-  if (options.transient) {
-    const retries = (transientWakeRetries.get(chat) ?? 0) + 1;
-    if (retries <= TRANSIENT_WAKE_RETRIES) {
-      // Still waking: the slot stays reserved and the prime is not troubled. The same broker
-      // incarnation asks again; a wake that was answered, withdrawn or ended meanwhile is not.
-      transientWakeRetries.set(chat, retries);
-      const forRun = run!.runId;
-      logWarn(`multi-agent: ${id}'s page was not ready (${why}); waking it again in ${TRANSIENT_WAKE_RETRY_MS / 1000} s (${retries}/${TRANSIENT_WAKE_RETRIES})`);
-      const timer = setTimeout(() => {
-        if (scopedRun(forRun)?.agents.get(id) === agent && agent.info.state === 'waking') requestWorkerRevivals([id], forRun);
-      }, TRANSIENT_WAKE_RETRY_MS);
-      timer.unref?.();
-      return null;
-    }
-    transientWakeRetries.delete(chat);
+  if (!run || !agent || agent.info.state !== 'waking' || !agent.info.conversationId ||
+      !agent.reportState || agent.stagedAssignmentState || agent.stagedReportState ||
+      (options.conversationId !== undefined && options.conversationId !== agent.info.conversationId) ||
+      (options.assignmentId !== undefined && options.assignmentId !== agent.reportState.assignmentId)) return null;
+  const chat = agent.info.conversationId;
+  const state = currentRevivalRecovery(agent) ?? {
+    assignmentId: agent.reportState.assignmentId, conversationId: chat, strikes: 0,
+    transientRetries: 0, retryAt: null, failedCommands: []
+  };
+  if (options.commandId !== undefined) {
+    if (!options.commandId || options.commandId.length > 64 || state.failedCommands.includes(options.commandId)) return null;
+    state.failedCommands = [...state.failedCommands, options.commandId].slice(-MAX_FAILED_REVIVAL_COMMANDS);
   }
-  const strikes = (consecutiveWakeFailures.get(chat) ?? 0) + 1;
-  consecutiveWakeFailures.set(chat, strikes);
+  agent.revivalRecovery = state;
+  if (options.transient && state.transientRetries < TRANSIENT_WAKE_RETRIES) {
+    state.transientRetries += 1;
+    state.retryAt = Date.now() + TRANSIENT_WAKE_RETRY_MS;
+    logWarn(`multi-agent: ${id}'s page was not ready (${why}); retry after ${TRANSIENT_WAKE_RETRY_MS / 1000} s (${state.transientRetries}/${TRANSIENT_WAKE_RETRIES})`);
+    changed();
+    // Direct callers without a browser command have no receipt barrier to await.
+    if (!options.commandId) resumeWorkerRevivalRetry(id, chat, run.runId);
+    return null;
+  }
+  state.transientRetries = 0;
+  state.retryAt = null;
+  state.strikes = Math.min(WAKE_FAILURES_BEFORE_GIVING_UP, state.strikes + 1);
+  const strikes = state.strikes;
   if (strikes >= WAKE_FAILURES_BEFORE_GIVING_UP && !ceilingCrossed(agent.info)) {
     // The second failed wake with nothing heard from the chat in between is the verdict on the
     // chat, not on the browser. On 2026-09-03 worker-7's ChatGPT conversation answered every
@@ -4574,7 +4677,6 @@ export function failWorkerRevival(id: string, why: string, runId?: string, optio
       { revivable: true }, run?.runId
     );
     if (failed) {
-      consecutiveWakeFailures.delete(chat);
       return failed.report;
     }
   }
@@ -4584,7 +4686,6 @@ export function failWorkerRevival(id: string, why: string, runId?: string, optio
     `The browser could not complete its revival: ${why}`
   );
   if (terminal) {
-    consecutiveWakeFailures.delete(chat);
     logWarn(`multi-agent: could not wake ${id}; the chat crossed its context ceiling while revival was in flight`);
     changed();
     return terminal;
@@ -4811,9 +4912,6 @@ export function noteAgentAlive(
   if (!run || !conversationId) return null;
   const agent = boundAgent(conversationId);
   if (!agent) return null;
-  // Reachability clears a failed browser wake, but does not renew the work deadline.
-  consecutiveWakeFailures.delete(conversationId);
-  transientWakeRetries.delete(conversationId);
   const now = Date.now();
   // Page reports establish attachment, never work. Preserve the work clock even when a
   // closed tab returns, so repeated recovery cannot lease an inactive worker forever.
@@ -4854,6 +4952,7 @@ export function noteAgentAlive(
   // Keeping `detached` preserves the silence-based escape hatch for a turn whose final call is
   // the last thing this app ever sees; a real page observation below is what clears detachment.
   if (agent.info.state === 'detached' && source === 'call') {
+    clearRevivalBudget(agent);
     agent.info.lastSeenAt = workAt;
     return { agentId: agent.info.id, revived: false, report: null };
   }
@@ -4879,10 +4978,12 @@ export function noteAgentAlive(
     agent.info.state === 'waking' &&
     (agent.info.revivable || hasDeliveredRevival);
   if (!ended || (!provedDeliveredWake && agent.info.state !== 'detached' && !agent.info.revivable)) {
+    if (!ended && (source === 'call' || at > (agent.info.lastSeenAt ?? 0))) clearRevivalBudget(agent);
     agent.info.lastSeenAt = workAt;
     return { agentId: agent.info.id, revived: false, report: null };
   }
   const was = agent.info.state;
+  clearRevivalBudget(agent);
   agent.info.state = 'active';
   agent.info.detachedAt = null;
   agent.info.finishedAt = null;
@@ -5522,8 +5623,6 @@ function bindWorkerConversation(agent: Agent, conversationId: string): boolean {
 export function resetSwarm(): void {
   const reason = 'the run was cleared in the app';
   for (const run of [...runs.values()]) endRun(run, reason);
-  consecutiveWakeFailures.clear();
-  transientWakeRetries.clear();
   const retiredAt = Date.now();
   let retiredDormant = false;
   const dormantChats: string[] = [];
@@ -5725,6 +5824,7 @@ interface SerializedAgent {
   queue: AgentMessage[];
   /** Additive v8 worker assignment/report state, accepted in the existing snapshot. */
   reportState?: WorkerReportState;
+  revivalRecovery?: WorkerRevivalRecovery;
   /** Additive v8 field: only the prime entry may contain family receipt metadata. */
   acknowledgedReceipts?: AcknowledgedReceipt[];
 }
@@ -5999,7 +6099,10 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
       }
       const reportState = includeUnpublished
         ? agent.stagedAssignmentState ?? agent.stagedReportState ?? agent.reportState : agent.reportState;
+      const recovery = currentRevivalRecovery(agent);
       return { info, queue, ...(reportState ? { reportState: copyWorkerReportState(reportState) } : {}),
+        ...(recovery && recovery.assignmentId === reportState?.assignmentId
+          ? { revivalRecovery: { ...recovery, failedCommands: [...recovery.failedCommands] } } : {}),
         ...(agent.info.id === PRIME_ID && receipts.length > 0 ?
         { acknowledgedReceipts: receipts.map(receipt => ({ ...receipt })) } : {}) };
     });
@@ -6300,6 +6403,8 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
       agent.reportState = reportState ?? (entry.reportState === undefined
         ? legacyWorkerReportState(agent.info) : newWorkerReportState());
       if (!reportState) repaired = true;
+      agent.revivalRecovery = parseWorkerRevivalRecovery(entry.revivalRecovery, agent);
+      if (entry.revivalRecovery !== undefined && !agent.revivalRecovery) repaired = true;
       if (agent.info.state === 'invited' && agent.info.conversationId) {
         agent.info.state = 'active';
         agent.info.activatedAt ??= savedAt || Date.now();
@@ -6356,8 +6461,6 @@ export function resetAgentsForTests(): void {
   managedWorktreeHistoryPossible = false;
   managedWorktreeCleanupHistory.clear();
   archivedAssignments.clear();
-  consecutiveWakeFailures.clear();
-  transientWakeRetries.clear();
   pageGenerating.clear();
   unpublishedRuns.clear();
   activeSpawnStages.clear();

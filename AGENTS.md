@@ -4538,6 +4538,12 @@ a one-minute minimum interval. Its ordinary scheduled outbox row is browser-only
 completion interrupt. The same occurrence is validated against live ownership and unread keys
 at claim and authorization; cancellation or acknowledgment retires the unsent occurrence.
 No report prose is copied into the wake, and ambiguous delivery is not replayed.
+Revival failures have durable, assignment/conversation-bound counters and bounded failed command
+identities. New commands carry the assignment fence; legacy identical leases remain intact.
+The existing broker-first command barrier accounts a failure only once; an already-accounted
+restored command is retired, not reissued. Transient retry scheduling follows the terminal
+receipt, using the persisted absolute cooldown and existing revival callback. Page attachment
+does not reset the budget; accepted work does. Replacement/lease transfer is a separate step.
 If late proof identifies a provisional prime as an existing worker, its accepted fleet is
 attached to that worker's real root prime; the worker cannot control descendants or spawn more.
 Spawn acceptance remains atomic when proof arrives during its disk barrier: the unpublished
