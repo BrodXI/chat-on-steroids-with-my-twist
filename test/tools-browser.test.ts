@@ -134,13 +134,29 @@ describe('Desktop browser invocation boundary',()=>{
     await reg.call(tool,args);
     expect(state.execute.mock.calls[0]![1]).not.toHaveProperty('expectedGeneration');
   });
-  it('applies live input policy to new/close even though tabs also has read operations',async()=>{
+  it('applies live input policy to new/new_window/close even though tabs also has read operations',async()=>{
     const reg=registrar();state.caps.control=false;
     expect((await reg.call('browser_tabs',{action:'list'})).isError).not.toBe(true);
     expect((await reg.call('browser_tabs',{action:'new'})).isError).toBe(true);
+    expect((await reg.call('browser_tabs',{action:'new_window'})).isError).toBe(true);
     expect((await reg.call('browser_tabs',{action:'close',tabId})).isError).toBe(true);
     expect(state.execute).toHaveBeenCalledTimes(1);
     expect(reg.tools.get('browser_tabs')!.annotations.idempotentHint).toBe(false);
+  });
+  it('accepts ownedOnly for read-only lists and rejects it for tab mutations',async()=>{
+    const reg=registrar();state.caps.control=false;state.caller={sessionId:'session-a',conversationId:'chat-a'};
+    const schema=reg.tools.get('browser_tabs')!.schema;
+    expect(schema.safeParse({action:'list',ownedOnly:true}).success).toBe(true);
+    expect(schema.safeParse({action:'new',ownedOnly:true}).success).toBe(false);
+    expect(schema.safeParse({action:'attach',tabId,ownedOnly:true}).success).toBe(false);
+    await reg.call('browser_tabs',{action:'list',ownedOnly:true});
+    expect(state.execute.mock.calls[0]![1]).toMatchObject({action:'list',ownedOnly:true});
+  });
+  it('admits an explicit separate-window request only through the control capability',async()=>{
+    const reg=registrar();
+    await reg.call('browser_tabs',{action:'new_window',url:'https://fixture.invalid/window'});
+    expect(state.execute.mock.calls[0]![0]).toBe('browser_tabs');
+    expect(state.execute.mock.calls[0]![1]).toMatchObject({action:'new_window',url:'https://fixture.invalid/window'});
   });
   it('keeps unattributed permission explicit and checks it again at dispatch',async()=>{
     const reg=registrar();state.unattributed=false;

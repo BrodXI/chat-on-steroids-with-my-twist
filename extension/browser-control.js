@@ -314,20 +314,33 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     await ready(); policy = { read:false,write:false };
     await Promise.all([...tabs.values()].map(release));
   }
-  async function attach(tabId, command) {
+  async function attach(tabId, command, createdWindowId = null) {
     // Firefox gives extensions no DevTools protocol: say so instead of failing on an undefined API.
     if (!chrome.debugger?.attach) error('BROWSER_CONTROL_UNAVAILABLE: Browser control needs Chrome, Edge or Brave. This browser gives extensions no DevTools access.');
     if (tabs.size >= 32 && !tabs.has(tabId)) error('BROWSER_TAB_LIMIT: release an unused tab first.');
     const previous = tabs.get(tabId);
+    if (createdWindowId !== null && previous) error('BROWSER_CREATED_TAB_OWNERSHIP_CHANGED: the created tab already has a lease.');
     if (previous && !owns(previous, command)) error('BROWSER_TAB_OWNED: another conversation owns this attachment. browser_snapshot can inspect this same tab without attach; opening a duplicate is unnecessary for DOM review.');
     const state = previous || newState(tabId,command.owner);
     if (!previous) tabs.set(tabId,state);
-    let acquired = false;
+    let acquired = false, overlayAttempted = false;
+    // A newly created window has a single exact tab receipt. Never reload a tab that
+    // was moved or discarded before acquisition; report its receipt for inspection.
+    const checkCreatedWindow = async () => {
+      const tab = await currentTab(state,command);
+      if (tab.windowId !== createdWindowId) error('BROWSER_CREATED_TAB_MOVED: the created tab no longer belongs to its returned window.');
+      if (tab.discarded === true || tab.status === 'unloaded') error('BROWSER_TAB_UNLOADED: inspect the created tab before deliberately attaching.');
+      await authorize(command);
+      alive(state,command);
+      if (!policy.write) error('BROWSER_PERMISSION_REVOKED');
+    };
     try {
       await currentTab(state,command);
       if (!previous) {
-        await restoreDiscardedTab(state,command);
+        if (createdWindowId === null) await restoreDiscardedTab(state,command);
+        else await checkCreatedWindow();
         await save(); // Crash before/after attach never grants an automatic reattach.
+        if (createdWindowId !== null) await checkCreatedWindow();
         await chrome.debugger.attach({ tabId },'1.3');
         acquired = true;
         // The preflight URL predates debugger ownership; navigation during attach
@@ -335,15 +348,19 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         state.topUrl = null;
         state.networkProtected = false;
       }
+      if (createdWindowId !== null) await checkCreatedWindow();
       if (!state.initialized) await initialize(state);
-      await page(state,'overlay');
+      if (createdWindowId !== null) await checkCreatedWindow();
+      overlayAttempted = true;
+      await page(state,'overlay',{},createdWindowId === null ? undefined : command);
       const tab = await currentTab(state,command);
+      if (createdWindowId !== null && tab.windowId !== createdWindowId) error('BROWSER_CREATED_TAB_MOVED: the created tab no longer belongs to its returned window.');
       return { tabId:handle(tabId), pageId:state.pageId, url:tab.url, title:cut(tab.title,500), attached:true };
     } catch (cause) {
       if (!previous) {
         // A preflight/attach refusal owns no debugger to detach. In particular, the
         // active-tab renderer may already own it; cleanup must not cancel that work.
-        if (acquired) await release(state);
+        if (acquired) await release(state,{script:createdWindowId === null || overlayAttempted});
         else { if (tabs.get(tabId) === state) tabs.delete(tabId); await save(); }
       }
       throw cause;
@@ -709,7 +726,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
   async function execute(command) {
     if (command.epoch !== epoch || command.expiresAt <= Date.now()) error('BROWSER_EXPIRED: no operation dispatched.');
     const {tool,args} = command;
-    const writes = ['browser_action','browser_navigate','browser_evaluate'].includes(tool) || tool === 'browser_tabs' && ['new','close'].includes(args.action);
+    const writes = ['browser_action','browser_navigate','browser_evaluate'].includes(tool) || tool === 'browser_tabs' && ['new','new_window','close'].includes(args.action);
     if (!(writes ? policy.write : policy.read)) error('BROWSER_PERMISSION_REVOKED');
     if (tool === 'browser_tabs') {
       // Asked by the app, never by a model (the tool schema has no such action): a finished Goal or Loop run still owns
@@ -721,8 +738,14 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         return { value: { released: finished.length } };
       }
       if (args.action === 'list') {
+        const ownedOnly = args.ownedOnly === true;
+        if (ownedOnly && !/^(?:session|request):.+/.test(command.owner)) error('BROWSER_IDENTITY_REQUIRED: an owned-only list requires an exact session or request identity.');
         const list = await chrome.tabs.query({});
-        const matched=list.filter(t=>(/^https?:/.test(t.url || t.pendingUrl || '') || t.url === 'about:blank')&&(!args.filter || `${t.title} ${t.url} ${t.pendingUrl || ''}`.toLowerCase().includes(args.filter.toLowerCase())));
+        if (ownedOnly) {
+          await authorize(command,false);
+          if (!policy.read || command.epoch !== epoch || command.expiresAt <= Date.now()) error('BROWSER_PERMISSION_REVOKED');
+        }
+        const matched=list.filter(t=>(!ownedOnly || owns(tabs.get(t.id),command))&&(/^https?:/.test(t.url || t.pendingUrl || '') || t.url === 'about:blank')&&(!args.filter || `${t.title} ${t.url} ${t.pendingUrl || ''}`.toLowerCase().includes(args.filter.toLowerCase())));
         const values=[];let size=0;
         for(const tab of matched.slice(args.offset || 0,(args.offset || 0)+(args.limit || 100))) {
           const attached=owns(tabs.get(tab.id),command),claimed=tabs.has(tab.id),protectedPage=protectedTab(tab.id,tab.url,command.conversationId);
@@ -737,9 +760,39 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         }
         const nextOffset=(args.offset || 0)+values.length;
         return {value:{browserId,tabs:values,total:matched.length,truncated:nextOffset<matched.length,nextOffset:nextOffset<matched.length?nextOffset:null,
-          guidance:'Use browser_snapshot on this Desktop connector to inspect an existing HTTP(S) tab, including protected or foreign-owned tabs. access.input describes interaction separately. External browser plugins use separate tabs and handles.'}};
+          ...(ownedOnly ? {ownedOnly:true} : {}),
+          guidance:ownedOnly ? 'Only this caller\'s currently owned tabs are listed. Use a fresh snapshot before input. This discovery filter does not isolate browser profiles or cookies.' : 'Use browser_snapshot on this Desktop connector to inspect an existing HTTP(S) tab, including protected or foreign-owned tabs. access.input describes interaction separately. External browser plugins use separate tabs and handles.'}};
       }
       if (args.action === 'attach') return {value:await attach(args.tabId,command)};
+      if (args.action === 'new_window') {
+        const url = pageURL(args.url || 'about:blank');
+        if (tabs.size >= 32) error('BROWSER_TAB_LIMIT: release an unused attachment before opening another window.');
+        if (typeof chrome.windows?.create !== 'function') error('BROWSER_WINDOW_CREATE_UNAVAILABLE: this browser does not expose window creation to the companion extension.');
+        await authorize(command);
+        if (!policy.write || command.epoch !== epoch || command.expiresAt <= Date.now()) error('BROWSER_PERMISSION_REVOKED');
+        let created;
+        try { created = await chrome.windows.create({url,type:'normal',incognito:false,focused:false}); }
+        catch (cause) { error(`BROWSER_WINDOW_CREATE_UNCONFIRMED: ${cut(cause?.message || cause,500)}. List tabs before repeating creation.`); }
+        const windowId = Number.isSafeInteger(created?.id) && created.id >= 0 ? created.id : null;
+        if (windowId === null) error('BROWSER_WINDOW_CREATE_UNCONFIRMED: no exact window receipt was returned. List tabs before repeating creation.');
+        const tab = Array.isArray(created?.tabs) && created.tabs.length === 1 ? created.tabs[0] : null;
+        // A window query can race a user's tab creation or move. Only the tab returned by
+        // this exact creation call may acquire the command's lease.
+        if (!Number.isSafeInteger(tab?.id) || tab.id < 0 || tab.windowId !== windowId || tabs.has(tab.id)) {
+          return {value:{windowId,created:true,attached:false,navigationRequested:url,
+            attachmentError:'BROWSER_WINDOW_CREATED_UNRESOLVED: the creation receipt did not identify one unclaimed tab in the returned window.',
+            message:'List tabs before another action; do not repeat new_window.'}};
+        }
+        try {
+          await waitForCreatedDocument(tab.id,url,command);
+          await authorize(command);
+          const value = await attach(tab.id,command,windowId);
+          return {value:{...value,windowId,created:true,navigationRequested:url,message:'A separate window was created in this browser profile. Snapshot its tab to inspect the destination.'}};
+        } catch (cause) {
+          return {value:{windowId,tabId:handle(tab.id),created:true,attached:false,navigationRequested:url,attachmentError:cut(cause?.message || cause,1000),
+            message:'The window and tab were created, but attachment did not complete. Do not repeat new_window. Inspect or deliberately attach this same tab when interaction is available.'}};
+        }
+      }
       if (args.action === 'new') {
         const url = pageURL(args.url || 'about:blank');
         if (tabs.size >= 32) error('BROWSER_TAB_LIMIT: release an unused attachment before opening another tab.');

@@ -30,10 +30,11 @@ import type {
   ToolOutcome,
   TurnOutcome
 } from '../../shared/session.js';
-import { CHAT_ACTIVE_MS, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
+import { CHAT_ACTIVE_MS, continuationMarkerOf, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { isProModel } from '../../shared/chat-models.js';
 import { chatErrorMessageKey } from '../../shared/chat-error.js';
-import { continuedRequestTurn, effectiveFinalTurnId, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
+import { isConversationLengthLimit } from '../../shared/recovery.js';
+import { continuedRequestTurn, effectiveFinalTurnId, injectedUserMessage, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
 import { getConfig } from '../config.js';
 import { logInfo, logWarn } from '../logger.js';
 import { requestTraceNote } from './request-trace.js';
@@ -2768,6 +2769,21 @@ async function noteRecordGap(sessionId: string, conversationId: string, evidence
   await recordAppNote(sessionId, APP_NOTES.recordGap);
 }
 
+/** The first exact native ceiling after the most recent human-authored question owns the episode.
+ * Use immutable origin order, not replay timestamps or document-local turn ids. */
+export async function readConversationLengthNotice(sessionId: string, conversationId: string) {
+  const summary = await getSession(sessionId);
+  const [boundary] = await readRecentEvents(sessionId, 1, {
+    kinds: ['chat_error', 'user_message'], orderByOrigin: true, before: Number.POSITIVE_INFINITY,
+    acceptEvent: event => event.kind === 'chat_error'
+      ? event.conversationId === conversationId && event.reason === 'conversation_length' &&
+        event.recoverable === false && event.blocking !== true && isConversationLengthLimit(event.message?.text)
+      : event.kind === 'user_message' && event.conversationId === conversationId && event.automatic !== true &&
+        !injectedUserMessage(event, summary?.timelineTurns) && !continuationMarkerOf(event.message.text)
+  });
+  return boundary?.kind === 'chat_error' ? boundary : null;
+}
+
 async function recordChatObservationsNow(
   conversationId: string,
   observations: readonly ChatObservation[],
@@ -3145,6 +3161,9 @@ async function recordChatObservationsNow(
         // canonical question, not that document. Keep the original notice throughout
         // recovery; a genuinely new question gives the same error a new owner.
         const text = chatErrorMessageKey(item.text ?? '', item.recoverable === true);
+        const hardLimit = item.reason === 'conversation_length' && item.recoverable === false &&
+          item.blocking !== true && isConversationLengthLimit(item.text);
+        if (hardLimit && await readConversationLengthNotice(sessionId, conversationId)) continue;
         const question = item.recoverable === true ? await readLatestUserMessage(sessionId) : undefined;
         const recent = await readRecentEvents(sessionId, 32, { kinds: ['chat_error'], maxBytes: 256 * 1024 });
         // A history limit that keeps answering the same way is one notice, not one per retry: on
@@ -3158,7 +3177,7 @@ async function recordChatObservationsNow(
         if (item.blocking === true && Number.isFinite(item.retryAt) && newest?.kind === 'chat_error' && newest.blocking === true &&
             item.time - newest.time <= 30 * 60_000 &&
             chatErrorMessageKey(newest.message.text, newest.recoverable === true) === text) continue;
-        if (recent.some(event => event.kind === 'chat_error' &&
+        if (!hardLimit && recent.some(event => event.kind === 'chat_error' && event.reason !== 'conversation_length' &&
             ((question && event.recoverable === true && event.seq > (question.origin ?? question.seq)) ||
             ((Math.abs(item.time - event.time) <= 30_000 ||
               (item.reason === 'thinking_failed' && event.reason === item.reason && event.turnId === item.turnId)) &&
@@ -3170,8 +3189,8 @@ async function recordChatObservationsNow(
         await appendEvent(sessionId, {
           ...base,
           kind: 'chat_error',
-          ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' || item.reason === 'conversation_length' || item.reason === 'recorder_stalled' ? { reason: item.reason } : {}),
-          ...(item.reason === 'conversation_length' ? { conversationId, hardLimitProject: item.hardLimitProject ?? null } : {}),
+          ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' || item.reason === 'recorder_stalled' ? { reason: item.reason } : {}),
+          ...(hardLimit ? { reason: 'conversation_length' as const, conversationId, hardLimitProject: item.hardLimitProject ?? null } : {}),
           ...(typeof item.recoverable === 'boolean' ? { recoverable: item.recoverable } : {}),
           ...(typeof item.blocking === 'boolean' ? { blocking: item.blocking } : {}),
           // The same bounds the bridge applies before it honors a Retry-After.

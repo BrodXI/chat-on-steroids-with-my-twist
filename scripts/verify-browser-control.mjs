@@ -109,7 +109,48 @@ try {
   report.checks.push('protected-tab DOM inspection without ownership or debugger loss; document-targeted reads; concrete CSS scope errors');
   await tool('browser_tabs',{action:'attach',tabId});
   let snap=await snapshot(tabId);assert.ok(snap.text.includes('Background fixture'));assert.ok(refFor(snap,'Shadow action'));report.checks.push('existing tab attachment; DOM and shadow-root references');
-  if(process.env.COS_BROWSER_FOCUS_PROBE==='1') {
+  if(process.env.COS_BROWSER_OWNERSHIP_PROBE==='1') {
+    // Three independent principals in ONE real Chromium profile. Only fixture data is used.
+    const workers=[{owner:'session:fixture',tabId,snap}];
+    for (const owner of ['session:worker-b','session:worker-c']) {
+      const {value}=await tool('browser_tabs',{action:'new',url:base+'/fixture'},owner);
+      assert.equal(value.attached,true);
+      const {value:observed}=await tool('browser_snapshot',{tabId:value.tabId},owner);
+      workers.push({owner,tabId:value.tabId,snap:observed});
+    }
+    assert.equal(new Set(workers.map(w=>w.tabId)).size,3);
+    assert.equal(new Set(workers.map(w=>w.tabId.split(':')[0])).size,1);
+    await tool('browser_evaluate',{tabId,pageId:snap.pageId,expression:'(localStorage.setItem("fixture-shared","yes"),document.cookie="fixture_shared=yes; path=/",true)'});
+    const states=await Promise.all(workers.map(async(w,i)=>{
+      const list=(await tool('browser_tabs',{action:'list',ownedOnly:true},w.owner)).value;
+      assert.equal(list.ownedOnly,true);assert.equal(list.total,1);assert.equal(list.tabs[0].tabId,w.tabId);
+      await tool('browser_action',{tabId:w.tabId,pageId:w.snap.pageId,action:'fill',ref:refFor(w.snap,'Notes'),text:`worker-${i}`},w.owner);
+      const state=(await tool('browser_evaluate',{tabId:w.tabId,pageId:w.snap.pageId,expression:'({notes:document.querySelector("#notes").value,storage:localStorage.getItem("fixture-shared"),cookie:document.cookie.includes("fixture_shared=yes")})'},w.owner)).value.value;
+      assert.deepEqual(state,{notes:`worker-${i}`,storage:'yes',cookie:true});return state;
+    }));
+    for(let i=0;i<workers.length;i++) {
+      const w=workers[i],foreign=workers[(i+1)%workers.length];
+      for(const [name,args] of [
+        ['browser_action',{tabId:foreign.tabId,pageId:foreign.snap.pageId,action:'fill',ref:refFor(foreign.snap,'Notes'),text:'wrong-owner'}],
+        ['browser_tabs',{action:'close',tabId:foreign.tabId}],
+        ['browser_navigate',{tabId:foreign.tabId,pageId:foreign.snap.pageId,url:base+'/other'}]
+      ]) {
+        const denied=await broker.execute(name,args,w.owner,null,async()=>true);assert.match(denied.error,/TAB_OWNED/);
+      }
+      const after=(await tool('browser_evaluate',{tabId:foreign.tabId,pageId:foreign.snap.pageId,expression:'document.querySelector("#notes").value'},foreign.owner)).value.value;
+      assert.equal(after,states[(i+1)%workers.length].notes);
+    }
+    assert.equal((await tool('browser_tabs',{action:'list'})).value.tabs.find(t=>t.active).url,base+'/sentinel');
+    await tool('browser_tabs',{action:'release',tabId},workers[0].owner);
+    assert.equal((await tool('browser_tabs',{action:'list',ownedOnly:true},workers[0].owner)).value.total,0);
+    for(const w of workers.slice(1)) {
+      assert.equal((await tool('browser_tabs',{action:'list',ownedOnly:true},w.owner)).value.total,1);
+      await tool('browser_tabs',{action:'close',tabId:w.tabId},w.owner);
+    }
+    report.checks.push('3 workers in one profile: shared fixture cookie/storage, distinct tab state, 9 foreign actions rejected, foreground unchanged, independent release and close');
+    report.ok=true;await fs.writeFile(path.join(output,'ownership-probe.json'),JSON.stringify(report,null,2));
+    console.log(JSON.stringify({ok:true,workers:3,checks:report.checks},null,2));
+  } else if(process.env.COS_BROWSER_FOCUS_PROBE==='1') {
     const worker=(await cdp('Target.getTargets')).targetInfos.find(t=>t.type==='service_worker'&&t.url.endsWith('/fixture.js'));
     const session=(await cdp('Target.attachToTarget',{targetId:worker.targetId,flatten:true})).sessionId;
     const probe=[];
@@ -181,6 +222,13 @@ try {
   const obstructed=await broker.execute('browser_action',{tabId,pageId:snap.pageId,action:'click',ref:refFor(snap,'Partial target')},'session:fixture',null,async()=>true);assert.match(obstructed.error,/OBSTRUCTED.*Overlay blocker/);
   await tool('browser_evaluate',{tabId,pageId:snap.pageId,expression:'(document.querySelector("#nestedFixture").remove(),true)'});
   report.checks.push('nested refs; case-insensitive trusted key targets; bounded held key; stale key target refusal; partial and complete obstruction');
+  const windowCreated=await tool('browser_tabs',{action:'new_window',url:base+'/fixture?opened=by-window-tool'});
+  assert.equal(windowCreated.value.created,true);assert.equal(windowCreated.value.attached,true);
+  assert.equal(windowCreated.value.url,base+'/fixture?opened=by-window-tool');assert.ok(Number.isSafeInteger(windowCreated.value.windowId));
+  const windowTab=(await tool('browser_tabs',{action:'list'})).value.tabs.find(t=>t.tabId===windowCreated.value.tabId);
+  assert.ok(windowTab?.owned);assert.equal(windowTab.url,base+'/fixture?opened=by-window-tool');
+  await snapshot(windowCreated.value.tabId);await tool('browser_tabs',{action:'close',tabId:windowCreated.value.tabId});
+  report.checks.push('explicit new_window created an independent normal browser window, attached its exact initial tab and closed only that owned tab');
   const buttonRect=(await tool('browser_evaluate',{tabId,pageId:snap.pageId,expression:'document.querySelector("#click").getBoundingClientRect().toJSON()'})).value.value;
   const shot=await tool('browser_screenshot',{tabId,fullPage:false});
   const bytes=Buffer.from(shot.image.data,'base64');const meta=await sharp(bytes).metadata();assert.equal(meta.width,shot.value.width);assert.equal(meta.height,shot.value.height);await fs.writeFile(path.join(output,'browser-control-fixture.jpg'),bytes);report.checks.push('native background screenshot; image geometry verified');

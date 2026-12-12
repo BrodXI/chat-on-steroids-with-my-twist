@@ -2463,6 +2463,13 @@ revisions cannot replace the newest question's ownership. Other errors retain th
 30-second/turn rules and exact Thinking-failed policy. A new question or different error stays
 visible. Legacy duplicate rows fold in presentation without rewriting forensic history.
 
+Exact native maximum-length notices use `reason: conversation_length`, require an
+explicit non-recoverable, non-blocking classification and retain the reporting
+conversation ID and Project affinity. The first typed notice after a human-authored
+question owns that episode across reloads; automatic follow-ups and continuation
+markers do not reset it. Only the current frontend's durable notice may authorize
+its existing emergency continuation path.
+
 Every recorded chat-error card includes a short next-step explanation. Preserve the browser's
 blocking/recoverable classification for presentation; unknown legacy errors give manual guidance
 without promising automatic retry. Show the existing matching repair receipt in the card and
@@ -3068,14 +3075,19 @@ through a debugger. This fixture is not signed-in ChatGPT or installed-runtime a
 
 Chrome 125+ grants the companion required `debugger`, `tabs` and HTTP(S) host access. The app
 adds no per-tab approval UI: existing screen/control settings govern observation/input and
-Read-only still masks mutation. Only an explicit `browser_tabs new` creates a tab; listing or
-attaching never activates one. A soft blue edge glow, without a hard border or text badge,
+Read-only still masks mutation. Explicit `browser_tabs new` creates a background tab in the
+conversation's owned window when available; `browser_tabs new_window` requests a separate normal,
+unfocused window in the same browser profile. Listing or attaching never activates one. A soft blue edge glow, without a hard border or text badge,
 identifies an attached tab; release removes the
 indicator and debugger without closing the page. Chrome's own permission/debugger UI remains.
 New tabs begin at their requested URL through `tabs.create`; debugger acquisition no longer
 precedes that navigation on a temporary `about:blank` page. Creation and attachment have separate
 receipts: `created: true` survives an `attachmentError`, retaining the same tab handle for inspection
-or deliberate attachment. A known attachment limit fails before creating a tab. The existing
+or deliberate attachment. New-window creation likewise retains its creation receipt independently
+of attachment. Only a single exact unclaimed tab in the returned window receipt may be attached;
+never guess from a later tab query. An unresolved receipt says to list tabs without repeating
+creation. Live write permission and the returned window are checked again before debugger
+acquisition. A known attachment limit fails before creating a tab. The existing
 bounded readiness wait observes document commit, not completion of every subresource, and releases
 its listeners on closure. It never opens a replacement. Chrome answers no `Page.enable` on a tab it
 discarded (`status: unloaded` or `discarded: true`, #1568), so an explicit attach first reloads that
@@ -3091,7 +3103,7 @@ foreground behavior and are not a browser-tool fallback.
 
 `mcp/tools-browser.ts` registers eight Desktop tools through the normal kernel, including code
 mode and recording. Screen permits list/attach/release, snapshots, screenshots and diagnostics;
-control permits new/close/navigation/input and page JavaScript. Execution retains exact durable
+control permits new/new_window/close/navigation/input and page JavaScript. Execution retains exact durable
 session ownership, or a permitted `request:<id>` while exact attribution is pending. Only truly
 headerless calls use the legacy anonymous principal. At claim, the paired bridge resolves the
 browser's bounded held-request hints through the canonical correlation index. Only request
@@ -3099,6 +3111,12 @@ principals proved to belong to the current durable session become aliases, inclu
 Compact & Resume. Unknown requests and anonymous leases cannot be adopted by guessing. Live
 policy and caller attachment are checked at handout and before page input, including late proof.
 Active executor/orchestration pages are protected from competing browser actions.
+
+`browser_tabs` list accepts optional `ownedOnly:true`. The extension uses its existing lease
+predicate, including only exact proved request aliases, before title/URL filtering and pagination.
+It rechecks read permission after querying tabs. The broker refuses anonymous principals and
+unconfirmed scoped replies from older extensions or replies containing foreign-owned rows.
+Ordinary lists and inspection permissions are unchanged; this is not browser-profile isolation.
 
 `browser_snapshot` can review any chosen HTTP(S) tab without acquiring a debugger, including
 active ChatGPT pages and tabs attached by another caller. This fixed isolated-world reader returns
@@ -4396,11 +4414,14 @@ The browser says writing only with current generation proof for the marked summa
 a sent checkpoint alone means waiting. Bootstrap folds require the app's exact recorded opening
 message id plus current route/epoch. Retired folds unwrap all native children and controls.
 
-Native ChatGPT Project destinations enter through the source chat's exact native Project-home
-link. The provider may move that control between top-level shells, so
-`chatgpt-dom.js::enterProject` identifies it by exact same-origin Project target rather than a
-header/banner wrapper, excludes transcript/extension/hidden-kept-page links and requires one
-visible candidate. The link alone is not readiness: the source editor must be mounted, empty,
+Native ChatGPT Project destinations enter through the source chat's exact native Project control.
+`chatgpt-dom.js::enterProject` prefers a unique same-origin Project-home link, independent of its
+header/banner wrapper. In the December shell without that link it finds the visible ChatGPT
+sidebar row by exact provider Project ID and requires its unique named non-menu new-chat action.
+The Project name only associates that action with its row, never identifies a Project.
+It excludes transcript/extension/hidden-kept-page controls, preserves ambiguity refusals and
+reveals a collapsed sidebar and Projects section once when needed within the same readiness
+budget. A control alone is not readiness: the source editor must be mounted, empty,
 idle and attachment-free before the one click. Source readiness has a bounded 60-second phase;
 the native transition then gets its own bounded 12-second phase. Destination proof requires the
 exact Project home, a connected ready editor and no displayed source turns. ChatGPT keeps the text of a
@@ -4436,6 +4457,12 @@ offers the same brief again (#1882: ChatGPT limiting history or a region change 
 late, and the written brief was thrown away). A manual press, a user interruption or any other
 failure still aborts. After its three quick opening pickups an automatic ticket tries once an hour
 (`AUTOMATIC_OPENING_SLOW_MS`, logged once): while open it owns the chat's recovery, so it must not stop.
+Resume's destination dispatch checkpoint is taken only when native Send is ready. The existing
+exact draft lease may follow one unchanged editor remount while the authorization is pending,
+without requesting a second dispatch. A temporarily redrawn Send control waits within the
+same readiness deadline. The native click owns the receipt; a definitively unclicked,
+untouched draft may be withdrawn and reported failed, but a possible click retains marker
+reconciliation and the journal gate.
 A dispatched new-chat send (`destinationSend` `dispatched-unresolved`) is never replayed, so no pickup is queued for
 it; while no browser attempt is out, each quarter hour still counts as one of the three opening pickups (logged:
 "its new chat has not reported back"). After them, an automatic ticket of a chat with Goal or Loop on ends and the chat
@@ -4447,7 +4474,7 @@ ticket owns nothing and the chat's next automatic ticket files as after any ende
 One exception, measured: a replacement tab opens the source at `/c/<id>` and ChatGPT rewrites that
 route twice (`/g/<project>/c/<id>`, then with the Project's name). A click between the two is
 taken and then dropped by the second rewrite (8 of 14 handoffs in a Project timed out on
-2026-10-10). The source route changing under the click is that drop, so the same single link is
+2026-10-10). The source route changing under the click is that drop, so the same exact Project's control is
 clicked again, at most twice (`PROJECT_RECLICKS`); a 250 ms watch sees `replaceState`, which
 mutates no DOM. On a failed entry the worker retires that source tab (`?clf=<id>&clf_project=1`)
 after the page proves it idle and empty (`retireFailedCommandTab`, `failedEntry` in content.js).
@@ -6590,8 +6617,8 @@ polls, cut to fields that are a flag, a number, the running turn's id or one of 
 words: Stop pending, automation and block, how a message sent now would be delivered
 (`canSendDirectly`, `canInject`, `queueAtFinish`), whether the turn's finish is held or waited
 on, the deadlines the app holds for the chat (`recovery`, `goalWait`) and the compaction it is
-in or has just finished (`job`: stage, both send states, and an error masked and cut like other
-text). Drafts, the objective, the plan, and the continuation's token and ids are not
+in or has just finished (`job`: stage, both send states, `nextTryAt`, and an error masked and cut like other
+text; the stage is `handoff-pending`, `opening`, `retrying`, `waiting-for-browser`, `done` or `failed`, and `retrying` is an automatic ticket whose brief is saved after ChatGPT did not open the source Project in time, busy until its next opening pickup at `nextTryAt`, null when unknown or already due). Drafts, the objective, the plan, and the continuation's token and ids are not
 published. If a compaction moves the session to another chat while the read runs, `live` is
 null instead of describing a different chat than `session`. Start and stop are serialized; a
 settings change starts or stops it only when the switch changes. Shutdown stops it in the

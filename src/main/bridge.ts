@@ -136,6 +136,7 @@ import {
   onNonExtensionSessionChange,
   recordAgentMessage,
   recordChatObservations,
+  readConversationLengthNotice,
   recordRequestEvidence,
   notifyChanged,
   recordAppNote,
@@ -2313,7 +2314,8 @@ function parseObservations(input: unknown): ChatObservation[] {
     }
     if (kind === 'chat_error' && item['reason'] === 'stream_gone') observation.reason = 'stream_gone';
     if (kind === 'chat_error' && item['reason'] === 'recorder_stalled') observation.reason = 'recorder_stalled';
-    if (kind === 'chat_error' && item['reason'] === 'conversation_length' && isConversationLengthLimit(observation.text)) observation.reason = 'conversation_length';
+    if (kind === 'chat_error' && item['reason'] === 'conversation_length' && item['recoverable'] === false &&
+        item['blocking'] !== true && isConversationLengthLimit(observation.text)) observation.reason = 'conversation_length';
     if (
       item['goalEligible'] === true &&
       kind === 'assistant_message' &&
@@ -2956,17 +2958,27 @@ export async function endOwnWorkAfterStop(sessionId: string, expectedTurnId: str
   changed();
   return { ended: ended.length > 0, resumeGoesOn };
 }
+function turnStillUnheld(sessionId: string, conversationId: string, turnId: string): boolean {
+  if (chatHolders(conversationId).length > 0 || runningToolCalls(conversationId) > 0) return false;
+  const activityExpiry = sessionActivityExpiresAt({ id: sessionId, conversationId, activeTurnId: turnId } as SessionSummary);
+  if (activityExpiry !== undefined) return activityExpiry === null || activityExpiry <= Date.now();
+  return liveConversations().find(entry => entry.conversationId === conversationId && entry.sessionId === sessionId)?.activeTurnId !== turnId;
+}
 /**
  * Whether the record's open turn is one nobody can end: it is not running, no page holds it, no tool call of it
  * runs, no Stop is already queued for it, and no browser reports the chat open.
  */
-async function turnNoPageHolds(sessionId: string, conversationId: string, turnId: string): Promise<boolean> {
+async function turnNoPageHolds(sessionId: string, conversationId: string, turnId: string, allowHeld = false): Promise<boolean> {
   if (!turnId) return false;
   const session = await getSession(sessionId);
   if (session?.conversationId !== conversationId || session.activeTurnId !== turnId || await conversationWasSuperseded(conversationId)) return false;
   if (chatHolders(conversationId).length > 0 || runningToolCalls(conversationId) > 0) return false;
   if (commands.some(entry => entry.spec.type === 'stop' && entry.spec.sessionId === sessionId && entry.spec.turnId === turnId)) return false;
-  return await stoppableTurn(sessionId) === null;
+  const controls = await sessionControlsFor(sessionId);
+  // After a Stop already timed out, or once recovery marked the chat pageless, an in-memory held-turn
+  // entry in the recorder does not mean a live page holds it (#2284).
+  if (allowHeld || pagelessChats.has(conversationId)) return controls.activeTurnId === null;
+  return (controls.activeTurnId ?? controls.heldTurnId ?? null) === null;
 }
 export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
   /** `from` names who sent a person's Stop (the app or the control API), for the log (#1882). */
@@ -2984,10 +2996,11 @@ export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
     // asked to stop anything, and nothing else would ever end it (#2284). The person's Stop ends it in the record.
     const before = await sessionControlsFor(sessionId);
     if (await endUnreachableTurn(sessionId, id, expectedTurnId, 'the person stopped this turn; no browser page held the chat',
-        () => chatHolders(id).length === 0 && runningToolCalls(id) === 0)) {
+        () => turnStillUnheld(sessionId, id, expectedTurnId))) {
       await endOwnWorkAfterStop(sessionId, expectedTurnId, before, options.from ?? 'the app');
       logInfo(`bridge: Stop for turn ${expectedTurnId} in ${id} ended it in the record: no browser page held the chat`);
       changed();
+      scheduleDeliver();
       return sessionControlsFor(sessionId);
     }
   }
@@ -3076,13 +3089,13 @@ export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
  */
 async function endTurnOfGivenUpStop(spec: Extract<CommandSpec, { type: 'stop' }>): Promise<void> {
   try {
-    if (!await turnNoPageHolds(spec.sessionId, spec.conversationId, spec.turnId)) {
+    if (!await turnNoPageHolds(spec.sessionId, spec.conversationId, spec.turnId, true)) {
       logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} left the turn as it is: a page holds the chat, the turn moved on or something still runs for it`);
       return;
     }
     const before = await sessionControlsFor(spec.sessionId);
     if (!await endUnreachableTurn(spec.sessionId, spec.conversationId, spec.turnId, 'the person stopped this turn; the Stop was given up and no browser page held the chat',
-        () => chatHolders(spec.conversationId).length === 0 && runningToolCalls(spec.conversationId) === 0)) {
+        () => turnStillUnheld(spec.sessionId, spec.conversationId, spec.turnId))) {
       logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} did not end it: a browser reported the chat, the turn moved on or the session changed while it was being ended`);
       return;
     }
@@ -6676,6 +6689,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         // regions). Nothing was sent and the brief is fine: an automatic Compact & Resume keeps it, and
         // the next opening pickup opens the replacement chat again, instead of writing a new brief later.
         logInfo(`bridge: ${specKey(command.spec)} — ChatGPT did not open the source Project in time (${projectEntryDetail}); the brief is kept and the new chat is opened again at the next pickup`);
+        markRetryingOpening(command.spec.token);
+        logInfo(`bridge: ${specKey(command.spec)} — the job is reported as retrying until the next opening pickup`);
         receipt = {
           id,
           client: client || command.owner,
@@ -7897,6 +7912,11 @@ export type ResumeStage =
   /** ChatGPT was asked for the brief and has not finished writing it yet. */
   | 'handoff-pending'
   | 'opening'
+  /**
+   * The brief is saved and ChatGPT could not open the source Project in time: nothing was sent, and the
+   * ticket opens the new chat again at its next pickup (`nextTryAt`).
+   */
+  | 'retrying'
   | 'waiting-for-browser'
   | 'done'
   | 'failed';
@@ -7919,6 +7939,8 @@ export interface ResumeJobView {
   automatic: boolean;
   /** True while the button must stay disabled. */
   busy: boolean;
+  /** While `retrying`: when the next opening pickup is due, or null when that is unknown or already due. */
+  nextTryAt: number | null;
   handoffId: string | null;
   sourceSend: {
     state: ContinuationSendState;
@@ -7932,7 +7954,17 @@ export interface ResumeJobView {
   error: string | null;
 }
 
-const RUNNING_STAGES = new Set<ResumeStage>(['handoff-pending', 'opening', 'waiting-for-browser']);
+const RUNNING_STAGES = new Set<ResumeStage>(['handoff-pending', 'opening', 'retrying', 'waiting-for-browser']);
+/** Tokens of automatic tickets whose Project entry failed and that wait for their next opening pickup. */
+const retryingOpenings = new Set<string>();
+const RETRYING_OPENINGS_CAP = 50;
+function markRetryingOpening(token: string): void {
+  retryingOpenings.delete(token);
+  retryingOpenings.add(token);
+  while (retryingOpenings.size > RETRYING_OPENINGS_CAP) retryingOpenings.delete(retryingOpenings.values().next().value!);
+}
+export { markRetryingOpening as markRetryingOpeningForTests };
+export const retryingOpeningCountForTests = (): number => retryingOpenings.size;
 
 /**
  * The token of the last continuation opened for a session.
@@ -7957,6 +7989,22 @@ function resumeCommandFor(sessionId: string, token: string | undefined): Command
   return commands.find(({ spec }) => spec.type === 'resume' && spec.sessionId === sessionId && spec.token === token);
 }
 
+/**
+ * When the ticket next queues an opening pickup, or null when that is unknown or due. Only the opening
+ * phase's own watch counts: a watch left from an earlier phase says nothing about it. After the last quick
+ * pickup the sweep queues nothing at `nextAt` but moves the deadline to the hourly cadence (see
+ * inspectOwedCompactions), so the forecast is that later deadline.
+ */
+function nextOpeningTryAt(entry: ContinuationView): number | null {
+  const watch = compactionWatch.get(entry.from);
+  if (!watch || watch.token !== entry.token || watch.phase !== 'opening') return null;
+  const schedule = COMPACTION_PICKUPS.opening;
+  const at = entry.automatic && watch.attempts >= schedule.attempts
+    ? watch.nextAt + AUTOMATIC_OPENING_SLOW_MS - schedule.every
+    : watch.nextAt;
+  return at > Date.now() ? at : null;
+}
+
 /** The job for a session, if there is one worth telling the page about. */
 export function resumeJobFor(sessionId: string): ResumeJobView | null {
   const token = sessionTokens.get(sessionId);
@@ -7972,7 +8020,11 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
           ? 'handoff-pending'
           : command && !isLeased(command) && !openInBrowser
             ? 'waiting-for-browser'
-            : 'opening';
+            : !command && retryingOpenings.has(entry.token)
+              ? 'retrying'
+              : 'opening';
+  if (stage === 'done' || stage === 'failed') retryingOpenings.delete(entry.token);
+  const nextTryAt = stage === 'retrying' ? nextOpeningTryAt(entry) : null;
   return {
     sessionId,
     token: entry.token,
@@ -7980,6 +8032,7 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
     startedAt: entry.openedAt,
     automatic: entry.automatic,
     busy: RUNNING_STAGES.has(stage),
+    nextTryAt,
     handoffId: entry.handoffId,
     sourceSend: entry.sourceSend,
     destinationSend: entry.destinationSend,
@@ -9024,10 +9077,8 @@ async function failedCompactionTurnCurrent(conversationId: string, sessionId: st
 async function currentConversationLengthError(sessionId: string, id: string) {
   const session = await getSession(sessionId);
   if (session?.conversationId !== id) return null;
-  const events = await readRecentEvents(sessionId, 12, { kinds: ['chat_error'] });
-  const notice = events.find(event => event.kind === 'chat_error' && event.reason === 'conversation_length' &&
-    event.conversationId === id && isConversationLengthLimit(event.message.text) && !supersededTurn(session, event.turnId));
-  return notice?.kind === 'chat_error' ? notice : null;
+  const notice = await readConversationLengthNotice(sessionId, id);
+  return notice && !supersededTurn(session, notice.turnId) ? notice : null;
 }
 
 /** Resume preparation is recoverable from the continuation WAL after a crash.
@@ -10448,9 +10499,11 @@ async function noteRecoveryObservations(
     return;
   }
   const hardLimit = observations.find(item => item.kind === 'chat_error' && item.reason === 'conversation_length' &&
-    item.authoredTime !== true && isConversationLengthLimit(item.text) && !supersededTurn(recorded, item.turnId) &&
+    item.authoredTime !== true && item.recoverable === false && item.blocking !== true &&
+    isConversationLengthLimit(item.text) && !supersededTurn(recorded, item.turnId) &&
     (!item.turnId || !recorded?.activeTurnId || recorded.activeTurnId === item.turnId));
-  if (hardLimit && sessionId && recorded?.conversationId === conversationId) {
+  if (hardLimit && sessionId && recorded?.conversationId === conversationId &&
+      await currentConversationLengthError(sessionId, conversationId)) {
     // This provider failure is permanent for this frontend. Do not spend a reload,
     // ordinary recovery prompt or another native handoff request on it.
     endActivity(conversationId);
@@ -14231,6 +14284,7 @@ export function resetBridgeForTests(): void {
   refusalNoticedAt.clear();
   pickupWatch.clear();
   compactionWatch.clear();
+  retryingOpenings.clear();
   emergencyBuilds.clear();
   // Re-armed rather than cleared: the seam stands in for a process that has just started
   // serving, which is exactly what the fence measures. Clearing it would leave the watchdog

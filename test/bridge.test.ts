@@ -120,7 +120,8 @@ const {
   pickupNow,
   noteRecoverySweepTick,
   unpair,
-  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests } = await import('../src/main/bridge.js');
+  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests,
+  markRetryingOpeningForTests, retryingOpeningCountForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
 const { setStuckNotifier } = await import('../src/main/stuck-notice.js');
 const {
@@ -10476,6 +10477,142 @@ describe('targeted open', () => {
     expect((await redeem(second.id, 'tab-2')).text).toContain('the kept brief');
   });
 
+  // After a failed Project entry the kept brief waits 15 minutes (then an hour) for the next opening pickup.
+  // The page was told 'opening' for all of it, which read as a spinner that never ends.
+  it('tells the page a kept automatic Compact & Resume is retrying, with its next try, until the next pickup', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const { sessionId, token } = await automaticCompactedSession('68888888-7777-8888-9999-abcdef0aaaa1', 'the retry brief');
+    const first = queueResume(sessionId, token)!;
+    await waitForOpened(1, 10_000);
+    await redeem(first.id, 'tab-1');
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'opening', busy: true, nextTryAt: null });
+    const prior = new Set(getLog());
+    await request('POST', '/commands/ack', { body: { id: first.id, client: 'tab-1', status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'retrying', busy: true, destinationSend: { state: 'not-attempted' } });
+    expect(getLog().some(entry => !prior.has(entry) && entry.message.includes('the job is reported as retrying'))).toBe(true);
+    // The next pickup offers the same brief again: the job is opening again, not retrying.
+    const second = queueResume(sessionId, token)!;
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: expect.stringMatching(/^(opening|waiting-for-browser)$/), nextTryAt: null });
+    expect(second.id).not.toBe(first.id);
+  });
+
+  // The forecast is the next time a pickup is actually queued. After the third quick pickup the sweep queues
+  // nothing at the next quarter hour, it moves the deadline to the hourly cadence, so "15 minutes" was false.
+  it('forecasts the hourly pickup, not the quarter hour, after the last quick pickup failed', async () => {
+    vi.useFakeTimers();
+    try {
+      setBrowserOpener(async (url) => { opened.push(url); });
+      await pair();
+      const { sessionId, token } = await automaticCompactedSession('6aaaaaaa-7777-8888-9999-aaaaaaaaaaa2', 'the forecast brief');
+      const resumes = () => pendingCommands().filter(entry => entry.what.startsWith('resume:'));
+      const fail = async () => {
+        const [command] = resumes();
+        expect(command, 'a resume is offered').toBeTruthy();
+        await redeem(command!.id, `tab-${command!.id}`);
+        await request('POST', '/commands/ack', { body: { id: command!.id, client: `tab-${command!.id}`, status: 'failed',
+          error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+      };
+      if (resumes().length) await fail();
+      await sweepStaleSwarm(Date.now());
+      const forecasts: Array<number | null> = [];
+      for (let quick = 0; quick < 3; quick++) {
+        await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+        await sweepStaleSwarm(Date.now());
+        const failedAt = Date.now();
+        await fail();
+        const job = resumeJobFor(sessionId)!;
+        expect(job.stage).toBe('retrying');
+        forecasts.push(job.nextTryAt === null ? null : job.nextTryAt - failedAt);
+      }
+      // Pickups one and two: the next quick pickup is a quarter hour away.
+      expect(forecasts[0]).toBeGreaterThan(14 * 60_000);
+      expect(forecasts[0]).toBeLessThanOrEqual(15 * 60_000);
+      expect(forecasts[1]).toBeGreaterThan(14 * 60_000);
+      expect(forecasts[1]).toBeLessThanOrEqual(15 * 60_000);
+      // Pickup three was the last quick one: the next is an hour later.
+      expect(forecasts[2]).toBeGreaterThan(59 * 60_000);
+      expect(forecasts[2]).toBeLessThanOrEqual(60 * 60_000);
+      // And that is when it really happens: nothing at the quarter hour, one at the hour.
+      const forecast = resumeJobFor(sessionId)!.nextTryAt!;
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+      await sweepStaleSwarm(Date.now());
+      expect(resumes()).toHaveLength(0);
+      // The sweep moved the deadline to the hourly one, within a sweep of what was forecast.
+      const moved = resumeJobFor(sessionId)!.nextTryAt!;
+      expect(moved).toBeGreaterThanOrEqual(forecast);
+      expect(moved - forecast).toBeLessThanOrEqual(2 * 60_000);
+      void token;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives no forecast from a watch that belongs to an earlier phase of the ticket', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const from = '6bbbbbbb-7777-8888-9999-aaaaaaaaaaa3';
+    const reply = await request('POST', '/events', { body: { conversationId: from,
+      events: [{ kind: 'user_message', time: Date.now(), text: 'do the work', messageId: `m-${from}` }] } });
+    const sessionId = reply.body.sessionId as string;
+    const ticket = await openContinuationNow(sessionId, from, true);
+    // This sweep files an 'asking' watch for the ticket that is still waiting for its brief.
+    await sweepStaleSwarm(Date.now());
+    expect(await attachSummary(ticket.token, `the stale watch brief\n\n${SAMPLE_BRIEF}`)).not.toBeNull();
+    const first = queueResume(sessionId, ticket.token)!;
+    await redeem(first.id, 'tab-1');
+    await request('POST', '/commands/ack', { body: { id: first.id, client: 'tab-1', status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'retrying', nextTryAt: null });
+  });
+
+  const failToRetrying = async (from: string, brief: string) => {
+    const made = await automaticCompactedSession(from, brief);
+    const command = queueResume(made.sessionId, made.token)!;
+    await redeem(command.id, `tab-${command.id}`);
+    await request('POST', '/commands/ack', { body: { id: command.id, client: `tab-${command.id}`, status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(made.sessionId)?.stage).toBe('retrying');
+    return made;
+  };
+
+  it('keeps the retrying marker in memory only: a new process starts with none', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa4', 'the marker brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    // The reset stands in for a restart. The ticket comes back from its durable record without the marker, so
+    // its job reads 'opening' (the stage before the failure) until the next failure; nothing is persisted.
+    resetBridgeForTests();
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
+  it('bounds the retrying markers at 50', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa6', 'the cap brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    for (let index = 0; index < 60; index++) markRetryingOpeningForTests(`token-${index}`);
+    markRetryingOpeningForTests('token-59');
+    // The oldest marker (the real ticket's) was dropped with the rest beyond the cap.
+    expect(retryingOpeningCountForTests()).toBe(50);
+    for (let index = 10; index < 60; index++) markRetryingOpeningForTests(`token-${index}`);
+    expect(retryingOpeningCountForTests()).toBe(50);
+    resetBridgeForTests();
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
+  it('drops the retrying marker when the job ends', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const made = await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa7', 'the cleanup brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    await cancelResumeNow(made.sessionId);
+    expect(resumeJobFor(made.sessionId)?.stage).toBe('failed');
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
   // #2159 (2026-11-25, 2.1.55): a Compact & Resume failed on the Project entry and the log said only "ChatGPT
   // could not open the source Project", never which step. The page's reason was dropped when it was longer
   // than 146 characters or held a character outside the narrow set, and the reasons carry draft and chip evidence.
@@ -20650,6 +20787,95 @@ describe('app requests to stop one exact active turn', () => {
       }, { timeout: 10_000, interval: 50 });
     } finally { vi.useRealTimers(); }
   });
+  it('ends the turn in the record when the app gives up on a Stop in the same run without a restart (#2284)', async () => {
+    const { stopSessionTurn, sessionControlsFor, STOP_COMMAND_TIMEOUT_MS } = await import('../src/main/bridge.js');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-444444444444';
+    vi.useFakeTimers();
+    try {
+      const sessionId = await active(conversationId, 'same-run-given-up-turn');
+      await stopSessionTurn(sessionId, 'same-run-given-up-turn');
+      expect((await request('GET', '/status')).body.stopTurns).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(STOP_COMMAND_TIMEOUT_MS + 1_000);
+      expect((await request('GET', '/status')).body.stopTurns).toEqual([]);
+      await vi.waitFor(async () => { expect((await getSession(sessionId))?.activeTurnId).toBeNull(); }, { timeout: 10_000, interval: 50 });
+      const ended = (await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end');
+      expect(ended).toEqual([expect.objectContaining({ turnId: 'same-run-given-up-turn', outcome: 'stopped', source: 'app' })]);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: null });
+    } finally { vi.useRealTimers(); }
+  });
+  it('ends a held turn immediately in the record when recovery already marked the chat pageless (#2284)', async () => {
+    const { stopSessionTurn, sessionControlsFor } = await import('../src/main/bridge.js');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-555555555555';
+    vi.useFakeTimers();
+    try {
+      const sessionId = await active(conversationId, 'pageless-held-turn');
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'chat_error', time: Date.now(), turnId: 'pageless-held-turn', recoverable: true,
+          text: 'Connection interrupted. Waiting for the complete answer' }
+      ] } });
+      for (let pass = 0; pass < 30; pass++) {
+        const status = (await request('POST', '/status', { browser: 'eeeeeeeeeeeeeeee6666', body: { openConversations: [] } })).body;
+        if (!(status.repairs as Array<{ conversationId: string }>).some(row => row.conversationId === conversationId) &&
+            (await sessionControlsFor(sessionId)).pageless) break;
+      }
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: 'pageless-held-turn', pageless: true });
+      await stopSessionTurn(sessionId, 'pageless-held-turn');
+      expect((await request('GET', '/status')).body.stopTurns).toEqual([]);
+      expect((await getSession(sessionId))?.activeTurnId).toBeNull();
+      const ended = (await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end');
+      expect(ended).toEqual([expect.objectContaining({ turnId: 'pageless-held-turn', outcome: 'stopped', source: 'app' })]);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: null });
+    } finally { vi.useRealTimers(); }
+  });
+  it('keeps a pageless held turn open when /events renews the same turn during the controls read (#2284)', async () => {
+    const { stopSessionTurn, sessionControlsFor } = await import('../src/main/bridge.js');
+    const { promises: fs } = await import('node:fs');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-666666666666';
+    vi.useFakeTimers();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const readingControls = new Promise<void>(resolve => { entered = resolve; });
+    const openFile = fs.open.bind(fs);
+    let spy: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const sessionId = await active(conversationId, 'renewed-held-turn');
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'chat_error', time: Date.now(), turnId: 'renewed-held-turn', recoverable: true,
+          text: 'Connection interrupted. Waiting for the complete answer' }
+      ] } });
+      for (let pass = 0; pass < 30; pass++) {
+        const status = (await request('POST', '/status', { browser: 'eeeeeeeeeeeeeeee7777', body: { openConversations: [] } })).body;
+        if (!(status.repairs as Array<{ conversationId: string }>).some(row => row.conversationId === conversationId) &&
+            (await sessionControlsFor(sessionId)).pageless) break;
+      }
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: 'renewed-held-turn', pageless: true });
+      let planOpens = 0;
+      spy = vi.spyOn(fs, 'open').mockImplementation((async (...args: Parameters<typeof fs.open>) => {
+        if (String(args[0]).includes(sessionId) && String(args[0]).endsWith('plan.json')) {
+          planOpens += 1;
+          if (planOpens === 2) { entered(); await gate; }
+        }
+        return openFile(...args);
+      }) as typeof fs.open);
+      const stopping = stopSessionTurn(sessionId, 'renewed-held-turn');
+      await readingControls;
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'assistant_message', time: Date.now(), turnId: 'renewed-held-turn', text: 'still streaming', messageId: 'a-renewed', state: 'streaming', activeNow: true }
+      ] } });
+      release();
+      await stopping;
+      expect((await getSession(sessionId))?.activeTurnId).toBe('renewed-held-turn');
+      expect((await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end')).toEqual([]);
+      expect((await request('GET', '/status')).body.stopTurns).toHaveLength(1);
+    } finally {
+      release();
+      spy?.mockRestore();
+      vi.useRealTimers();
+    }
+  });
   it('ends an unheld turn once when two Stops arrive together (CodeRabbit on #2291)', async () => {
     const { stopSessionTurn } = await import('../src/main/bridge.js');
     const { promises: fs } = await import('node:fs');
@@ -21889,6 +22115,9 @@ describe('emergency conversation length recovery', () => {
     expect((await request('POST', '/events', { body: { conversationId, events: [error()] } })).status).toBe(200);
     expect(continuationForSession(sessionId)).toBeNull();
     expect(opened).toEqual([]);
+    expect(await readEvents(sessionId, { kinds: ['chat_error'] })).toEqual([
+      expect.objectContaining({ conversationId, reason: 'conversation_length', recoverable: false })
+    ]);
     await compactSession(sessionId);
     await waitForOpened(1, 10_000);
     expect(continuationForSession(sessionId)).toMatchObject({ emergency: true, automatic: false, state: 'awaiting-chat' });
@@ -21900,10 +22129,15 @@ describe('emergency conversation length recovery', () => {
     await request('POST', '/events', { body: { conversationId, events: [
       { ...error(), reason: undefined },
       { ...error(), text: 'A different provider problem' },
+      { ...error(), recoverable: true },
+      { ...error(), recoverable: undefined },
+      { ...error(), blocking: true },
       { kind: 'assistant_message', time: Date.now(), messageId: 'quoted-error', text: limit, state: 'final', final: true }
     ] } });
     expect(continuationForSession(sessionId)).toBeNull();
     expect(opened).toEqual([]);
+    expect((await readEvents(sessionId, { kinds: ['chat_error'] })).some(event =>
+      event.kind === 'chat_error' && event.reason === 'conversation_length')).toBe(false);
   });
 
   it('retains native Project affinity on a first-time emergency', async () => {

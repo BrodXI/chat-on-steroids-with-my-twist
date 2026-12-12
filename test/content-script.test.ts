@@ -1369,6 +1369,89 @@ describe('desktop input delivery and helper ownership', () => {
     expect(emitted(live.sent, 'turn_start')).toHaveLength(1);
   });
 
+  // ChatGPT redraws the previous question for a moment after a turn ends; the app's authorization
+  // sits between the start of a delivery and its click, so readability can change on either side.
+  it.each([
+    { previousQuestion: 'stays unreadable', atStart: false, atClick: false, later: false },
+    { previousQuestion: 'is readable again by the click', atStart: false, atClick: true, later: true },
+    { previousQuestion: 'is readable again after the click', atStart: false, atClick: false, later: true },
+    { previousQuestion: 'turns unreadable for the click', atStart: true, atClick: false, later: true }
+  ])('opens an acknowledged desktop follow-up when the previous question $previousQuestion', async ({ atStart, atClick, later }) => {
+    const submitted = 'Check [literal]';
+    const questionId = '6ac024bb-486c-83e8-bf8e-4be1147847d4';
+    let readable = (_on: boolean) => {};
+    live = await nonProHarness(`https://chatgpt.com/c/${chatA}`, {
+      desktop_input: message => {
+        if (message.authorize) readable(atClick);
+        return { ok: true, data: message.authorize || message.ack ? { ok: true } : { input: claimed({ text: submitted }) } };
+      }
+    });
+    const previous = userTurn(live.document, 'previous-question', 'First question');
+    startGenerating(live.document, { send: false });
+    live.hook.observe(); await settle();
+    prose(live.document, assistantTurn(live.document, 'previous-answer', []), 'previous-message', 'First answer');
+    await settleTurn(live);
+    await live.hook.flush();
+    const initialStarts = emitted(live.sent, 'turn_start');
+    expect(initialStarts).toHaveLength(1);
+    const firstTurnId = initialStarts[0]!.event.turnId;
+    expect(emitted(live.sent, 'turn_end').map(entry => entry.event)).toEqual([
+      expect.objectContaining({ turnId: firstTurnId, outcome: 'completed' })
+    ]);
+
+    live.advance(5_500);
+    readable = on => { previous.querySelector('.whitespace-pre-wrap')!.textContent = on ? 'First question' : ''; };
+    readable(atStart);
+    const sends = watchSend(live.document);
+    live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
+      live!.window.dispatchEvent(new live!.window.MessageEvent('message', {
+        source: live!.window as unknown as Window, origin: 'https://chatgpt.com',
+        data: { type: 'cos-send-request', messageIds: [questionId], observedAt: live!.window.Date.now() }
+      }));
+      live!.document.querySelector('#prompt-textarea')!.textContent = '';
+    });
+    expect(await live.runtimeMessage({ type: 'clf-desktop-input', id: inputId, conversationId: chatA })).toEqual({ ok: true });
+    expect(sends()).toBe(1);
+    expect(live.sent.filter(message => message.ack)).toEqual([
+      expect.objectContaining({ id: inputId, messageId: questionId, conversationId: chatA })
+    ]);
+    readable(later);
+
+    // The app already knows the native ID when the escaped user bubble becomes readable.
+    live.reply.set('activity', () => ({
+      ok: true,
+      data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, activeTurnId: null,
+        userAnchors: [{ seq: 1, time: live!.window.Date.now(), messageId: questionId }] }
+    }));
+    await live.hook.pullActivity();
+    const question = userTurn(live.document, 'desktop-follow-up', 'Check \\[literal\\]', { sent: false });
+    question.querySelector('[data-message-id]')!.setAttribute('data-message-id', questionId);
+    startGenerating(live.document, { send: false });
+    live.hook.observe(); await settle();
+
+    const answer = assistantTurn(live.document, 'desktop-follow-up-answer', []);
+    const finalId = 'desktop-follow-up-final';
+    prose(live.document, answer, finalId, 'Second answer');
+    live.hook.observe(); await settle();
+    stopGenerating(live.document);
+    await bindFiberTurns([{ section: answer, turn: { turnId: 'desktop-follow-up-answer', endMessageId: finalId,
+      messages: [{ role: 'assistant', messageId: finalId, rawMessageId: finalId, rawText: 'Second answer' }] } }]);
+    live.hook.observe(); await settle();
+    await live.hook.flush();
+
+    const starts = emitted(live.sent, 'turn_start');
+    expect(starts).toHaveLength(2);
+    const followUpTurnId = starts[1]!.event.turnId;
+    expect(followUpTurnId).not.toBe(firstTurnId);
+    expect(emitted(live.sent, 'assistant_message').map(entry => entry.event)).toContainEqual(
+      expect.objectContaining({ messageId: finalId, turnId: followUpTurnId, final: true })
+    );
+    expect(emitted(live.sent, 'turn_end').map(entry => entry.event)).toEqual([
+      expect.objectContaining({ turnId: firstTurnId, outcome: 'completed' }),
+      expect.objectContaining({ turnId: followUpTurnId, outcome: 'completed' })
+    ]);
+  });
+
   it.each(['a fresh tab', 'an open chat'] as const)('confirms a hidden new chat\'s first Send when its address arrives after the request and nothing redraws (from %s)', async start => {
     // 2026-10-15, Firefox: an app-opened new chat waits in a minimized window, where ChatGPT
     // barely redraws. Its Send request named the question at once, but the address moved to
@@ -16472,6 +16555,12 @@ describe('the Compact & resume control', () => {
     expect(
       state({ job: { stage: 'waiting-for-browser', busy: true, error: 'could not open your browser', handoffId: 'h1' } })
     ).toMatchObject({ mode: 'waiting', label: 'Waiting…', action: 'cancel' });
+    expect(state({ job: { stage: 'retrying', busy: true, error: null, handoffId: 'h1', nextTryAt: null } })).toMatchObject({
+      mode: 'waiting',
+      label: 'Waiting…',
+      hint: 'ChatGPT did not open the project in time. The handoff is saved; the app tries again soon.',
+      action: 'cancel'
+    });
     expect(state({ job: { stage: 'done', busy: false, error: null, handoffId: 'h1' } })).toMatchObject({
       mode: 'done',
       label: 'Opened'
@@ -17924,6 +18013,11 @@ describe('the field above the composer', () => {
     });
     expect(view({ job: { stage: 'opening', busy: true } })).toMatchObject({ stage: 'Opening a fresh chat' });
     expect(view({ job: { stage: 'waiting-for-browser', busy: true } })).toMatchObject({ stage: 'Waiting for Chrome' });
+    expect(view({ job: { stage: 'retrying', busy: true, nextTryAt: null } })).toMatchObject({
+      stage: 'Trying again to open the fresh chat',
+      detail: 'ChatGPT did not open the project in time. The handoff is saved; the app tries again soon.'
+    });
+    expect(view({ job: { stage: 'retrying', busy: true, nextTryAt: Date.now() + 600_000 } })?.detail).toMatch(/the app tries again at \S+/);
   });
 
   it('stacks above the composer rather than inside it, and leaves when it is done', async () => {
@@ -18432,8 +18526,9 @@ describe('the fresh chat the app opened', () => {
    */
   // ChatGPT keeps the same editor element into the Project home (2026-10-01), so 'kept-editor'
   // enters too; only the source chat still on screen after the click does not.
-  it.each(['success', 'kept-editor', 'wrong-link', 'retarget', 'source-still-shown'])(
-    'Project resume enters through the source native link and fences the send: %s', async outcome => {
+  it.each(['success', 'kept-editor', 'wrong-link', 'retarget', 'source-still-shown',
+    'sidebar-new-chat', 'sidebar-wrong-project', 'sidebar-retarget'])(
+    'Project resume enters through the exact native Project control and fences the send: %s', async outcome => {
     const project = 'g-p-11111111222233334444555555555555';
     const source = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
     const destination = '77777777-6666-5555-4444-333333333333';
@@ -18444,19 +18539,27 @@ describe('the fresh chat the app opened', () => {
         projectEntry: { id: project, sourceConversationId: source }, agent: null } }),
       ack: () => ({ ok: true })
     }, (document, dom) => {
-      const header = document.createElement('header');
-      header.innerHTML = `<a href="/g/${outcome === 'wrong-link' ? 'g-p-99999999222233334444555555555555' : project}-name/project"><span data-testid="project-folder-icon"></span>Project</a>`;
-      document.body.prepend(header);
-      header.querySelector('a')!.addEventListener('click', event => {
+      const sidebar = outcome.startsWith('sidebar-');
+      const wrongProject = outcome === 'wrong-link' || outcome === 'sidebar-wrong-project';
+      const targetProject = wrongProject ? 'g-p-99999999222233334444555555555555' : project;
+      const surface = document.createElement(sidebar ? 'nav' : 'header');
+      surface.innerHTML = sidebar
+        ? `<div data-sidebar-project-mode="chatgpt" data-app-action-sidebar-project-row data-app-action-sidebar-project-id="${targetProject}" data-app-action-sidebar-project-label="Academy" role="button" aria-expanded="true">
+             <button type="button" data-uniform aria-haspopup="menu" aria-label="Projektaktionen für Academy"></button>
+             <button type="button" data-uniform aria-label="Neuer Chat in Academy"></button>
+           </div>`
+        : `<a href="/g/${targetProject}-name/project"><span data-testid="project-folder-icon"></span>Project</a>`;
+      document.body.prepend(surface);
+      surface.querySelector(sidebar ? 'button:not([aria-haspopup])' : 'a')!.addEventListener('click', event => {
         event.preventDefault(); clicks++;
         expect(composerText(document)).toBe('');
-        dom.reconfigure({ url: outcome === 'retarget' ? 'https://chatgpt.com/c/bbbbbbbb-1111-4222-8333-444444444444' : `https://chatgpt.com/g/${project}-name/project` });
+        dom.reconfigure({ url: outcome === 'retarget' || outcome === 'sidebar-retarget' ? 'https://chatgpt.com/c/bbbbbbbb-1111-4222-8333-444444444444' : `https://chatgpt.com/g/${project}-name/project` });
         if (outcome === 'success') {
           const editor = document.getElementById('prompt-textarea')!;
           editor.replaceWith(editor.cloneNode(true));
         }
         if (outcome === 'source-still-shown') userTurn(document, 'source-turn', 'An earlier turn of the source chat');
-        header.remove();
+        surface.remove();
       });
       document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
         sends++;
@@ -18469,16 +18572,16 @@ describe('the fresh chat the app opened', () => {
     expect(live.sent.filter(message => message.type === 'redeem')).toEqual([
       expect.objectContaining({ conversationId: source, projectEntry: true })
     ]);
-    expect(clicks).toBe(outcome === 'wrong-link' ? 0 : 1);
-    const enters = outcome === 'success' || outcome === 'kept-editor';
+    expect(clicks).toBe(outcome === 'wrong-link' || outcome === 'sidebar-wrong-project' ? 0 : 1);
+    const enters = outcome === 'success' || outcome === 'kept-editor' || outcome === 'sidebar-new-chat';
     expect(sends, JSON.stringify(live.sent.filter(message => ['ack', 'compact'].includes(String(message.type))))).toBe(enters ? 1 : 0);
     const acks = live.sent.filter(message => message.type === 'ack');
     expect(acks).toEqual([
       expect.objectContaining(enters ? { status: 'sent', conversationId: destination } : { status: 'failed' })
     ]);
     if (!enters) {
-      const expectedReason = outcome === 'wrong-link' ? 'source-ready-timeout:last=candidate-count-0'
-        : outcome === 'retarget' ? 'wrong-route-after-click' : null;
+      const expectedReason = outcome === 'wrong-link' || outcome === 'sidebar-wrong-project' ? 'source-ready-timeout:last=candidate-count-0'
+        : outcome === 'retarget' || outcome === 'sidebar-retarget' ? 'wrong-route-after-click' : null;
       const error = String(acks[0]?.error);
       const detail = String(acks[0]?.detail);
       if (expectedReason) expect(detail).toBe(`project-entry:${expectedReason}`);
@@ -18487,7 +18590,7 @@ describe('the fresh chat the app opened', () => {
         expect(detail).toContain('last=source-turns-remain');
       }
       expect(error).not.toContain('[project-entry:');
-      expect(error).toContain('ChatGPT could not open the source Project through its native link; nothing was sent');
+      expect(error).toContain('ChatGPT could not open the source Project; nothing was sent');
     }
   });
 
@@ -26278,6 +26381,91 @@ describe('app Stop command uses current native turn proof', () => {
 });
 
 describe('resume irreversible boundary audit', () => {
+  it.each(['button', 'editor', 'disabled', 'hydration-gap'] as const)('sends the exact resume draft once when React changes the %s during authorization', async scenario => {
+    const commandId = 'cmd-resume-native-remount';
+    const token = '0123456789abcdef0123456789abcdef';
+    const destination = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const typed = `[[CLF-RESUME:${token}]]\n\nContinue the unfinished work.`;
+    let page: Document, dom: JSDOM;
+    let replacement: HTMLButtonElement;
+    let restoreEditor = () => {};
+    let clicks = 0;
+    const submit = () => {
+      clicks++;
+      page.querySelector('#prompt-textarea')!.textContent = '';
+      dom.reconfigure({ url: `https://chatgpt.com/c/${destination}` });
+      userTurn(page, 'resume-exact', typed, { sent: false });
+    };
+    live = await harness(`https://chatgpt.com/?clf=${commandId}`, {
+      redeem: () => ({ ok: true, command: { id: commandId, type: 'resume', text: typed, agent: null } }),
+      compact: message => {
+        if (message.destinationAttempt) return { ok: true, data: { allowed: true } };
+        if (message.destinationDispatch) {
+          const old = page.querySelector('[data-testid="send-button"]') as HTMLButtonElement;
+          replacement = old.cloneNode(true) as HTMLButtonElement;
+          replacement.disabled = scenario === 'disabled';
+          replacement.addEventListener('click', submit);
+          old.replaceWith(replacement);
+          if (scenario === 'editor') {
+            const editor = page.querySelector('#prompt-textarea')!;
+            editor.replaceWith(editor.cloneNode(true));
+          } else if (scenario === 'hydration-gap') {
+            const editor = page.querySelector('#prompt-textarea')!;
+            const parent = editor.parentElement!;
+            const next = editor.nextSibling;
+            const fresh = editor.cloneNode(true);
+            editor.remove();
+            restoreEditor = () => parent.insertBefore(fresh, next);
+          }
+          return { ok: true, data: { armed: true } };
+        }
+        return { ok: true, data: { committed: true, conversationId: destination, commandId } };
+      }, ack: () => ({ ok: true })
+    }, (document, fixture) => { page = document; dom = fixture; });
+    await settle(400);
+    if (scenario === 'disabled') {
+      expect(clicks).toBe(0);
+      replacement!.disabled = false;
+    } else if (scenario === 'hydration-gap') {
+      expect(clicks).toBe(0);
+      restoreEditor();
+    }
+    await settle(2000);
+    expect(clicks).toBe(1);
+    expect(live.sent.filter(message => message.destinationDispatch === true)).toHaveLength(1);
+    expect(live.sent.filter(message => message.destinationLost === true)).toHaveLength(0);
+    expect(live.sent.some(message => message.type === 'ack' && message.status === 'sent' && message.conversationId === destination)).toBe(true);
+  });
+
+  it.each([false, true])('reports a definitely unclicked resume as failed rather than leaving its pasted draft pending (armed=%s)', async armed => {
+    const commandId = 'cmd-resume-disabled-send';
+    const token = '0123456789abcdef0123456789abcdef';
+    let clicks = 0;
+    let native: HTMLButtonElement;
+    live = await harness(`https://chatgpt.com/?clf=${commandId}`, {
+      redeem: () => ({ ok: true, command: { id: commandId, type: 'resume', text: `[[CLF-RESUME:${token}]] handoff`, agent: null } }),
+      compact: message => {
+        if (message.destinationDispatch && armed) native.disabled = true;
+        return { ok: true, data: message.destinationDispatch ? { armed: true } : { allowed: true } };
+      },
+      ack: () => ({ ok: true })
+    }, document => {
+      const button = document.querySelector('[data-testid="send-button"]') as HTMLButtonElement;
+      native = button;
+      button.disabled = !armed;
+      button.addEventListener('click', () => { clicks++; });
+    });
+    await settle(400);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await settle(400);
+    expect(clicks).toBe(0);
+    expect(live.sent.filter(message => message.destinationDispatch === true)).toHaveLength(armed ? 1 : 0);
+    expect(live.sent.filter(message => message.type === 'ack')).toEqual([
+      expect.objectContaining({ id: commandId, status: 'failed', error: 'ChatGPT did not accept the bootstrap send (send-not-ready)' })
+    ]);
+    expect(composerText(live.document)).toBe('');
+  });
+
   it('does not send a user-replaced draft after awaiting destination dispatch', async () => {
     const commandId = 'cmd-resume-draft-race';
     const token = '0123456789abcdef0123456789abcdef';
