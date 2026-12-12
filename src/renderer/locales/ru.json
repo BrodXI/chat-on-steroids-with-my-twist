@@ -4432,5 +4432,15 @@
   "Right-click in the built-in browser": "Правый клик во встроенном браузере",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Страницы встроенного браузера теперь имеют меню: вырезать, копировать, вставить, выделить, а также копировать ссылки и изображения.",
   "Renames reach ChatGPT": "Переименование доходит до ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Необязательная настройка переименовывает открытый чат в ChatGPT, когда его переименовывают здесь."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Необязательная настройка переименовывает открытый чат в ChatGPT, когда его переименовывают здесь.",
+  "Let GPT manage CoS": "Разрешить GPT управлять CoS",
+  "Allow proven CoS chats to manage plugins and skills and inspect their project chats. Chat sends also require Local control API and Allow actions. New software installs and destructive changes need local confirmation.": "Разрешает проверенным чатам CoS управлять плагинами и навыками и просматривать чаты своего проекта. Для отправки также нужны локальный API управления и разрешение действий. Новые установки и разрушительные изменения требуют локального подтверждения.",
+  "This repository already has a different or ungrouped project. Use the repository picker.": "У этого репозитория уже есть другой или несгруппированный проект. Воспользуйтесь выбором репозитория.",
+  "CoS management": "Управление CoS",
+  "Install {0}?": "Установить {0}?",
+  "CoS will install and start the catalog integration ({0}). Review its source and requirements in Plugins if unsure.": "CoS установит и запустит интеграцию из каталога ({0}). При сомнениях проверьте её источник и требования в разделе плагинов.",
+  "Import GitHub skill?": "Импортировать навык GitHub?",
+  "Add CoS project?": "Добавить проект CoS?",
+  "Add GitHub-only CoS project?": "Добавить проект CoS только для GitHub?",
+  "Verified GitHub account ID: {0}": "ID проверенной учётной записи GitHub: {0}"
 }

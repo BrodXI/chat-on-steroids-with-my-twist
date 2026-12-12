@@ -4177,5 +4177,15 @@
   "Right-click in the built-in browser": "内置浏览器中的右键菜单",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "内置浏览器的页面现在有菜单，可剪切、复制、粘贴、全选，也可复制链接和图片。",
   "Renames reach ChatGPT": "重命名同步到 ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "开启可选设置后，在这里重命名聊天时，已打开的 ChatGPT 聊天也会一并重命名。"
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "开启可选设置后，在这里重命名聊天时，已打开的 ChatGPT 聊天也会一并重命名。",
+  "Let GPT manage CoS": "允许 GPT 管理 CoS",
+  "Allow proven CoS chats to manage plugins and skills and inspect their project chats. Chat sends also require Local control API and Allow actions. New software installs and destructive changes need local confirmation.": "允许已验证的 CoS 聊天管理插件和技能，并查看所属项目的聊天。发送消息还需启用本地控制 API 和允许操作。安装新软件和破坏性更改需要本地确认。",
+  "This repository already has a different or ungrouped project. Use the repository picker.": "此仓库已有其他项目或未分组的项目。请使用仓库选择器。",
+  "CoS management": "CoS 管理",
+  "Install {0}?": "安装 {0}？",
+  "CoS will install and start the catalog integration ({0}). Review its source and requirements in Plugins if unsure.": "CoS 将安装并启动目录中的集成（{0}）。如有疑问，请在插件中检查其来源和要求。",
+  "Import GitHub skill?": "导入 GitHub 技能？",
+  "Add CoS project?": "添加 CoS 项目？",
+  "Add GitHub-only CoS project?": "添加仅使用 GitHub 的 CoS 项目？",
+  "Verified GitHub account ID: {0}": "已验证的 GitHub 账户 ID：{0}"
 }
