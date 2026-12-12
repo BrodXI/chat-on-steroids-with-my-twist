@@ -1213,6 +1213,7 @@ describe('surface boundaries', () => {
   it('removes the agents tool entirely once multi-agent is switched off', async () => {
     everything();
     expect(toolNames(await core('tools/list'))).toContain('agents');
+    expect(JSON.stringify(toolList(await core('tools/list')).find(tool => tool.name === 'prompt_watch'))).toContain('worker_reports');
 
     // The user switches the feature off and reconnects the connector, which is the one
     // reload the design is allowed to ask for. A fresh endpoint is what that reconnection

@@ -430,6 +430,14 @@ async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   // proves the exact unchanged work; the native page must still be idle for Send.
   if (entry.silenceBoundary) return await eligibleStageEnd(entry) === entry.silenceBoundary.turnId;
   const policy = await sessionInputPolicy(entry.sessionId);
+  if (entry.scheduled?.workerReports) {
+    if (!session?.conversationId || session.activeTurnId || session.finishTurn?.released ||
+        isChatBlocked(session.conversationId) || inFlightToolCalls(session.conversationId) > 0 ||
+        deliveryHooks?.callsHoldRecovery?.(session.conversationId)) return false;
+    const [end] = await readRecentEvents(entry.sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
+    if (end?.kind === 'turn_end' && end.outcome === 'stopped') return false;
+    return policy.browserAllowed && await workerReportWakeState(entry, session.conversationId) === 'eligible';
+  }
   if (entry.scheduled?.completionWatch) {
     if (!session?.conversationId || isChatBlocked(session.conversationId) || inFlightToolCalls(session.conversationId) > 0 ||
         deliveryHooks?.callsHoldRecovery?.(session.conversationId)) return false;
@@ -2432,8 +2440,8 @@ export function revokeSilenceInputs(sessionId: string): Promise<void> {
 /** Completion watches have independent authority. A paused watch must not block an unrelated
  * schedule; the existing exclusive browser/tool claim still prevents simultaneous delivery. */
 function sameBrowserQueueLane(entry: InputEntry, row: InputEntry): boolean {
-  return entry.scheduled?.githubWatch || entry.scheduled?.completionWatch ? row.id === entry.id
-    : !!row.scheduled === !!entry.scheduled && !row.scheduled?.githubWatch && !row.scheduled?.completionWatch;
+  return entry.scheduled?.githubWatch || entry.scheduled?.completionWatch || entry.scheduled?.workerReports ? row.id === entry.id
+    : !!row.scheduled === !!entry.scheduled && !row.scheduled?.githubWatch && !row.scheduled?.completionWatch && !row.scheduled?.workerReports;
 }
 
 /** Metadata only. Text is disclosed to one document only after an exclusive durable claim. */

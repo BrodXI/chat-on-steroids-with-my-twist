@@ -22,20 +22,19 @@ const createWorkerReports = z.object({ action: z.literal('worker_reports'), run_
 const list = z.object({ action: z.literal('list') }).strict();
 const cancel = z.object({ action: z.literal('cancel'), id: z.string().uuid() }).strict();
 const schema = z.discriminatedUnion('action', [createInterval, createGithub, createProcess, createSignal, createWorkerReports, list, cancel]);
+const baseSchema = z.discriminatedUnion('action', [createInterval, createGithub, createProcess, createSignal, list, cancel]);
 
 /** Like update_plan, but this model tool creates a durable next turn in the same proven chat. */
 export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
   reg.register('prompt_watch', toolDeclaration('prompt_watch', () => ({
     title: 'Watch a test or schedule a follow-up prompt',
-    description: 'Like update_plan, but creates a completion-triggered next message in this exact chat. ' +
-      'github_run silently checks a GitHub Actions URL (pollMinutes) and prompts once when completed. ' +
-      'exec_process watches this chat’s running exec_command session_id and prompts on exit. ' +
-      'signal waits for a trusted local integration to POST /v1/watches/{id}/complete through the authenticated Local control API with Allow actions enabled. ' +
-      'worker_reports wakes an idle prime for unread blockers or finishes. interval repeats a prompt. list/cancel manage watches. ' +
-      'Durable, receipt-safe browser delivery; CoS must be running. Requires user monitoring intent.',
-    inputSchema: schema,
+    description: 'Durable follow-up in this exact chat. github_run polls an Actions URL and prompts once on completion. ' +
+      'exec_process watches an owned exec_command session_id until exit. signal accepts authenticated POST /v1/watches/{id}/complete (Local control API, Allow actions). ' +
+      (reg.agentToolsExposed ? 'worker_reports wakes an idle prime for unread blockers/finishes. ' : '') +
+      'interval repeats; list/cancel manage watches. CoS must run. Requires user monitoring intent.',
+    inputSchema: reg.agentToolsExposed ? schema : baseSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
-  })), input => guard('prompt_watch', async () => {
+  }), reg.agentToolsExposed ? 'agents' : 'base'), input => guard('prompt_watch', async () => {
     if (!reg.sessionToolsLive) return reg.featureDisabled('Session recording', 'Settings → Chat');
     const caller = currentCaller();
     if (!caller.sessionId || !caller.conversationId) return failIdentity('A proven ChatGPT session and conversation are required to create a watcher. No watch was changed.');
