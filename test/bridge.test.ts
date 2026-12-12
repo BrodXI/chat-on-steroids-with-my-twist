@@ -11638,6 +11638,33 @@ describe('unattributed activity recovery', () => {
     expect(await maintenance()).toBeNull();
   });
 
+  it.each(['failed', 'interrupted', 'stalled'] as const)('H2 retains a 404 when its %s end is in the same journal batch', async outcome => {
+    await pair();
+    await events(OTHER, [{ kind: 'user_message', time: Date.now(), messageId: 'h2-batch-question', text: 'Work here.' }, openTurn('h2-batch-turn')]);
+    await events(OTHER, [
+      { kind: 'chat_error', time: Date.now(), turnId: 'h2-batch-turn', text: 'resume HTTP 404', recoverable: true, reason: 'stream_gone' },
+      endTurn('h2-batch-turn', outcome)
+    ]);
+    const session = (await findSessionByConversation(OTHER))!;
+    expect((await getSession(session.id))?.activeTurnId).toBeNull();
+    expect(await readEvents(session.id, { kinds: ['chat_error'] })).toEqual([
+      expect.objectContaining({ turnId: 'h2-batch-turn', reason: 'stream_gone' })
+    ]);
+    const repair = await maintenance();
+    expect(repair).toMatchObject({ conversationId: OTHER, reason: 'assistant-error' });
+    expect((await request('POST', '/repairs/claim', { body: { token: repair!.token } })).body.allowed).toBe(true);
+  });
+
+  it('H2 does not revive a stopped source when its 404 precedes Stop in one journal batch', async () => {
+    await pair();
+    await events(OTHER, [{ kind: 'user_message', time: Date.now(), messageId: 'h2-stop-question', text: 'Work here.' }, openTurn('h2-stop-turn')]);
+    await events(OTHER, [
+      { kind: 'chat_error', time: Date.now(), turnId: 'h2-stop-turn', text: 'resume HTTP 404', recoverable: true, reason: 'stream_gone' },
+      endTurn('h2-stop-turn', 'stopped')
+    ]);
+    expect(await maintenance()).toBeNull();
+  });
+
   // CodeRabbit on #2080: a finished repair that keeps no activity grant is no work for history Retry.
   it('stops counting a finished repair as work once its chat keeps no activity grant', async () => {
     vi.useFakeTimers();
