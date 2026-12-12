@@ -4177,5 +4177,15 @@
   "Right-click in the built-in browser": "내장 브라우저에서 오른쪽 클릭",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "내장 브라우저의 페이지에서 잘라내기, 복사, 붙여넣기, 선택, 링크와 이미지 복사 메뉴를 쓸 수 있습니다.",
   "Renames reach ChatGPT": "이름 변경이 ChatGPT에도 반영됨",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "선택 설정을 켜면 여기서 이름을 바꿀 때 열려 있는 ChatGPT 채팅의 이름도 바뀝니다."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "선택 설정을 켜면 여기서 이름을 바꿀 때 열려 있는 ChatGPT 채팅의 이름도 바뀝니다.",
+  "Let GPT manage CoS": "GPT의 CoS 관리 허용",
+  "Allow proven CoS chats to manage plugins and skills and inspect their project chats. Chat sends also require Local control API and Allow actions. New software installs and destructive changes need local confirmation.": "확인된 CoS 채팅이 플러그인과 스킬을 관리하고 같은 프로젝트의 채팅을 볼 수 있도록 허용합니다. 메시지 전송에는 로컬 제어 API와 작업 허용도 필요합니다. 새 설치와 파괴적인 변경은 로컬 확인이 필요합니다.",
+  "This repository already has a different or ungrouped project. Use the repository picker.": "이 저장소에는 이미 다른 프로젝트 또는 그룹화되지 않은 프로젝트가 있습니다. 저장소 선택기를 사용하세요.",
+  "CoS management": "CoS 관리",
+  "Install {0}?": "{0}을(를) 설치할까요?",
+  "CoS will install and start the catalog integration ({0}). Review its source and requirements in Plugins if unsure.": "CoS가 카탈로그 연동 기능({0})을 설치하고 시작합니다. 확실하지 않으면 플러그인에서 소스와 요구 사항을 확인하세요.",
+  "Import GitHub skill?": "GitHub 스킬을 가져올까요?",
+  "Add CoS project?": "CoS 프로젝트를 추가할까요?",
+  "Add GitHub-only CoS project?": "GitHub 전용 CoS 프로젝트를 추가할까요?",
+  "Verified GitHub account ID: {0}": "확인된 GitHub 계정 ID: {0}"
 }

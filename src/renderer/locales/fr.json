@@ -4347,5 +4347,15 @@
   "Right-click in the built-in browser": "Clic droit dans le navigateur intégré",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Les pages du navigateur intégré ont maintenant un menu pour couper, copier, coller et sélectionner, et pour copier les liens et les images.",
   "Renames reach ChatGPT": "Le renommage atteint ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Un réglage facultatif renomme le chat ChatGPT ouvert quand il est renommé ici."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Un réglage facultatif renomme le chat ChatGPT ouvert quand il est renommé ici.",
+  "Let GPT manage CoS": "Autoriser GPT à gérer CoS",
+  "Allow proven CoS chats to manage plugins and skills and inspect their project chats. Chat sends also require Local control API and Allow actions. New software installs and destructive changes need local confirmation.": "Autorise les chats CoS vérifiés à gérer les plugins et compétences et à consulter les chats de leur projet. L’envoi nécessite aussi l’API de contrôle locale et l’autorisation des actions. Les nouvelles installations et les changements destructifs exigent une confirmation locale.",
+  "This repository already has a different or ungrouped project. Use the repository picker.": "Ce dépôt possède déjà un autre projet ou un projet non groupé. Utilisez le sélecteur de dépôts.",
+  "CoS management": "Gestion de CoS",
+  "Install {0}?": "Installer {0} ?",
+  "CoS will install and start the catalog integration ({0}). Review its source and requirements in Plugins if unsure.": "CoS installera et lancera l’intégration du catalogue ({0}). En cas de doute, vérifiez sa source et ses prérequis dans Plugins.",
+  "Import GitHub skill?": "Importer une compétence GitHub ?",
+  "Add CoS project?": "Ajouter un projet CoS ?",
+  "Add GitHub-only CoS project?": "Ajouter un projet CoS uniquement GitHub ?",
+  "Verified GitHub account ID: {0}": "ID du compte GitHub vérifié : {0}"
 }
