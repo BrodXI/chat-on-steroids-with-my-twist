@@ -30,10 +30,11 @@ import type {
   ToolOutcome,
   TurnOutcome
 } from '../../shared/session.js';
-import { CHAT_ACTIVE_MS, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
+import { CHAT_ACTIVE_MS, continuationMarkerOf, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { isProModel } from '../../shared/chat-models.js';
 import { chatErrorMessageKey } from '../../shared/chat-error.js';
-import { continuedRequestTurn, effectiveFinalTurnId, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
+import { isConversationLengthLimit } from '../../shared/recovery.js';
+import { continuedRequestTurn, effectiveFinalTurnId, injectedUserMessage, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
 import { getConfig } from '../config.js';
 import { logInfo, logWarn } from '../logger.js';
 import { requestTraceNote } from './request-trace.js';
@@ -90,6 +91,7 @@ import { editReplacement, replacedQuestion } from './edits.js';
 import { takeAutomaticReply } from './automatic-replies.js';
 import { noteRouteRequestSighted } from '../tunnel/route-settle.js';
 import { isChatBlocked } from './blocked-chats.js';
+import { APP_NOTES, fillNote } from '../../shared/app-notes.js';
 
 interface LiveConversation {
   /** Recording-only workflow continuity, advanced solely by explicit continued turn ends. */
@@ -2743,6 +2745,45 @@ async function recordSupersededMessages(
   return stored;
 }
 
+/** The questions the record holds before a batch is applied: their ids and the time of the newest one. */
+async function recordedQuestions(sessionId: string): Promise<{ known: Set<string>; lastTime: number }> {
+  const known = new Set<string>();
+  let lastTime = 0;
+  for (const event of await readEvents(sessionId, { kinds: ['user_message'] })) {
+    if (event.kind !== 'user_message') continue;
+    if (event.messageId) known.add(event.messageId);
+    lastTime = Math.max(lastTime, event.time);
+  }
+  return { known, lastTime };
+}
+
+/** One note per chat in ten minutes: a long history arrives in several batches, and each is the same gap. */
+const GAP_NOTE_COOLDOWN_MS = 10 * 60_000;
+const gapNotedAt = new Map<string, number>();
+async function noteRecordGap(sessionId: string, conversationId: string, evidence: { messageId: string; time: number }): Promise<void> {
+  const now = Date.now();
+  const last = gapNotedAt.get(conversationId);
+  if (last !== undefined && now - last < GAP_NOTE_COOLDOWN_MS) return;
+  gapNotedAt.set(conversationId, now);
+  logInfo(`recorder: session ${sessionId} adopted a page whose history holds a newer question the record never had (${evidence.messageId}); noting that the record may be incomplete`);
+  await recordAppNote(sessionId, APP_NOTES.recordGap);
+}
+
+/** The first exact native ceiling after the most recent human-authored question owns the episode.
+ * Use immutable origin order, not replay timestamps or document-local turn ids. */
+export async function readConversationLengthNotice(sessionId: string, conversationId: string) {
+  const summary = await getSession(sessionId);
+  const [boundary] = await readRecentEvents(sessionId, 1, {
+    kinds: ['chat_error', 'user_message'], orderByOrigin: true, before: Number.POSITIVE_INFINITY,
+    acceptEvent: event => event.kind === 'chat_error'
+      ? event.conversationId === conversationId && event.reason === 'conversation_length' &&
+        event.recoverable === false && event.blocking !== true && isConversationLengthLimit(event.message?.text)
+      : event.kind === 'user_message' && event.conversationId === conversationId && event.automatic !== true &&
+        !injectedUserMessage(event, summary?.timelineTurns) && !continuationMarkerOf(event.message.text)
+  });
+  return boundary?.kind === 'chat_error' ? boundary : null;
+}
+
 async function recordChatObservationsNow(
   conversationId: string,
   observations: readonly ChatObservation[],
@@ -2796,6 +2837,11 @@ async function recordChatObservationsNow(
   // Only a turn already open before this batch qualifies; apply the end after all
   // observations so a newer turn or an explicit verdict cannot be overwritten.
   const recoverableTurns = new Set(live?.openTurns);
+  // #2436: a page adopted after a gap republishes the chat's history. A question from that history that the
+  // record has never held, and that is newer than every question it holds, is evidence the page was away.
+  const gapBefore = observations.some((item) => item.kind === 'user_message' && item.messageId && item.authoredTime === true && item.authoredNow !== true)
+    ? await recordedQuestions(sessionId) : null;
+  let gapEvidence: { messageId: string; time: number } | null = null;
   let recoveredFinal: { turnId: string; time: number; seq: number; origin: number; native: boolean } | undefined;
   let terminalFinalAt: number | undefined;
 
@@ -2860,6 +2906,10 @@ async function recordChatObservationsNow(
               }
             }
           }
+        }
+        if (written.changed && gapBefore && gapBefore.known.size > 0 && item.authoredTime === true && item.authoredNow !== true &&
+            !gapBefore.known.has(item.messageId) && written.event.time > gapBefore.lastTime && !gapEvidence) {
+          gapEvidence = { messageId: item.messageId, time: written.event.time };
         }
         if (!written.changed) continue;
         if (item.authoredNow === true) {
@@ -3111,6 +3161,9 @@ async function recordChatObservationsNow(
         // canonical question, not that document. Keep the original notice throughout
         // recovery; a genuinely new question gives the same error a new owner.
         const text = chatErrorMessageKey(item.text ?? '', item.recoverable === true);
+        const hardLimit = item.reason === 'conversation_length' && item.recoverable === false &&
+          item.blocking !== true && isConversationLengthLimit(item.text);
+        if (hardLimit && await readConversationLengthNotice(sessionId, conversationId)) continue;
         const question = item.recoverable === true ? await readLatestUserMessage(sessionId) : undefined;
         const recent = await readRecentEvents(sessionId, 32, { kinds: ['chat_error'], maxBytes: 256 * 1024 });
         // A history limit that keeps answering the same way is one notice, not one per retry: on
@@ -3124,7 +3177,7 @@ async function recordChatObservationsNow(
         if (item.blocking === true && Number.isFinite(item.retryAt) && newest?.kind === 'chat_error' && newest.blocking === true &&
             item.time - newest.time <= 30 * 60_000 &&
             chatErrorMessageKey(newest.message.text, newest.recoverable === true) === text) continue;
-        if (recent.some(event => event.kind === 'chat_error' &&
+        if (!hardLimit && recent.some(event => event.kind === 'chat_error' && event.reason !== 'conversation_length' &&
             ((question && event.recoverable === true && event.seq > (question.origin ?? question.seq)) ||
             ((Math.abs(item.time - event.time) <= 30_000 ||
               (item.reason === 'thinking_failed' && event.reason === item.reason && event.turnId === item.turnId)) &&
@@ -3136,8 +3189,8 @@ async function recordChatObservationsNow(
         await appendEvent(sessionId, {
           ...base,
           kind: 'chat_error',
-          ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' || item.reason === 'conversation_length' || item.reason === 'recorder_stalled' ? { reason: item.reason } : {}),
-          ...(item.reason === 'conversation_length' ? { conversationId, hardLimitProject: item.hardLimitProject ?? null } : {}),
+          ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' || item.reason === 'recorder_stalled' ? { reason: item.reason } : {}),
+          ...(hardLimit ? { reason: 'conversation_length' as const, conversationId, hardLimitProject: item.hardLimitProject ?? null } : {}),
           ...(typeof item.recoverable === 'boolean' ? { recoverable: item.recoverable } : {}),
           ...(typeof item.blocking === 'boolean' ? { blocking: item.blocking } : {}),
           // The same bounds the bridge applies before it honors a Retry-After.
@@ -3288,6 +3341,7 @@ async function recordChatObservationsNow(
     stored++;
   }
   if (pageTitle) await promoteConversationTitle(sessionId, pageTitle.text, conversationId, true);
+  if (gapEvidence) await noteRecordGap(sessionId, conversationId, gapEvidence);
   // Completion and delivery readiness are separate: retain the exact native final
   // while a tool drains. The input owner keeps its in-flight fence until sending is safe.
   // Reload republishes historical request-owned finals as activeNow, including HTML-only
@@ -3329,16 +3383,30 @@ async function recordChatObservationsNow(
 }
 
 /** Records something the app itself decided, e.g. a saved handoff. */
-export async function recordNote(sessionId: string, text: string, continuation?: string): Promise<void> {
+/**
+ * The timeline shows `t(key, args)` instead of the recorded sentence, so the arguments must hold everything the recorded
+ * sentence does (it keeps 4000 characters). A note whose argument is longer than that is recorded without its key and shows
+ * as recorded, in English, rather than shown cut short.
+ */
+const NOTE_ARG_LIMIT = 4000;
+const fitsTranslation = (args: readonly string[] | undefined): boolean => (args ?? []).every(arg => typeof arg === 'string' && arg.length <= NOTE_ARG_LIMIT);
+
+export async function recordNote(sessionId: string, text: string, continuation?: string, translation?: { key: string; args?: string[] }): Promise<void> {
   if (!recordingEnabled()) return;
   await appendEvent(sessionId, {
     time: Date.now(),
     source: 'app',
     kind: 'note',
     message: await storeText(sessionId, text, 4000),
-    ...(continuation ? { continuation } : {})
+    ...(continuation ? { continuation } : {}),
+    ...(translation && fitsTranslation(translation.args) ? { key: translation.key, ...(translation.args?.length ? { args: translation.args } : {}) } : {})
   }).catch(() => undefined);
   notifyChanged(sessionId);
+}
+
+/** A note that can be shown in the person's language: its English sentence is recorded, its key and arguments beside it (#2343). */
+export function recordAppNote(sessionId: string, key: string, args?: string[], continuation?: string): Promise<void> {
+  return recordNote(sessionId, fillNote(key, args), continuation, { key, ...(args ? { args } : {}) });
 }
 
 /**
@@ -3583,6 +3651,7 @@ export function estimate(text: string): number {
 export function resetRecorderForTests(): void {
   resetCorrelationRegistryForTests();
   conversations.clear();
+  gapNotedAt.clear();
   observationChains.clear();
   sessionInitializations.clear();
   pendingOrigins.clear();

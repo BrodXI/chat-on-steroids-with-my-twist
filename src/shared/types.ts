@@ -213,6 +213,8 @@ export interface UiPrefs {
   /** Set once the notice that the CoS browser hid to the tray, still running, was shown. */
   cosBrowserTrayHint?: boolean;
   minimizeToTray: boolean;
+  /** Whether to show the system tray / menu bar icon (macOS option, default true). */
+  showTrayIcon?: boolean;
   autoConnect: boolean;
   startAtLogin?: boolean;
   /** A notification when a chat finishes a turn while the window is in the background. Missing means on. */
@@ -476,6 +478,10 @@ export interface McpSettings {
   persistentUrls?: boolean;
   /** Omit informational identity notices when unattributed calls are allowed. Off by default. */
   suppressUnattributedNotices?: boolean;
+  /** Expose CoS browser MCP tools independently of native Desktop permissions. On by default. */
+  browserToolsEnabled?: boolean;
+  /** Explicit, local user opt-in to CoS management from a proven chat. Never imported from a backup. */
+  manageCos?: boolean;
 }
 
 /** The opt-in local control API for an agent watching this app (`src/main/control-api.ts`). */

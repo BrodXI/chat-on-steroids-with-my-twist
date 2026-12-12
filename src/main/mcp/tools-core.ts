@@ -2,6 +2,7 @@ import { toolDeclaration } from './tool-declarations.js';
 import { registerSessionHistory } from './session-history-tool.js';
 import { registerPlanTool } from './plan-tool.js';
 import { registerPromptWatchTool } from './prompt-watch-tool.js';
+import { registerCosManagement } from './cos-management-tool.js';
 import { registerNativeGitHubRead } from './github-read-tool.js';
 import { registerNativeGitHubWrite } from './github-write-tool.js';
 import { registerUserRequestTools } from './user-request-tools.js';
@@ -1218,6 +1219,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
     registerPlanTool(reg);
     registerSessionHistory(reg);
     registerPromptWatchTool(reg);
+    registerCosManagement(reg);
     registerNativeGitHubRead(reg);
     registerNativeGitHubWrite(reg);
   }

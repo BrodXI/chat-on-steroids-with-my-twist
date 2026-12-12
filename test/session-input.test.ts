@@ -655,6 +655,46 @@ describe('durable user input ownership', () => {
     expect(await claimBrowserInput(row.id, 'third-page', binding.conversationId, true)).toBeNull();
     expect((await listInputs()).find(entry => entry.id === row.id)?.state).toBe('cancelled');
   });
+  it('releases a completion with a missing authorized receipt after five minutes without replay, then accepts its exact late receipt', async () => {
+    const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    expect(await claimBrowserInput(row.id, 'old-page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(row.id, 'old-page', binding.conversationId)).toBe(true);
+    now += 299_999;
+    resetInputForTests();
+    expect((await listInputs()).find(entry => entry.id === row.id)?.state).toBe('browser');
+    now++;
+    resetInputForTests();
+    const lost = (await listInputs()).find(entry => entry.id === row.id)!;
+    expect(lost).toMatchObject({ state: 'cancelled', owner: 'old-page' });
+    expect(deliveryProof(lost)).toBe('unconfirmed');
+    expect(await claimBrowserInput(row.id, 'new-page', binding.conversationId, true)).toBeNull();
+    const next = await enqueueInput(input({ text: 'Next independent completion', scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    expect(await claimBrowserInput(next.id, 'new-page', binding.conversationId, true)).not.toBeNull();
+    expect(await acknowledgeBrowserInput(row.id, 'wrong-page', binding.conversationId, 'native-id')).toBe(false);
+    expect(await acknowledgeBrowserInput(row.id, 'old-page', binding.conversationId, 'native-id')).toBe(true);
+    expect(deliveryProof((await listInputs()).find(entry => entry.id === row.id)!)).toBe('sent');
+  });
+
+  it('retains an uncertain completion receipt through more than 50 unrelated terminal inputs', async () => {
+    const row = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    expect(await claimBrowserInput(row.id, 'old-page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(row.id, 'old-page', binding.conversationId)).toBe(true);
+    expect(await failBrowserInput(row.id, 'old-page', 'Native Send receipt was not confirmed.')).toBe(true);
+    const lost = (await listInputs()).find(entry => entry.id === row.id)!;
+    const finished = Array.from({ length: 60 }, (_, index): InputEntry => ({
+      ...lost, id: randomUUID(), state: 'cancelled', owner: null, error: 'Unrelated finished input',
+      scheduled: undefined, sendAuthorizedAt: undefined, createdAt: now + index, text: 'Unrelated ' + index
+    }));
+    await writeDurableNow('session-input', [lost, ...finished]);
+    resetInputForTests();
+    now += 100;
+    await enqueueInput(input({ text: 'More work', scheduled: { scheduleId: randomUUID(), dueAt: now, late: false, completionWatch: true } }));
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'cancelled', owner: 'old-page' });
+    expect(await claimBrowserInput(row.id, 'replacement-page', binding.conversationId, true)).toBeNull();
+    expect(await acknowledgeBrowserInput(row.id, 'old-page', binding.conversationId, 'exact-late-receipt')).toBe(true);
+    expect(deliveryProof((await listInputs()).find(entry => entry.id === row.id)!)).toBe('sent');
+  });
+
   it('offers a completion watch into the exact active turn, authorizes Stop once, and sends after Stop', async () => {
     const { authorizeCompletionInterrupt, confirmCompletionInterrupt } = await import('../src/main/session/input.js');
     binding.activeTurnId = 'completion-active';

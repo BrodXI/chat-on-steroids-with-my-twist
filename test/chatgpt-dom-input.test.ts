@@ -17,13 +17,13 @@ interface DomApi {
   temporaryChatReady(): boolean;
   confirmTemporaryChatIntroduction(): void;
   errors(): Array<{ text: string; recoverable: boolean; blocking?: boolean; reason?: string }>;
-  captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void };
+  captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void; rebind(): boolean; unmodified(): boolean; editOwn<T>(run: () => T): T };
   visibleModelSelection(): { model: string; reasoningEffort?: string } | null;
   hasComposerAttachments(): boolean;
   stopGeneration(current: () => boolean): boolean;
   inspectModelSettings(current?: () => boolean, failure?: (reason: string) => void, cleanupCurrent?: () => boolean): Promise<Array<{id: string; label: string; efforts: string[]}> | null>;
   send(options?: { acceptanceTimeoutMs?: number; stillCurrent?: () => boolean; beforeSend?: () => Promise<boolean>;
-    mention?: { path: string; name: string } | null; explain?: (why: string) => void }): Promise<boolean>;
+    mention?: { path: string; name: string } | null; explain?: (why: string) => void; resumeDraft?: ReturnType<DomApi['captureComposerDraft']>; onNativeClick?: () => void }): Promise<boolean>;
   selectModelSettings(model: string | null, effort: string | null, current?: () => boolean): Promise<boolean>;
   uploadImages(images: Array<{ name: string; dataUrl: string }>, current?: () => boolean, draft?: ReturnType<DomApi['captureComposerDraft']>, files?: File[], onFailure?: (reason: string) => void): Promise<boolean>;
   messages(): Array<{ id: string; role: 'user' | 'assistant'; text: string; turnId: string | null }>;
@@ -321,6 +321,89 @@ describe('native Project entry readiness', () => {
     document.body.prepend(header);
     return header.querySelector('a')!;
   }
+
+  function sidebarProjectRow(id = entry.id, label = 'Example Academy') {
+    const row = document.createElement('div');
+    row.setAttribute('data-sidebar-project-mode', 'chatgpt');
+    row.setAttribute('data-app-action-sidebar-project-row', '');
+    row.setAttribute('data-app-action-sidebar-project-id', id);
+    row.setAttribute('data-app-action-sidebar-project-label', label);
+    row.setAttribute('role', 'button');
+    row.setAttribute('aria-expanded', 'true');
+    row.innerHTML = `<button type="button" data-uniform aria-haspopup="menu" aria-label="Projektaktionen für ${label}"></button>
+      <span style="opacity:0"><button type="button" data-uniform aria-label="Neuer Chat in ${label}"></button></span>`;
+    return row;
+  }
+
+  it('enters through the exact native Project new-chat button when the new shell has no home link', async () => {
+    dom.reconfigure({ url: `https://chatgpt.com/g/${entry.id}-example/c/${entry.sourceConversationId}` });
+    box.textContent = '';
+    const sidebar = document.createElement('nav');
+    const wanted = sidebarProjectRow();
+    const foreign = sidebarProjectRow('g-p-99999999888877776666555555555555');
+    const hidden = sidebarProjectRow();
+    hidden.style.display = 'none';
+    sidebar.append(foreign, hidden, wanted);
+    document.body.prepend(sidebar);
+    const newChat = wanted.querySelectorAll('button')[1]!;
+    const clicks = vi.fn(() => { dom.reconfigure({ url: projectUrl }); });
+    const otherClicks = vi.fn();
+    newChat.addEventListener('click', clicks);
+    for (const node of sidebar.querySelectorAll('button')) {
+      if (node !== newChat) node.addEventListener('click', otherClicks);
+    }
+    const entered = api.enterProject(entry);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await entered).toBe(true);
+    expect(clicks).toHaveBeenCalledTimes(1);
+    expect(otherClicks).not.toHaveBeenCalled();
+  });
+
+  it('refuses ambiguous native Project new-chat buttons rather than guessing', async () => {
+    dom.reconfigure({ url: `https://chatgpt.com/c/${entry.sourceConversationId}` });
+    box.textContent = '';
+    const row = sidebarProjectRow();
+    row.append(row.querySelectorAll('button')[1]!.cloneNode(true));
+    document.body.prepend(row);
+    const clicks = vi.fn();
+    row.querySelectorAll('button').forEach(button => button.addEventListener('click', clicks));
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await entered).toBe(false);
+    expect(clicks).not.toHaveBeenCalled();
+    expect(failure).toHaveBeenCalledWith('source-ready-timeout:last=candidate-count-2');
+  });
+
+  it('reveals the collapsed sidebar and Projects section once before entering the exact Project', async () => {
+    dom.reconfigure({ url: `https://chatgpt.com/c/${entry.sourceConversationId}` });
+    box.textContent = '';
+    const opener = document.createElement('button');
+    opener.setAttribute('data-testid', 'open-sidebar-button');
+    opener.setAttribute('aria-expanded', 'false');
+    document.body.prepend(opener);
+    const section = document.createElement('section');
+    section.setAttribute('data-app-action-sidebar-section', '');
+    section.setAttribute('data-app-action-sidebar-section-heading', 'Projects');
+    section.setAttribute('data-app-action-sidebar-section-collapsed', 'true');
+    section.innerHTML = '<button data-app-action-sidebar-section-toggle aria-expanded="false">Projekte</button>';
+    const toggle = section.querySelector('button')!;
+    const row = sidebarProjectRow();
+    const openSidebar = vi.fn(() => { opener.remove(); document.body.prepend(section); });
+    const openProjects = vi.fn(() => {
+      section.setAttribute('data-app-action-sidebar-section-collapsed', 'false');
+      toggle.setAttribute('aria-expanded', 'true');
+      section.append(row);
+    });
+    const newChat = vi.fn(() => { dom.reconfigure({ url: projectUrl }); });
+    opener.addEventListener('click', openSidebar);
+    toggle.addEventListener('click', openProjects);
+    row.querySelectorAll('button')[1]!.addEventListener('click', newChat);
+    expect(await api.enterProject(entry)).toBe(true);
+    expect(openSidebar).toHaveBeenCalledTimes(1);
+    expect(openProjects).toHaveBeenCalledTimes(1);
+    expect(newChat).toHaveBeenCalledTimes(1);
+  });
 
   it.each([true, false])('enters the exact Project from a locked source without an editor (notice visible: %s)', async noticeVisible => {
     const link = sourceLink();
@@ -1352,6 +1435,102 @@ describe('Core app mention on app-owned sends (#861)', () => {
     expect(tokenWhenAuthorizing).toBe(false);
     expect(submittedWithMention).toBe(true);
   });
+  it('keeps a resume authorized while the Core mention temporarily disables its redrawn Send', async () => {
+    redrawingEditor();
+    const draft = api.captureComposerDraft('Exact app prompt');
+    const authorize = vi.fn(async () => true);
+    const nativeClick = vi.fn();
+    let fresh: HTMLButtonElement | null = null;
+    const redraw = new dom.window.MutationObserver(() => {
+      if (!box.querySelector('[app-mention-path][contenteditable="false"]') || !button.isConnected) return;
+      redraw.disconnect();
+      fresh = button.cloneNode(true) as HTMLButtonElement;
+      fresh.disabled = true;
+      fresh.addEventListener('click', () => {
+        mentionedUser('Exact app prompt'); box.replaceChildren();
+      });
+      button.replaceWith(fresh);
+    });
+    redraw.observe(box, { childList: true, subtree: true });
+    try {
+      const sending = api.send({ mention, resumeDraft: draft, beforeSend: authorize, onNativeClick: nativeClick });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fresh).not.toBeNull();
+      expect(nativeClick).not.toHaveBeenCalled();
+      fresh!.disabled = false;
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await sending).toBe(true);
+      expect(authorize).toHaveBeenCalledTimes(1);
+      expect(nativeClick).toHaveBeenCalledTimes(1);
+    } finally { redraw.disconnect(); draft.dispose(); }
+  });
+  it('sends a near-limit resume exactly once when the mention redraw injects link CSS and changes chip attributes', async () => {
+    const brief = ('TASK: preserve <literal> instructions and https://example.com/notes.\n').repeat(1600).slice(0, 95800);
+    box.textContent = brief;
+    document.execCommand = (command, _ui, value) => {
+      if (command !== 'insertHTML') return false;
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      const token = template.content.querySelector('[app-mention-path]')!;
+      box.append(template.content);
+      queueMicrotask(() => {
+        token.removeAttribute('app-mention-path');
+        token.setAttribute('contenteditable', 'false');
+        const css = document.createElement('style');
+        css.textContent = '@supports (display:grid){.link-card{display:grid}}';
+        box.prepend(css);
+      });
+      return true;
+    };
+    const draft = api.captureComposerDraft(brief);
+    const authorize = vi.fn(async () => true);
+    const nativeClick = vi.fn();
+    const sent = vi.fn(() => {
+      expect(box.querySelector('[data-prompt-link-href]')?.getAttribute('data-prompt-link-href')).toBe(mention.path);
+      const clone = box.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('style,[data-prompt-link-href]').forEach(node => node.remove());
+      expect(clone.textContent!.trim()).toBe(brief.trim());
+      mentionedUser(brief);
+      box.replaceChildren();
+    });
+    button.addEventListener('click', sent);
+    try {
+      const sending = api.send({ mention, resumeDraft: draft, beforeSend: authorize, onNativeClick: nativeClick });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await sending).toBe(true);
+      expect(authorize).toHaveBeenCalledOnce();
+      expect(nativeClick).toHaveBeenCalledOnce();
+      expect(sent).toHaveBeenCalledOnce();
+    } finally { draft.dispose(); }
+  });
+  it('still refuses a truncated bootstrap even when the mention redraw injects harmless CSS', async () => {
+    const brief = 'TASK: ' + 'preserve all requirements. '.repeat(3500) + 'LAST REQUIRED STEP';
+    box.textContent = brief;
+    document.execCommand = (command, _ui, value) => {
+      if (command !== 'insertHTML') return false;
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      box.append(template.content);
+      queueMicrotask(() => {
+        box.firstChild!.textContent = brief.slice(0, -18);
+        const css = document.createElement('style');
+        css.textContent = '.link-card{display:grid}';
+        box.prepend(css);
+      });
+      return true;
+    };
+    const draft = api.captureComposerDraft(brief);
+    const clicked = vi.fn();
+    button.addEventListener('click', clicked);
+    const explain = vi.fn();
+    try {
+      const sending = api.send({ mention, resumeDraft: draft, beforeSend: async () => true, explain });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await sending).toBe(false);
+      expect(clicked).not.toHaveBeenCalled();
+      expect(explain).toHaveBeenCalledWith('mention-changed');
+    } finally { draft.dispose(); }
+  });
   it('clicks the Send control the editor drew again after the mention', async () => {
     redrawingEditor();
     let clicked = false;
@@ -1844,6 +2023,109 @@ describe('native image readiness', () => {
       read.mockRestore();
     }
   });
+  // #2474: ChatGPT can re-encode a pasted PNG to WebP and rename the tile with a timestamp.
+  const pngBytes = (width: number, height: number) => {
+    const bytes = new Uint8Array(33);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(16, width); view.setUint32(20, height);
+    return bytes;
+  };
+  it.each([
+    { scenario: 'a WebP copy at the original pixel size', expected: true },
+    { scenario: 'a WebP copy of another pixel size', height: 1080 },
+    { scenario: 'a different name', name: 'other(20261211-215426).webp' },
+    { scenario: 'a name without the timestamp', name: 'image.webp' },
+    { scenario: 'a timestamp in another extension', name: 'image(20261211-215426).gif' },
+    { scenario: 'an extra attachment', extra: true },
+    { scenario: 'a preview that is not decoded yet', decoded: false },
+    { scenario: 'a preview that is not an image data URL', src: 'https://example.invalid/a.webp' },
+    { scenario: 'an original that is not a PNG', notPng: true },
+    { scenario: 'disabled Send', disabled: true },
+  ])('checks the pixel size of a re-encoded timestamped attachment ($scenario)', async ({
+    name = 'image(20261211-215426).webp', height = 1079, extra = false, decoded = true, notPng = false, disabled = false,
+    src = 'data:image/webp;base64,YQ==', expected = false
+  }) => {
+    const input = upload();
+    input.accept = '';
+    const draft = api.captureComposerDraft('Exact app prompt');
+    const recordAttachments = vi.spyOn(draft, 'attachments');
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn(() => user('Exact app prompt'));
+    button.addEventListener('click', click);
+    button.disabled = disabled;
+    input.addEventListener('change', () => {
+      const area = document.createElement('div');
+      area.setAttribute('data-composer-attachments', '');
+      area.innerHTML = `<div role="button" aria-label="${name}"><img alt="${name}" src="${src}"><button type="button" aria-label="Quitar ${name}"></button></div>`;
+      const image = area.querySelector('img')!;
+      Object.defineProperty(image, 'complete', { value: decoded });
+      Object.defineProperty(image, 'naturalWidth', { value: decoded ? 1919 : 0 });
+      Object.defineProperty(image, 'naturalHeight', { value: decoded ? height : 0 });
+      if (extra) area.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Other attachment"></button>');
+      input.form!.append(area);
+    });
+    const file = new dom.window.File([notPng ? 'a' : pngBytes(1919, 1079)], 'image.png', { type: 'image/png' });
+    try {
+      const delivery = api.uploadImages([], () => true, draft, [file])
+        .then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      const settled = vi.fn();
+      void delivery.then(settled);
+      if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      else await vi.advanceTimersByTimeAsync(600_000);
+      await expect(delivery).resolves.toBe(expected);
+      expect(recordAttachments).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(authorize).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(click).toHaveBeenCalledTimes(expected ? 1 : 0);
+    } finally {
+      draft.dispose();
+    }
+  });
+  it.each([
+    { scenario: 'matching', height: 1079, expected: true },
+    { scenario: 'different', height: 1080, expected: false },
+  ])('waits for the re-encoded preview to load before checking its pixel size ($scenario size)', async ({ height, expected }) => {
+    const input = upload();
+    input.accept = '';
+    const draft = api.captureComposerDraft('Exact app prompt');
+    const recordAttachments = vi.spyOn(draft, 'attachments');
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn(() => user('Exact app prompt'));
+    button.addEventListener('click', click);
+    const name = 'image(20261211-215426).webp';
+    let image!: HTMLImageElement;
+    const size = { complete: false, width: 0, height: 0 };
+    input.addEventListener('change', () => {
+      const area = document.createElement('div');
+      area.setAttribute('data-composer-attachments', '');
+      area.innerHTML = `<div role="button" aria-label="${name}"><img alt="${name}" src="data:image/webp;base64,YQ=="><button type="button" aria-label="Quitar ${name}"></button></div>`;
+      image = area.querySelector('img')!;
+      Object.defineProperty(image, 'complete', { get: () => size.complete });
+      Object.defineProperty(image, 'naturalWidth', { get: () => size.width });
+      Object.defineProperty(image, 'naturalHeight', { get: () => size.height });
+      input.form!.append(area);
+    });
+    const file = new dom.window.File([pngBytes(1919, 1079)], 'image.png', { type: 'image/png' });
+    try {
+      const delivery = api.uploadImages([], () => true, draft, [file])
+        .then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      const settled = vi.fn();
+      void delivery.then(settled);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled).not.toHaveBeenCalled();
+      // The preview decodes later; no DOM mutation, only the load event.
+      Object.assign(size, { complete: true, width: 1919, height });
+      image.dispatchEvent(new dom.window.Event('load'));
+      if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      else await vi.advanceTimersByTimeAsync(600_000);
+      await expect(delivery).resolves.toBe(expected);
+      expect(recordAttachments).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(authorize).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(click).toHaveBeenCalledTimes(expected ? 1 : 0);
+    } finally {
+      draft.dispose();
+    }
+  });
   it.each(['duplicate', 'disabled', 'foreign'])('does not dispatch an upload with %s native ownership', async reason => {
     const input = upload(); const changed = vi.fn(); input.addEventListener('change', changed);
     if (reason === 'duplicate') input.after(input.cloneNode());
@@ -2163,7 +2445,8 @@ describe('transport-card scan cost', () => {
 
     expect(api.errors()).toEqual([expect.objectContaining({
       text: 'You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.',
-      recoverable: false
+      recoverable: false,
+      reason: 'conversation_length'
     })]);
   });
 
@@ -2586,6 +2869,29 @@ describe('native conversation length notice', () => {
     notice.textContent = message;
     main.append(notice); document.body.append(main);
     expect(api.errors()).toContainEqual(expect.objectContaining({ text: message, reason: 'conversation_length', recoverable: false }));
+  });
+  it('recognizes the native maximum-length alert card with a separate Start new chat action', () => {
+    const main = document.createElement('main');
+    main.innerHTML = '<aside role="alert"><div aria-hidden="true"></div><div><div><div><div><div></div></div></div><div><button type="button">Start new chat</button></div></div></div></aside>';
+    const card = main.querySelector('aside')!;
+    card.querySelector('div > div > div > div > div')!.textContent = message;
+    document.body.append(main);
+    expect(api.errors()).toEqual([expect.objectContaining({
+      text: message, reason: 'conversation_length', node: card.querySelector('button')!.parentElement!.parentElement,
+      recoverable: false
+    })]);
+  });
+  it.each([
+    '<aside><div>{{notice}}</div><button>Start new chat</button></aside>',
+    '<aside><aside role="alert"><div>{{notice}}</div><button>Start new chat</button></aside></aside>',
+    '<nav><aside role="alert"><div>{{notice}}</div><button>Start new chat</button></aside></nav>',
+    '<div data-message-author-role="assistant"><aside role="alert"><div>{{notice}}</div><button>Start new chat</button></aside></div>',
+    '<aside role="alert" hidden><div>{{notice}}</div><button>Start new chat</button></aside>'
+  ])('rejects maximum-length lookalikes in excluded surfaces: %s', markup => {
+    const main = document.createElement('main');
+    main.innerHTML = markup.replace('{{notice}}', message);
+    document.body.append(main);
+    expect(api.errors()).not.toContainEqual(expect.objectContaining({ reason: 'conversation_length' }));
   });
   it('detects a split notice in the current shell after a hidden old main', () => {
     const stale = document.createElement('main');

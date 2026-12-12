@@ -4971,6 +4971,46 @@ describe('extension observation journal', () => {
     }
   });
 
+  it.each([200, 503])('does not let a rejected ACK block other chats (HTTP %s)', async failureStatus => {
+    const firstConversation = '11111111-2222-4333-8444-555555555555';
+    const secondConversation = '22222222-3333-4444-8555-666666666666';
+    const receipt = (id: string, conversationId: string) => ({
+      kind: 'input', id, owner: 'page-' + id, conversationId,
+      messageId: 'native-' + id, queuedAt: Date.now()
+    });
+    const blocked = receipt('33333333-4444-4555-8666-777777777777', firstConversation);
+    const laterSameChat = receipt('44444444-5555-4666-8777-888888888888', firstConversation);
+    const independent = receipt('55555555-6666-4777-8888-999999999999', secondConversation);
+    const receipts = [blocked, laterSameChat, independent];
+    const local = new FakeStorageArea({ port: 8765, token: 'paired-token', commandAckOutbox: receipts });
+    const session = new FakeStorageArea({ commandAckOutbox: receipts });
+    const attempts: string[] = [];
+    let healthy = false;
+    const fetch = vi.fn(async (input: string, init: Record<string, unknown> = {}) => {
+      const url = new URL(input);
+      if (url.pathname === '/hello') return response(200, { app: 'chat-on-steroids', paired: true });
+      if (url.pathname === '/input/ack') {
+        const body = JSON.parse(String(init.body));
+        attempts.push(body.id);
+        return body.id === blocked.id && !healthy
+          ? response(failureStatus, { ok: false }) : response(200, { ok: true });
+      }
+      return response(404, {});
+    });
+    const worker = loadWorker({ local, session, fetch });
+    await worker.send({ type: 'status' });
+    await vi.waitFor(() => expect(local.data.commandAckOutbox).toEqual([blocked, laterSameChat]));
+    expect(session.data.commandAckOutbox).toEqual([blocked, laterSameChat]);
+    expect(attempts).toContain(blocked.id);
+    expect(attempts).toContain(independent.id);
+    expect(attempts).not.toContain(laterSameChat.id);
+    healthy = true;
+    const restarted = loadWorker({ local, session, fetch });
+    await restarted.send({ type: 'status' });
+    await vi.waitFor(() => expect(local.data.commandAckOutbox).toEqual([]));
+    expect(attempts.indexOf(laterSameChat.id)).toBeGreaterThan(attempts.lastIndexOf(blocked.id));
+  });
+
   it('durably retries a lost command ACK after the service worker restarts', async () => {
     const local = new FakeStorageArea({ port: 8765, token: 'paired-token' });
     const session = new FakeStorageArea();

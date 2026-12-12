@@ -31,7 +31,7 @@ import { lastToolCallAt, type ToolContext } from '../src/main/mcp/tools.js';
 import { publishPluginSurface, pluginRefreshStatuses, resetPluginRefreshForTests } from '../src/main/plugin-refresh.js';
 import { friendlyError } from '../src/main/mcp/kernel.js';
 import { serverInstructions } from '../src/main/mcp/instructions.js';
-import { SURFACE_LIST, surfaceDefinition, type SurfaceId } from '../src/main/mcp/surfaces.js';
+import { SURFACE_LIST, surfaceDefinition, desktopToolNames, surfaceIsUseful, type SurfaceId } from '../src/main/mcp/surfaces.js';
 import {
   createSession,
   initSessionStore,
@@ -1072,7 +1072,7 @@ describe('surface boundaries', () => {
     everything();
     const names = toolNames(await core('tools/list'));
     // find is absent because exec_command is present — they are mutually exclusive.
-    expect(names).toEqual(['agents', 'apply_patch', 'ask_user_to_run', 'exec', 'exec_command', 'github_read', 'github_write', 'history_read', 'prompt_watch', 'read', 'save_image', 'update_plan', 'usage', 'user_request_status', 'view_image', 'write_stdin']);
+    expect(names).toEqual(['agents', 'apply_patch', 'ask_user_to_run', 'cos_inspect', 'cos_manage', 'exec', 'exec_command', 'github_read', 'github_write', 'history_read', 'prompt_watch', 'read', 'save_image', 'update_plan', 'usage', 'user_request_status', 'view_image', 'write_stdin']);
     for (const name of surfaceDefinition('desktop').tools.filter(name => name !== 'exec')) expect(names, name).not.toContain(name);
   });
 
@@ -1450,7 +1450,7 @@ describe('surface boundaries', () => {
     const desktopTools = toolList(await desktop('tools/list'));
 
     // Each populated surface includes code mode; find and the shell exec pair remain exclusive.
-    expect(coreTools).toHaveLength(16);
+    expect(coreTools).toHaveLength(18);
     expect(desktopTools).toHaveLength(BROWSER_TOOLS.length + (IS_WINDOWS ? 16 : process.platform === 'darwin' ? 3 : 1));
 
     // And the size, which is what a discovery pull actually costs the model on every
@@ -1462,7 +1462,10 @@ describe('surface boundaries', () => {
     const history = coreTools.filter(tool => tool.name === 'history_read');
     expect(history).toHaveLength(1);
     expect(Buffer.byteLength(JSON.stringify(history), 'utf8')).toBeLessThan(2_000);
-    const originalCore = coreTools.filter(tool => !nativeGitHub.includes(tool) && !history.includes(tool));
+    const management = coreTools.filter(tool => tool.name === 'cos_inspect' || tool.name === 'cos_manage');
+    expect(management).toHaveLength(2);
+    expect(Buffer.byteLength(JSON.stringify(management), 'utf8')).toBeLessThan(13_000);
+    const originalCore = coreTools.filter(tool => !nativeGitHub.includes(tool) && !history.includes(tool) && !management.includes(tool));
     const coreBytes = Buffer.byteLength(JSON.stringify(originalCore), 'utf8');
     const nativeBytes = Buffer.byteLength(JSON.stringify(nativeGitHub), 'utf8');
     // Preserve the old Core budget; native schemas add separate bounded, typed operations.
@@ -1517,8 +1520,9 @@ describe('surface boundaries', () => {
                 // to trim to fit a budget. The non-Windows number is the one that says whether *our* additions have
                 // grown, so both are asserted rather than one loose bound covering both.
                 ? (process.platform === 'win32' ? 3_800 : 3_500)
-                : tool.name === 'github_read' || tool.name === 'github_write'
-                  ? 4_500 : 3_000;
+                : tool.name === 'cos_manage' ? 10_000 : tool.name === 'cos_inspect' ? 4_000
+                  : tool.name === 'github_read' || tool.name === 'github_write'
+                    ? 4_500 : 3_000;
       expect(bytes, `${tool.name} schema is ${bytes} bytes`).toBeLessThan(budget);
     }
   });
@@ -1984,6 +1988,56 @@ describe('desktop capabilities', () => {
   // desktop control without a known chat lets them reach the permission checks.
   beforeEach(() => { getConfig().ui.desktopUnattributed = true; });
   afterEach(() => { delete getConfig().ui.desktopUnattributed; });
+
+  it('omits browser MCP tools from discovery without removing native desktop tools', async () => {
+    const config = getConfig();
+    const previous = config.mcp;
+    const previousAllowance = config.multiAgent.allowUnattributedCalls;
+    try {
+      // The HTTP fixture has no chat identity; code mode has its own unattributed-call gate.
+      config.multiAgent.allowUnattributedCalls = true;
+      const mcp = { ...previous, browserToolsEnabled: false };
+      config.mcp = mcp;
+      ctx.readOnly = false;
+      ctx.caps = withCaps({ screen: true, control: true, clipboardRead: true, clipboardWrite: true });
+      const names = toolNames(await desktop('tools/list'));
+      expect(serverInstructions(ctx, 'core')).not.toContain('browser_snapshot');
+      expect(serverInstructions(ctx, 'core')).not.toContain('background browser tabs');
+      expect(surfaceDefinition('desktop').description).not.toContain('browser tabs');
+      expect(serverInstructions(ctx, 'desktop')).not.toContain('browser_snapshot');
+      expect(serverInstructions(ctx, 'desktop')).not.toContain('expectedGeneration');
+      expect(failed(await desktop('tools/call', { name: 'browser_tabs', arguments: { action: 'list' } }))).toBe(true);
+      for (const name of BROWSER_TOOLS) expect(names).not.toContain(name);
+      if (names.includes('exec')) {
+        const script = await desktop('tools/call', { name: 'exec', arguments: { code: 'text(ALL_TOOLS.map(t => t.name));' } });
+        expect(failed(script), textOf(script)).toBe(false);
+        for (const name of BROWSER_TOOLS) expect(textOf(script)).not.toContain(name);
+      }
+      if (IS_WINDOWS) {
+        for (const name of WINDOWS_COMPUTER_METHODS) expect(names).toContain(name);
+        expect(names).toContain('read_clipboard');
+        expect(names).toContain('write_clipboard');
+      } else if (process.platform === 'darwin') {
+        expect(names).toContain('observe');
+        expect(names).toContain('computer');
+      }
+      const linux = config.ui.linuxDesktopEnabled;
+      try {
+        config.ui.linuxDesktopEnabled = false;
+        expect(desktopToolNames(ctx.caps, 'linux')).toEqual([]);
+        expect(surfaceIsUseful('desktop', ctx.caps, 'linux')).toBe(false);
+        config.ui.linuxDesktopEnabled = true;
+        expect(desktopToolNames(ctx.caps, 'linux')).toEqual(['linux_observe', 'linux_act']);
+        expect(surfaceIsUseful('desktop', ctx.caps, 'linux')).toBe(true);
+      } finally { config.ui.linuxDesktopEnabled = linux; }
+      config.mcp = { ...previous, browserToolsEnabled: true };
+      expect(serverInstructions(ctx, 'desktop')).toContain('expectedGeneration');
+      expect(toolNames(await desktop('tools/list'))).toEqual(expect.arrayContaining([...BROWSER_TOOLS]));
+    } finally {
+      config.mcp = previous;
+      config.multiAgent.allowUnattributedCalls = previousAllowance;
+    }
+  });
 
   it.skipIf(!IS_WINDOWS && process.platform !== 'darwin')('refuses desktop control for a call without a known chat unless the person allowed it (2026-10-30)', async () => {
     ctx.readOnly = false;

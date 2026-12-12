@@ -15,6 +15,7 @@ import { createWorkspaceTerminal } from './workspace-terminal.js';
 import { sendTerminalSelection } from './terminal-selection.js';
 import { createWorkspaceDocks } from './workspace-docks.js';
 import { currentLanguage, ui, t, tn } from './i18n.js';
+import { isAppNoteKey } from '../shared/app-notes.js';
 import { APP_COMMANDS, initSkills } from './skills.js';
 import { imageStorageButton } from './image-storage.js';
 import { applyChatModels, applyComposerSessionModel, initChatModels, confirmedComposerModel, composerSendModel, ensureComposerModel, chatModelName } from './chat-models.js';
@@ -114,7 +115,7 @@ import {
   DEFAULT_GOAL_SYSTEM_PROMPT,
   MAX_GOAL_SYSTEM_PROMPT_CHARS
 } from '../shared/goal.js';
-import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
+import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_COMPACT_FOCUS_CHARS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
 import { browserExtensionRequired, type AppState, type Config } from '../shared/types.js';
 import { $, ago, clockTime, compactAgeText, compactNumber, disclosureChevron, el, elapsedDurationText, icon, rowTime, run, setIcon, toast } from './dom.js';
 import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
@@ -1532,6 +1533,19 @@ const MODE_COMMANDS = new Set(['plan', 'goal', 'loop']);
 /** The draft a typed /image is being sent from (#1701): that one message asks for a picture. */
 let pictureRequestFor: string | null = null;
 
+async function triggerCompaction(focus?: string): Promise<boolean> {
+  const id = selectedId; if (!id) return false;
+  const button = $<HTMLButtonElement>('compactSession');
+  if (button.disabled) return false;
+  button.disabled = true;
+  try {
+    const result = await run(api.compactSession(id, focus));
+    return result !== null;
+  } finally {
+    if (selectedId === id) { button.disabled = false; void refreshSessionControls(); }
+  }
+}
+
 /** What a slash command does, picked from the composer menu or typed at the start of a message. */
 function runComposerCommand(name: string): void {
   if (name === 'plan') { $('createPlan').click(); return; }
@@ -1573,6 +1587,33 @@ async function sendTypedCommand(controlAction: boolean, delivery?: 'auto' | 'aft
     if (!rest.trim()) { input.value = '/image '; input.dispatchEvent(new Event('input', { bubbles: true })); return; }
     pictureRequestFor = draftKey();
     void sendComposer(delivery, undefined, undefined, controlAction);
+    return;
+  }
+  if (name === 'compact') {
+    const focus = rest.trim();
+    if (focus.length > MAX_COMPACT_FOCUS_CHARS) {
+      input.value = draft;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      toast(t('Compaction focus can be at most {0} characters.', [String(MAX_COMPACT_FOCUS_CHARS)]));
+      return;
+    }
+    if (focus) {
+      const button = $<HTMLButtonElement>('compactSession');
+      if (!selectedId || button.disabled) {
+        input.value = draft;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const accepted = await triggerCompaction(focus);
+      if (!accepted && selection === selectionGeneration && input.value === '') {
+        input.value = draft;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    runComposerCommand(name);
     return;
   }
   if (name !== 'plan' || !taskPlans.has(draftKey())) runComposerCommand(name);
@@ -6166,7 +6207,8 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
     case 'tool_call':
       return toolBody(event, context);
     case 'note':
-      return el('p', 'meta', event.message.text);
+      // The recorded sentence is English; a note that names one the app can translate is shown in the person's language.
+      return el('p', 'meta', () => noteText(event));
     /**
      * Rendered rather than left to fall through to "Unknown event".
      *
@@ -7442,6 +7484,8 @@ const expandedRecoveryEpisodes = new Set<string>();
 function episodeItemText(item: EpisodeItem): string {
   if (item.kind === 'continue') return item.text === 'fresh-turn' ? t('Fresh turn started') : t('Automatic Continue sent');
   if (item.kind === 'turn') return t('The turn failed');
+  // A note is translated by its key; one recorded without a key (an older build) stays as recorded, as in the banner.
+  if (item.kind === 'note') return isAppNoteKey(item.noteKey) ? t(item.noteKey, item.noteArgs ?? []) : item.text;
   return item.kind === 'reload' ? repairRowText(t(item.text)) : t(item.text);
 }
 
@@ -7614,6 +7658,10 @@ function paintRecoveryRows(): boolean {
  * note) stays here until a newer question or turn supersedes it, or it is dismissed.
  */
 /** Per shown stop note: how long the chat's newest answer was when the note first showed. */
+/** A note's sentence: in the person's language when it names one the app can translate, as recorded otherwise (#2343). */
+function noteText(event: Extract<SessionEvent, { kind: 'note' }>): string {
+  return isAppNoteKey(event.key) ? t(event.key, event.args ?? []) : event.message.text;
+}
 const verdictAnswerChars = new Map<string, number>();
 function paintRecoveryVerdict(host: HTMLElement, sessionId: string | null): boolean {
   const verdict = detailFor === selectedId ? [...events].reverse().find(event => event.source === 'app' && event.kind === 'note' && !event.continuation) : undefined;
@@ -7633,7 +7681,7 @@ function paintRecoveryVerdict(host: HTMLElement, sessionId: string | null): bool
       (event.kind === 'assistant_message' && event.source === 'extension')));
   if (superseded || grew || (!!sessionId && dismissedRecoveryNotices.get(sessionId) === revision)) return false;
   const row = el('div', 'recovery-notice');
-  row.append(icon('i-pulse'), el('span', 'queue-label', verdict.message.text),
+  row.append(icon('i-pulse'), el('span', 'queue-label', () => noteText(verdict)),
     dockAction(() => t('Dismiss recovery notice'), 'i-x', () => {
       if (sessionId) dismissedRecoveryNotices.set(sessionId, revision);
       host.hidden = true; host.replaceChildren();
@@ -10587,9 +10635,10 @@ export function initChat(next: Deps): void {
   });
   for (const [buttonId, cancel] of [['compactSession', false], ['cancelCompaction', true]] as const) {
     $(buttonId).addEventListener('click', async () => {
+      if (!cancel) { await triggerCompaction(); return; }
       const id = selectedId; if (!id) return;
       const button = $<HTMLButtonElement>(buttonId); button.disabled = true;
-      try { await run(cancel ? api.cancelSessionCompaction(id) : api.compactSession(id)); }
+      try { await run(api.cancelSessionCompaction(id)); }
       finally { button.disabled = false; if (selectedId === id) void refreshSessionControls(); }
     });
   }

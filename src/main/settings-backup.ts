@@ -31,7 +31,7 @@ const SEAL_AAD = Buffer.from(`${BACKUP_FORMAT}/${BACKUP_VERSION}`);
 
 /** Paths that belong to this computer; a backup never carries them, and an import never takes them. */
 const PER_COMPUTER: ReadonlyArray<readonly string[]> = [
-  ['connectorSuffix'], ['tunnel'], ['ui', 'browserBridgePort'], ['mcp', 'persistentUrls'],
+  ['connectorSuffix'], ['tunnel'], ['ui', 'browserBridgePort'], ['mcp', 'persistentUrls'], ['mcp', 'manageCos'],
   // Reported by this computer's window and browser extension, or this install's own answer.
   ['ui', 'browserPreferences'], ['ui', 'cosBrowserTrayHint'], ['ui', 'autoRefreshPluginsAsked'],
   // The OS login item of this computer: an import never registers or removes it elsewhere.
@@ -174,6 +174,7 @@ export function widerAccess(before: Settings, after: Settings): string[] {
   if (turnedOff('multiAgent.strictChatAllowlist', false)) wider.push('multiAgent.strictChatAllowlist');
   // Missing means on, as in the saved settings.
   if (turnedOff('ui.secretsShield', true)) wider.push('ui.secretsShield');
+  if (at(before, 'mcp.browserToolsEnabled') === false && at(after, 'mcp.browserToolsEnabled') !== false) wider.push('mcp.browserToolsEnabled');
   return wider.sort();
 }
 

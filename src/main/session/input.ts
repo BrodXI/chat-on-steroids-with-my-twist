@@ -169,6 +169,8 @@ const entrySchema = inputArgs.extend({
   pickupRecovery: z.object({ attempts: z.number().int().min(0).max(BROWSER_PICKUP_ATTEMPT_LIMIT),
     nextAt: z.number().int().positive().optional(), stoppedAt: z.number().int().positive().optional() }).optional(),
   cancelledByUser: z.literal(true).optional(),
+  /** A tool handout whose record a person retired (#2440): it keeps its history entry, never a receipt. */
+  dismissedHandout: z.literal(true).optional(),
   error: z.string().max(200).optional(),
   owner: z.string().nullable(),
   createdAt: z.number(),
@@ -254,6 +256,12 @@ const STATE = 'session-input';
 const TOOL_INPUT_TEXT_BYTES = 128000;
 /** A confirmed send receipt lands in seconds. This only bounds one that is never reported. */
 const UNCERTAIN_SEND_MS = 15 * 60_000;
+// The companion's normal native receipt wait is two minutes. A one-shot
+// completion should not hold all later work for six hours if its page dies.
+// This retires custody only; the original owner remains the only late ACK owner.
+const COMPLETION_UNCERTAIN_SEND_MS = 5 * 60_000;
+const UNCERTAIN_RECEIPT_RETENTION_MS = 24 * 60 * 60_000;
+const UNCERTAIN_RECEIPT_RETENTION_LIMIT = 100;
 const UNCLAIMED_PICKUP_RETRY_MIN_MS = 2 * 60_000;
 const UNCLAIMED_PICKUP_RETRY_MAX_AGE_MS = 30 * 60_000;
 /**
@@ -504,6 +512,8 @@ export type DeliveryProof = 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
  */
 export function deliveryProof(row: Readonly<InputEntry>): DeliveryProof {
   if (row.deliveredAt !== undefined) return 'sent';
+  // A dismissed handout may have arrived, whatever browser metadata the row still carries (#2440).
+  if (row.dismissedHandout === true) return 'unconfirmed';
   // `sent` says the page or the exact request confirmed it, so a row with that state and no
   // receipt is a gap in the record, not proof that nothing was sent.
   if (row.state === 'sent') return 'unconfirmed';
@@ -522,7 +532,8 @@ function hasPendingUserInput(rows: InputEntry[], sessionId: string, now = Date.n
     (row.state === 'browser' || row.state === 'tool' || (row.state === 'queued' && row.dueAt <= now)));
 }
 const needsHistory = (row: InputEntry): boolean => row.purpose !== 'decision' && !row.historyRecorded &&
-  ((row.state === 'tool' && Number.isFinite(row.offeredAt)) || ((row.state === 'sent' || row.state === 'cancelled') && !!row.messageId));
+  (((row.state === 'tool' || (row.state === 'cancelled' && row.dismissedHandout === true)) && Number.isFinite(row.offeredAt)) ||
+    ((row.state === 'sent' || row.state === 'cancelled') && !!row.messageId));
 const pendingStages = (row: InputEntry): boolean => row.state === 'sent' && !!row.stages?.length && !row.stagesApplied;
 const ordered = (rows: InputEntry[]): InputEntry[] => [...rows].sort((a, b) =>
   (a.queueOrder ?? a.dueAt) - (b.queueOrder ?? b.dueAt) || a.createdAt - b.createdAt);
@@ -935,7 +946,8 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
     // first send is retired the same way: held for hours it was invisible and kept
     // every automatic extension update waiting (2.1.41 release round).
     if (row.state === 'browser' && row.sendAuthorizedAt !== undefined && !row.recovery &&
-        !row.companionInputId && manualInput(row) && Date.now() - row.sendAuthorizedAt >= UNCERTAIN_SEND_MS)
+        !row.companionInputId && ((row.scheduled?.completionWatch && Date.now() - row.sendAuthorizedAt >= COMPLETION_UNCERTAIN_SEND_MS) ||
+          (manualInput(row) && Date.now() - row.sendAuthorizedAt >= UNCERTAIN_SEND_MS)))
       return { ...row, state: 'cancelled', error: UNCONFIRMED_SEND };
     if (row.state === 'browser' && row.sendAuthorizedAt !== undefined && Date.now() - row.sendAuthorizedAt >= ABANDONED_SEND_MS)
       return { ...row, state: 'cancelled', error: UNCONFIRMED_SEND };
@@ -1080,7 +1092,21 @@ function append(current: InputEntry[], entry: InputEntry, stackDirect = false): 
   const imageBytes = (row: InputEntry): number => [...row.images ?? [], ...row.toolImages ?? []].reduce((sum, image) => sum + image.dataUrl.length, 0) +
     (row.attachments ?? []).reduce((sum, file) => sum + (file.preview?.length ?? 0), 0);
   if ([...active, entry].reduce((sum, row) => sum + imageBytes(row), 0) > 4 * 1024 * 1024) throw new Error('The image queue is full');
-  const history = current.filter((row) => terminal(row) && !needsHistory(row) && !pendingStages(row)).slice(-50);
+  const finished = current.filter((row) => terminal(row) && !needsHistory(row) && !pendingStages(row));
+  // High-throughput multi-chat work used to evict a lost Send's owner after
+  // 50 unrelated finished inputs, so the browser's eventual exact ACK got 409.
+  // Give these inert, never-replayable receipts a separate bounded retention
+  // priority within the existing byte budget. No new queue or delivery authority.
+  const now = Date.now();
+  const companions = new Set(current.flatMap(row => row.companionInputId ? [row.companionInputId] : []));
+  const uncertain = finished.filter(row => row.state === 'cancelled' && row.error === UNCONFIRMED_SEND &&
+    row.requiresAuthorization === true && row.sendAuthorizedAt !== undefined && row.deliveredAt === undefined &&
+    !row.cancelledByUser && row.purpose !== 'decision' && !row.companionInputId && !companions.has(row.id) &&
+    now >= row.sendAuthorizedAt && now - row.sendAuthorizedAt < UNCERTAIN_RECEIPT_RETENTION_MS)
+    .sort((a, b) => a.sendAuthorizedAt! - b.sendAuthorizedAt!).slice(-UNCERTAIN_RECEIPT_RETENTION_LIMIT);
+  const protectedIds = new Set(uncertain.map(row => row.id));
+  // Ordinary history is evicted first when the existing byte limit is reached.
+  const history = [...finished.filter(row => !protectedIds.has(row.id)).slice(-50), ...uncertain];
   const bytes = (row: InputEntry): number => Buffer.byteLength(row.text) + Buffer.byteLength(row.deliveryText ?? '') + Buffer.byteLength(row.response ?? '') + Buffer.byteLength(JSON.stringify(row.stages ?? [])) + imageBytes(row);
   let retainedBytes = [...history, ...active, entry].reduce((sum, row) => sum + bytes(row), 0);
   while (history.length && retainedBytes > 2048000) retainedBytes -= bytes(history.shift()!);
@@ -1624,6 +1650,31 @@ export function cancelInput(id: string): Promise<boolean> {
     decisionWaiters.delete(id);
     await removeWithdrawnOpening(entries!.find(row => row.id === found.id)!, entries!);
     return true;
+  });
+}
+
+export type DismissUnconfirmed = 'dismissed' | 'not_found' | 'refused';
+
+/**
+ * Retire the record of a message that was handed out as a tool result and never confirmed (#2440).
+ * Cancel refuses it because the message may have reached ChatGPT, and that refusal stays: this is
+ * for a person who looked at the chat and decided it did not arrive. The row ends as cancelled with
+ * the same "will not be resent" outcome the app already shows, so its delivery stays `unconfirmed`
+ * (it is not claimed as unsent) and nothing offers it again. A tool call still running in the chat
+ * may be carrying it, so that is refused too.
+ */
+export function dismissUnconfirmedInput(id: string): Promise<DismissUnconfirmed> {
+  return serial(async () => {
+    const current = await load();
+    const row = current.find((entry) => entry.id === id);
+    if (!row) return 'not_found';
+    if (row.state !== 'tool' || row.deliveredAt !== undefined || row.offeredAt === undefined || row.purpose === 'decision' ||
+        row.opening || row.companionInputId || current.some((other) => other.companionInputId === row.id) ||
+        (row.conversationId && inFlightToolCalls(row.conversationId) > 0)) return 'refused';
+    await commit(current.map((entry) => entry === row
+      ? { ...entry, state: 'cancelled', cancelledByUser: true, dismissedHandout: true, error: UNCONFIRMED_SEND } : entry));
+    offered.delete(id);
+    return 'dismissed';
   });
 }
 

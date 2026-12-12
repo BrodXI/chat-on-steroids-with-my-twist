@@ -107,11 +107,12 @@ const CORE: SurfaceDefinition = {
     'and saving images and files ChatGPT generates onto this computer. ' +
     'Create recurring follow-up prompts or monitor a GitHub Actions run and resume the same chat when it completes. ' +
     'Native GitHub repository reads, branch commits, draft PRs and Actions for explicitly connected cloud projects. ' +
+    'Inspect and manage CoS itself: plugins, skills, connector refreshes, project chats, and new projects (user opt-in). ' +
     'Also displays task plans and — when the user has ' +
     'enabled it — spawns and coordinates worker agents, subagents or a parallel swarm across several ChatGPT conversations.',
   cardSummary: 'Files, plans, task watchers and terminal.',
   required: true,
-  tools: ['read', 'view_image', 'find', 'apply_patch', 'save_image', 'exec_command', 'write_stdin', 'ask_user_to_run', 'user_request_status', 'update_plan', 'prompt_watch', 'github_read', 'github_write', 'history_read', 'agents', 'session_finish', 'usage', 'exec']
+  tools: ['read', 'view_image', 'find', 'apply_patch', 'save_image', 'exec_command', 'write_stdin', 'ask_user_to_run', 'user_request_status', 'update_plan', 'prompt_watch', 'cos_inspect', 'cos_manage', 'github_read', 'github_write', 'history_read', 'agents', 'session_finish', 'usage', 'exec']
 };
 
 /**
@@ -161,7 +162,14 @@ export const SURFACE_LIST: readonly SurfaceDefinition[] = [CORE, DESKTOP, PLUGIN
  * instructions and plugin refresh without a restart. `SURFACES` keeps the plain names.
  */
 export function surfaceDefinition(id: SurfaceId): SurfaceDefinition {
-  return { ...SURFACES[id], connectorName: liveConnectorName(id) };
+  const surface = SURFACES[id];
+  if (id === 'desktop' && getConfig().mcp.browserToolsEnabled === false) {
+    return { ...surface, connectorName: liveConnectorName(id),
+      description: 'Control this computer desktop, including its clipboard. ' +
+        'Use for: listing and launching apps, window screenshots, accessibility controls, clicking, typing, keyboard input and clipboard access.',
+      cardSummary: 'Native desktop apps.' };
+  }
+  return { ...surface, connectorName: liveConnectorName(id) };
 }
 
 /** The name this install tells the user to give the connector, and serves as its resource name. */
@@ -179,7 +187,7 @@ export function liveConnectorName(id: SurfaceId): string {
 
 /** Platform/capability projection used by setup; each registrar enforces the same split. */
 export function desktopToolNames(caps: Capabilities, platform: NodeJS.Platform = process.platform): string[] {
-  const browser = [...(caps.screen ? BROWSER_READ_TOOLS : []), ...(caps.control ? BROWSER_WRITE_TOOLS : [])];
+  const browser = getConfig().mcp.browserToolsEnabled === false ? [] : [...(caps.screen ? BROWSER_READ_TOOLS : []), ...(caps.control ? BROWSER_WRITE_TOOLS : [])];
   if (platform === 'linux') return [...browser, ...(getConfig().ui.linuxDesktopEnabled === true
     ? [...(caps.screen ? ['linux_observe'] : []), ...(caps.control ? ['linux_act'] : [])] : [])];
   if (!desktopAutomationSupported(platform)) return browser;
@@ -214,7 +222,9 @@ export function surfaceIsUseful(
   // still gives this surface something real to advertise.
   if (id === 'desktop') {
     return (
-      caps.screen || caps.control || (desktopAutomationSupported(platform, release) && (caps.clipboardRead || caps.clipboardWrite))
+      ((getConfig().mcp.browserToolsEnabled !== false || desktopAutomationSupported(platform, release) ||
+        (platform === 'linux' && getConfig().ui.linuxDesktopEnabled === true)) && (caps.screen || caps.control)) ||
+      (desktopAutomationSupported(platform, release) && (caps.clipboardRead || caps.clipboardWrite))
     );
   }
   return true;

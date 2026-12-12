@@ -674,7 +674,8 @@
   let streamGone = null;
   const latestQuestionId = () => CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id ?? null;
   function currentStreamGone() {
-    return streamGone && streamGone.epoch === epoch && streamGone.turnId === turnId &&
+    return streamGone && !stopRequestedAt && streamGone.conversationId === conversationId &&
+      CLF_DOM.conversationId() === conversationId && streamGone.epoch === epoch && streamGone.turnId === turnId &&
       streamGone.questionId === latestQuestionId();
   }
   /**
@@ -841,6 +842,20 @@
   const WORKER_RECEIPT_WAIT_MS = 10 * 60_000;
   /** Waits before asking the worker again for a send acknowledgement whose reply was lost. */
   const ACK_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
+  /** Retry only the exact receipt, never the native Send. A non-null worker
+   * response is not custody (e.g. a temporarily full receipt journal). */
+  async function handOffDesktopReceipt(payload) {
+    for (let attempt = 0; attempt <= ACK_RETRY_DELAYS_MS.length && alive; attempt++) {
+      if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
+      if (!alive) break;
+      let reply;
+      try { reply = await ask(payload); } catch { /* Worker or storage is temporarily unavailable. */ }
+      if (reply?.data?.ok === true) return true;
+      if (['stale_send_receipt', 'conflicting_send_receipt', 'missing_send_receipt'].includes(reply?.error) ||
+          (reply?.status >= 400 && reply.status < 500 && ![401, 408, 426, 429].includes(reply.status))) return false;
+    }
+    return false;
+  }
   let userSendReceipt = null;
   const pageViewChecks = new Set(); // Existing readiness waits also observe accepted MAIN-world snapshots.
   const sendText = (value) => String(value || '').replace(/\s+/g, '');
@@ -1088,9 +1103,9 @@
   let mentionPlugins = false;
   function sendSubmittedText(stillCurrent, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null,
                              matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, mention = currentCoreMention(), sentRequest = null,
-                             whileGenerating = false, stillCurrentAfterClick = null) {
+                             whileGenerating = false, stillCurrentAfterClick = null, resumeDraft = null, onNativeClick = null) {
     return CLF_DOM.send({ stillCurrent, stillCurrentAfterClick, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating,
-      observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
+      resumeDraft, onNativeClick, observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
   }
   const GOAL_MARKER_INSTRUCTION = '\n\nFor this Goal session only: at the end of each final reply, write exactly one separate last line: [[COS_GOAL:COMPLETE]] if the entire requested task is finished, or [[COS_GOAL:CONTINUE]] if requested work remains. Do not claim completion for partial work. If user input is required, explain it and omit both markers.';
   function matchesUserSendReceipt(message, receipt) {
@@ -1127,10 +1142,13 @@
     if (!inserted && userSendReceipt?.inserted && userSendReceipt.text === text && Date.now() - userSendReceipt.at < USER_SEND_RECEIPT_MS)
       inserted = true;
     let previousMessageId = null;
+    let previousUserRowId = null;
     for (const message of CLF_DOM.messages()) {
       // An edit's question takes the place of the one it replaces: the question before that one is its before-state.
       if (edit && message.id === edit.replaces) break;
       if (userMessagePresent(message)) previousMessageId = message.id;
+      // Readable or not: ChatGPT redraws the previous question for a moment after a turn ends.
+      if (message.role === 'user') previousUserRowId = message.id ?? null;
     }
     // The submitted question owns its before-state. Identity/route hydration may delay
     // observing that question until its whole answer is already on screen; a rolling
@@ -1142,6 +1160,7 @@
       attachmentNames,
       conversationId: CLF_DOM.conversationId(),
       previousMessageId,
+      previousUserRowId,
       // The finals that are history for this question (#746), taken now: a fast answer can finish
       // before ChatGPT shows its question again, and its own final must still close its turn (#1099).
       baseline: { sections, marks: sections.slice(-3).map(node => ({ node, mark: sectionMark(node) })), finals: new Set(knownFinals) },
@@ -1889,6 +1908,11 @@
       .map(message => message.id));
     generating = true;
     unwitnessedGeneration = true;
+    if (turnId !== open) {
+      streamGone = null;
+      resumedOrder = 0;
+      pendingResumes.clear();
+    }
     turnId = open;
     genNode = null;
     priorSections = new WeakSet(baselineSections);
@@ -2088,6 +2112,8 @@
     // longer on screen — and `goalTurnId` carried a finished turn's id across as the id this
     // chat must not draft twice. The watch loop itself notices the change on its own tick and
     // exits; what it leaves behind is what this clears.
+    goalBusy = false;
+    goalOwedTurn = null;
     goalTurnId = null;
     goalRetries = 0;
     goalRetryWaitMs = 0;
@@ -2545,7 +2571,7 @@
     // model proof either; never treat that absence as proof of a non-Pro turn. Read the
     // existing passive picker authority, without opening it or trusting a cached selection.
     const selection = CLF_DOM.visibleModelSelection?.();
-    if (!fiberPresent && !unwitnessedGeneration && selection?.model && !proSelection(selection) && answerText(turn).length > 0) return { outcome: 'completed' };
+    if (!currentStreamGone() && !fiberPresent && !unwitnessedGeneration && selection?.model && !proSelection(selection) && answerText(turn).length > 0) return { outcome: 'completed' };
     if (turnStalled()) {
       return {
         outcome: 'stalled',
@@ -2820,8 +2846,10 @@
     // fail-closed guard for stale/legacy/reinjected state.
     const endedTurnId = turnId;
     liveFiberClosingProof = null;
-    streamGone = null;
-    resumedOrder = 0;
+    // A failed or stalled lifecycle is not evidence that the stream recovered.
+    // Keep the exact 404 visible to the existing repair owner until native final
+    // proof, a successful resume, Stop, or a different generation retires it.
+    if (result.outcome === 'stopped' || fiberTerminalMessageId) streamGone = null;
     generating = false;
     quietSince = 0;
     quietTurn = null;
@@ -3193,6 +3221,9 @@
       stopRequestedAt = 0;
       stallReported = false;
       genCount++;
+      streamGone = null;
+      resumedOrder = 0;
+      pendingResumes.clear();
       turnId = `g-${RUN_ID}-${epoch}-${genCount}`;
       unwitnessedGeneration = false;
       bindResumeGoalTurn(turnId);
@@ -3391,6 +3422,11 @@
       // claiming server-side cancellation; later exact work can disprove it.
       if (stopRequestedAt) quietOutcome = { outcome: 'stopped' };
       let result = quietOutcome || endOutcome(quietTurn || turn);
+      // A 404 can arrive after the first quiet sample captured a degraded DOM
+      // "completed" verdict. Partial prose cannot discharge the interrupted turn.
+      if (result.outcome === 'completed' && currentStreamGone()) {
+        result = quietOutcome = { outcome: 'unknown' };
+      }
       const settled = result.reason === 'thinking_failed' || quietFor >= TURN_SETTLE_MS;
       // `unknown` means exactly "nothing proves the turn ended". A real
       // answer/error/interrupt closes after the settle window, and ten minutes of genuine
@@ -5448,6 +5484,11 @@
           priorMessage?.conflicted || (localOwner && priorMessage?.owner && priorMessage.owner !== localOwner && !steeredTransition)
         );
         let owner = ownerConflict ? '' : localOwner || (priorMessage && priorMessage.owner) || '';
+        // A final can first appear after a failed lifecycle was already recorded.
+        // Only its exact, nonconflicting turn owner may retire the transport fault.
+        if (exactTerminal && localOwner && owner === localOwner && localOwner === turnId &&
+            turn.conversationId === conversationId && !turn.conversationConflict &&
+            !approvalHolding() && currentStreamGone()) streamGone = null;
         // Ownership may strengthen after an earlier scan saw the message before its DOM turn
         // was bound. It may never weaken merely because a concurrent later scan has no local
         // claim: that was the 2026-08-31 final-without-turnId race. A contradictory positive
@@ -7768,6 +7809,14 @@
           action: 'cancel'
         };
       }
+      if (job.stage === 'retrying') {
+        return {
+          mode: 'waiting',
+          label: t('content_waiting', 'Waiting…'),
+          hint: retryingNote(job),
+          action: 'cancel'
+        };
+      }
       if (job.stage === 'waiting-for-browser') {
         return {
           mode: 'waiting',
@@ -8816,8 +8865,10 @@
         try {
           await requestGoalDraft(forTurn, () => alive && conversationId === forId && epoch === forEpoch && goalTurnId === forTurn);
         } finally {
-          goalBusy = false;
-          goalIdled();
+          if (epoch === forEpoch && conversationId === forId) {
+            goalBusy = false;
+            goalIdled();
+          }
         }
       }
     } finally {
@@ -9549,13 +9600,24 @@
     return { state: 'waiting', detail: '' };
   }
 
+  /** Why a saved handoff waits instead of opening, and when the app tries again (stage `retrying`). */
+  function retryingNote(job) {
+    const at = Number.isFinite(job.nextTryAt) ? new Date(job.nextTryAt) : null;
+    return at
+      ? t('content_retry_open_at', 'ChatGPT did not open the project in time. The handoff is saved; the app tries again at $1.',
+        at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+      : t('content_retry_open_soon', 'ChatGPT did not open the project in time. The handoff is saved; the app tries again soon.');
+  }
+
   function stageView(input) {
     const { job, goal, phase = nativePhase, summary } = input;
     if (job && job.busy) {
       const stage =
         job.stage === 'opening'
           ? t('content_stage_opening_fresh_chat', 'Opening a fresh chat')
-          : job.stage === 'waiting-for-browser'
+          : job.stage === 'retrying'
+            ? t('content_stage_retrying_open', 'Trying again to open the fresh chat')
+            : job.stage === 'waiting-for-browser'
             ? t('content_stage_waiting_for_chrome', 'Waiting for Chrome')
             : phase === 'delivering'
               ? t('content_stage_saving_handoff', 'Saving the handoff')
@@ -9575,14 +9637,14 @@
         job.sourceSend &&
         (job.sourceSend.state === 'dispatched-unresolved' || job.sourceSend.state === 'sent');
       const at =
-        job.stage === 'opening' || job.stage === 'waiting-for-browser'
+        job.stage === 'opening' || job.stage === 'retrying' || job.stage === 'waiting-for-browser'
           ? 3
           : phase === 'delivering'
             ? 2
             : phase === 'prompting' || phase === 'waiting' || asked
               ? 1
               : 0;
-      return { stage, detail: summary?.detail || '', body: '', kind: 'compact', steps: COMPACT_STEPS, at, done: false };
+      return { stage, detail: job.stage === 'retrying' ? retryingNote(job) : summary?.detail || '', body: '', kind: 'compact', steps: COMPACT_STEPS, at, done: false };
     }
     const goalView = goalStageView(goal);
     if (goalView) return goalView;
@@ -11393,6 +11455,7 @@
     }
     goalOwedTurn = null;
     goalTurnId = endedTurnId;
+    goalTicketId = null;
     goalRetries = 0;
     setGoalPhase('');
     // Goal is now authoritative for this exact completed turn. Raising the sender tab is a
@@ -11497,8 +11560,8 @@
       const target = conversationId, forEpoch = epoch, revision = turnProgressRevision;
       const safe = () => alive && epoch === forEpoch && conversationId === target && CLF_DOM.conversationId() === target &&
         turnProgressRevision === revision && goalConfig?.pending?.replyId === pending.replyId &&
-        goalConfig?.pending?.acceptedAt === pending.acceptedAt && goalUsable() &&
-        !stopRequestedAt && pendingTools === 0 && !nativeBusy && !job?.busy &&
+        goalConfig?.pending?.acceptedAt === pending.acceptedAt && goalUsable() && !goalConfig?.queuePending &&
+        !generating && !stopRequestedAt && pendingTools === 0 && !nativeBusy && !job?.busy &&
         CLF_DOM.composerVisible() && !(CLF_DOM.composerText() || '').trim() && !CLF_DOM.hasComposerAttachments() &&
         !CLF_DOM.errors().some(error => error.blocking === true);
       void (async () => {
@@ -11509,7 +11572,8 @@
       })()
         .catch(() => undefined)
         .finally(() => {
-          if (epoch === forEpoch && conversationId === target) goalBusy = false;
+          if (epoch !== forEpoch || conversationId !== target) return;
+          goalBusy = false;
           goalIdled();
         });
       return;
@@ -11532,7 +11596,16 @@
       epoch === forEpoch &&
       goalTurnId === forTurn &&
       goalTicketId === ticketId;
-    void requestGoalDraft(forTurn, current, true);
+    // Hold the same pickup lock as the live watcher: an activity response can
+    // offer a draft or a newer final while this request is still in flight.
+    goalBusy = true;
+    void requestGoalDraft(forTurn, current, true).finally(() => {
+      if (epoch !== forEpoch || conversationId !== forId) return;
+      goalBusy = false;
+      renderControl();
+      injectStage();
+      goalIdled();
+    });
   }
 
   /**
@@ -11555,6 +11628,7 @@
     const forId = conversationId;
     const forEpoch = epoch;
     const current = () => alive && conversationId === forId && epoch === forEpoch && goalTurnId === forTurn;
+    let handoffToDurable = false;
     try {
       // A long-running local tool can legitimately outlast the old five-minute watch.
       // Retiring the watcher at that deadline left goalTurnId claimed and the panel
@@ -11581,9 +11655,33 @@
         if (!goalUsable()) return void setGoalPhase('');
         const nextText = briefSoFar(ended, text);
         const nextActivity = briefActivityMark(ended);
-        const pending = await peekPendingTools();
+        const pending = await peekPendingTools(forId);
         if (!current()) return;
-        const busy = CLF_DOM.generating() || pending === null || pending > 0;
+        // Recheck work and policy after the bridge round trip. A queue, a new
+        // generation or compaction may have arrived while the count was read.
+        if (generating || !goalUsable()) return void setGoalPhase('');
+        if (nativeBusy || job?.busy || goalConfig?.queuePending) {
+          goalTurnId = null;
+          goalTicketId = null;
+          setGoalPhase('');
+          return;
+        }
+        const nativeGenerating = CLF_DOM.generating();
+        const durable = goalConfig?.pending;
+        if (goalDraft?.turnId === forTurn) {
+          setGoalPhase('drafting');
+          return;
+        }
+        if (nativeGenerating && pending === 0 && durable?.replyId && durable.turnId === forTurn) {
+          // The app already recorded this exact final. A stale Stop control
+          // must go through its existing terminal-proof/deadline/Stop-claim
+          // path. Holding goalBusy here prevents that path from ever running.
+          // Do not interpret a busy button or elapsed time as permission to send.
+          goalTicketId = null;
+          handoffToDurable = true;
+          return;
+        }
+        const busy = nativeGenerating || pending === null || pending > 0;
         if (busy || nextText !== text || nextActivity !== activity) {
           text = nextText;
           activity = nextActivity;
@@ -11600,6 +11698,14 @@
           void pullActivity();
           return;
         }
+        // Once the exact durable reply is visible it owns pickup, including
+        // its acceptance identity and retry fence. Do not open a second local
+        // request that the next activity poll could mistake for unclaimed debt.
+        if (durable?.replyId && durable.turnId === forTurn) {
+          goalTicketId = null;
+          handoffToDurable = true;
+          return;
+        }
         await requestGoalDraft(forTurn, current);
         return;
       }
@@ -11612,6 +11718,7 @@
         renderControl();
         injectStage();
         goalIdled();
+        if (handoffToDurable) maybeRecoverDurableGoalTurn();
       }
     }
   }
@@ -11657,12 +11764,14 @@
     }
     goalBusy = true;
     try {
-      await requestGoalDraft(forTurn, current);
+      await requestGoalDraft(forTurn, current, forTicket !== null);
     } finally {
-      goalBusy = false;
-      renderControl();
-      injectStage();
-      goalIdled();
+      if (epoch === forEpoch && conversationId === forId) {
+        goalBusy = false;
+        renderControl();
+        injectStage();
+        goalIdled();
+      }
     }
   }
 
@@ -11678,15 +11787,18 @@
   }
 
   async function requestGoalDraft(forTurn, current, terminalRequired = false) {
+    const target = conversationId;
+    const onSource = () => current() && CLF_DOM.conversationId() === target;
+    if (!onSource()) return;
     goalTypingSince = 0;
     setGoalPhase('requesting');
     const reply = await ask({
       type: 'goal_draft',
-      conversationId,
+      conversationId: target,
       turnId: forTurn,
       ...(terminalRequired ? { terminalRequired: true } : {})
-    });
-    if (!current()) return;
+    }, onSource);
+    if (!onSource()) return;
     if (!reply || reply.ok !== true) {
       // HTTP failures retain call()'s { ok, status, data } envelope; worker/transport
       // failures have top-level fields. Keep the machine code separate from display text.
@@ -11771,8 +11883,10 @@
       if (goalTurnId === draft.turnId) { goalTurnId = null; goalTicketId = null; }
       setGoalPhase('');
     } finally {
-      if (alive && epoch === forEpoch && conversationId === target) goalBusy = wasBusy;
-      goalIdled();
+      if (alive && epoch === forEpoch && conversationId === target) {
+        goalBusy = wasBusy;
+        goalIdled();
+      }
     }
   }
 
@@ -11935,6 +12049,7 @@
       preparedDraft?.dispose();
       if (!onDocument()) return;
       if (!sendAttempted && (workResumed || sourceBusy())) await deferGoalDraftForWork(draft);
+      if (!onDocument()) return;
       goalBusy = false;
       goalIdled();
       // Only once the draft is spent. This marks when *this draft* first found the composer
@@ -12705,7 +12820,7 @@
       ))) {
         return void (await fail(t(
           'content_bootstrap_project_open_failed',
-          'ChatGPT could not open the source Project through its native link; nothing was sent'
+          'ChatGPT could not open the source Project; nothing was sent'
         ), 'project-entry:' + projectEntryFailure));
       }
       // The provider's own SPA link consumes the opening URL. Carry this claimed command
@@ -12980,12 +13095,19 @@
     // The last custody writes await HTTP. They cannot preserve the composer or SPA route
     // that was checked above; prove both again after each write and at the native click.
     const exactBootstrapDraft = () => squeeze(CLF_DOM.composerText()) === expectedText;
+    let resumePreClickSettled = false;
     const rejectChangedBootstrap = async () => {
-      if (await failIfRetargeted()) return true;
+      if (resumePreClickSettled) return true;
+      if (!stillOnTarget()) { resumePreClickSettled = true; await failIfRetargeted(); return true; }
       if (exactBootstrapDraft()) return false;
+      resumePreClickSettled = true;
       if (boot.type === 'resume' && !squeeze(CLF_DOM.composerText())) {
         continuationJournalPending = false;
+        // The send observer may already have finished while the authorization reply
+        // was in flight. Its finally block cannot release a gate it saw as pending.
+        commandJournalGate = false;
         await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationLost: true });
+        void flush();
         return true;
       }
       await fail(t(
@@ -12993,6 +13115,8 @@
         'the composer changed during bootstrap authorization; the draft was preserved and nothing was sent'
       ));
       continuationJournalPending = false;
+      commandJournalGate = false;
+      void flush();
       return true;
     };
     let acceptedBootstrap = null;
@@ -13028,34 +13152,40 @@
       }
       continuationJournalPending = true;
       const permit = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationAttempt: true });
+      if (stillOnTarget() && !CLF_DOM.composer()) await waitPageView(() => CLF_DOM.composer(), stillOnTarget, 3000);
       if (await rejectChangedBootstrap()) return;
       if (!permit || permit.ok !== true || !permit.data || permit.data.allowed !== true) {
         await bootstrapDraft.clear();
         return;
       }
-      // As on the source side: the claim above promises nothing was submitted, and this second
-      // write is the exclusive cut taken immediately before the click.
-      const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true });
-      if (await rejectChangedBootstrap()) return;
-      if (!armed || armed.ok !== true || !armed.data || armed.data.armed !== true) {
-        await bootstrapDraft.clear();
-        return;
-      }
     }
     if (!stillOnTarget() || !exactBootstrapDraft()) { await rejectChangedBootstrap(); return; }
-    // The destination Resume prompt is the first authored evidence in a brand-new chat.
-    // Record it before send() clicks so reportMessages can open B's turn immediately instead
-    // of waiting until Fiber eventually exposes the first connector request.
-    rememberUserSend();
+    // Other bootstrap types keep their existing receipt boundary. Resume records its
+    // own receipt at the actual native click, never at the durable authorization.
+    if (boot.type !== 'resume') rememberUserSend();
     // The bootstrap's own receipt, which allows for the composer's Markdown escaping — see
     // matchesSubmittedBootstrap. Every other caller keeps the exact comparison.
-    const authorizeBootstrapSend = () => {
+    const authorizeBootstrapSend = async stillSending => {
+      if (!stillSending?.() || !bootstrapReadyToSend() || !stillOnTarget() || !exactBootstrapDraft()) return false;
+      if (boot.type === 'resume') {
+        // The claim above permits a retry but does not authorize a click. Take the exclusive
+        // dispatch checkpoint only after native Send is ready, immediately before CLF_DOM clicks.
+        const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true });
+        if (!armed || armed.ok !== true || !armed.data || armed.data.armed !== true) {
+          sendRefusal = 'not-authorized';
+          return false;
+        }
+        // The DOM Send operation still owns this one authorization. It will wait
+        // for an exact remounted editor/control, and reject changed or foreign drafts.
+        if (!stillSending() || !bootstrapReadyToSend() || !stillOnTarget()) return false;
+      }
       if (attempt && boot.type === 'worker') attempt.phase = 'dispatching';
       return true;
     };
     // Why Send ended without acceptance (#882): one short code from CLF_DOM.send, so a failed worker
     // start or wake says which step it reached instead of only that it failed.
     let sendRefusal = null;
+    let resumeNativeClick = false;
     let revivalBecameBusy = false;
     const bootstrapReadyToSend = () => {
       if (attempt?.cancelled || !sendingBootstrap()) return false;
@@ -13078,18 +13208,39 @@
       return true;
     };
     step('sending');
+    if (boot.type === 'resume' && !bootstrapDraft.current() && !bootstrapDraft.rebind()) {
+      await fail(t('content_bootstrap_composer_changed_authorizing',
+        'the composer changed during bootstrap authorization; the draft was preserved and nothing was sent'));
+      continuationJournalPending = false;
+      commandJournalGate = false;
+      void flush();
+      return;
+    }
     if (!(await sendSubmittedText(bootstrapReadyToSend, false, authorizeBootstrapSend,
                                   boot.type === 'resume' ? acceptResumeReceipt : null,
                                   matchesSubmittedBootstrap, boot.type === 'resume' ? 30_000 : null,
                                   why => { sendRefusal = why; },
                                   currentCoreMention(), boot.type === 'resume'
                                     ? clickedAt => sentRequestSince(clickedAt, sendEpoch) : null,
-                                  false, reportingBootstrap))) {
-      // Once send() was invoked, a missing/cleared draft cannot prove that no click
-      // happened. Only the exact pre-click check above may release the dispatch.
+                                  false, reportingBootstrap, boot.type === 'resume' ? bootstrapDraft : null,
+                                  boot.type === 'resume' ? () => { resumeNativeClick = true; rememberUserSend(); } : null))) {
       if (boot.type === 'resume') {
-        // Retain the armed ticket and journal gate for exact marker reconciliation; never
-        // replay an ambiguous click or let ordinary events create its shadow session.
+        // A refused or timed-out readiness check is not a native click. Report the
+        // exact command failure, instead of leaving its pasted draft and ticket stuck.
+        // Conversely, once native click was invoked, never infer non-delivery from a
+        // missing receipt, even if the editor still holds the draft.
+        // A person may have submitted the marked draft themselves while we waited.
+        // A trusted edit/interaction or navigation is not proof of non-delivery.
+        if (!resumeNativeClick && !resumePreClickSettled && stillOnTarget() && bootstrapDraft.unmodified() &&
+            !await rejectChangedBootstrap()) {
+          resumePreClickSettled = true;
+          if (stillOnTarget()) bootstrapDraft.withdraw();
+          const notAccepted = t('content_bootstrap_send_not_accepted', 'ChatGPT did not accept the bootstrap send');
+          await fail(sendRefusal ? `${notAccepted} (${sendRefusal})` : notAccepted);
+          continuationJournalPending = false;
+          commandJournalGate = false;
+          void flush();
+        }
         return;
       }
       // The command fails either way; that is what keeps a possible click from being replayed.
@@ -13521,7 +13672,7 @@
     if (typeof data.id !== 'string' || data.id.length > 100 || typeof data.conversationId !== 'string' ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.conversationId)) return;
     if (data.type === 'cos-resume-request') {
-      if (!generating || !turnId || stopRequestedAt || data.conversationId !== conversationId ||
+      if ((!generating && !currentStreamGone()) || !turnId || stopRequestedAt || data.conversationId !== conversationId ||
           CLF_DOM.conversationId() !== conversationId) return;
       const questionId = latestQuestionId();
       if (!questionId || questionId !== openedUserMessageId) return;
@@ -13533,14 +13684,14 @@
     pendingResumes.delete(data.id);
     if (!owner || owner.conversationId !== data.conversationId ||
         owner.conversationId !== conversationId || CLF_DOM.conversationId() !== conversationId ||
-        owner.epoch !== epoch || owner.turnId !== turnId || !generating || stopRequestedAt ||
+        owner.epoch !== epoch || owner.turnId !== turnId || stopRequestedAt ||
         owner.questionId !== latestQuestionId()) return;
     if (data.status === 200 && data.streamOpened === true) {
       resumedOrder = Math.max(resumedOrder, owner.order);
       if (streamGone && streamGone.order <= owner.order) streamGone = null;
       return;
     }
-    if (data.status !== 404 || owner.order < resumedOrder || currentStreamGone()) return;
+    if (!generating || data.status !== 404 || owner.order < resumedOrder || currentStreamGone()) return;
     const native = fiberTurnFor(generationTurn());
     if (native?.endMessageId) return;
     streamGone = owner;
@@ -14162,13 +14313,7 @@
         return users.find(row => !before.has(row.id) && matchesSubmittedBootstrap(row, input.text)) || null;
       }, onTarget, DESKTOP_RECEIPT_MS);
       if (!receipt) return fail('Native Send receipt was not confirmed.');
-      let acknowledged = null;
-      for (let attempt = 0; attempt < ACK_RETRY_DELAYS_MS.length + 1 && alive; attempt++) {
-        if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
-        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: target, messageId: receipt.id, owner: input.owner, ack: true });
-        if (acknowledged !== null && acknowledged !== undefined) break;
-      }
-      return acknowledged?.data?.ok === true;
+      return handOffDesktopReceipt({ type: 'desktop_input', id: message.id, conversationId: target, messageId: receipt.id, owner: input.owner, ack: true });
     } finally {
       // Never sent: close ChatGPT's editor so the question stays as it was.
       if (editor && !sendAttempted) { try { editor.cancel(); } catch { /* A closed editor needs nothing. */ } }
@@ -14768,18 +14913,18 @@
       // sat in "browser" for hours with its chat and queue blocked (2026-10-16).
       // The wait between attempts uses this script's own timer: a plain one was never seen to fire
       // in a background Firefox window, so the second attempt never went out.
-      let acknowledged = null;
-      for (let attempt = 0; attempt < ACK_RETRY_DELAYS_MS.length + 1 && alive; attempt++) {
-        if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
-        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ack: true });
-        if (acknowledged !== null && acknowledged !== undefined) break;
-      }
-      const accepted = acknowledged?.data?.ok === true;
+      const accepted = await handOffDesktopReceipt({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ack: true });
       if (accepted && deliveredConversation && receipt.user?.id && sendingTarget() &&
           userSendReceipt === witnessedSendReceipt && witnessedSendReceipt?.text === submittedText &&
           (witnessedSendReceipt.conversationId === target ||
             (!target && witnessedSendReceipt.conversationId === deliveredConversation)) &&
-          (witnessedSendReceipt.previousMessageId ?? null) === (previousUserId ?? null)) {
+          // The click's receipt also counts every user row, readable or not, as previousUserId does:
+          // counting only readable ones, a previous question ChatGPT was redrawing at the click made
+          // an acknowledged follow-up look like another send, and it never opened its turn
+          // (2026-12-05). The readable count still matches as before; a new user row between this
+          // delivery's start and its click matches neither.
+          [witnessedSendReceipt.previousUserRowId ?? null, witnessedSendReceipt.previousMessageId ?? null]
+            .includes(previousUserId ?? null)) {
         // No age limit: the checks above prove this is the same live receipt for this send. A
         // background Firefox window stretched Send to the app's acknowledgement past 30 s, the
         // receipt went unaccepted and then expired, and the first turn never opened (2026-10-16).
