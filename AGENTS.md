@@ -4904,6 +4904,7 @@ Master Off, restart, resume or malformed markers retain a revoked (`null`) Off f
 Master Off waits for durable repair; other settings steps continue on error. Stale switch receipts have no side effects.
 At 400 rows evict only safe ordinary preferences after durable acceptance; protect helpers, fences and Off with objectives.
 Rejected admissions retain Off fences above 400; refuse new saves without safe eviction, allow existing retries while Off. No cross-file rollback.
+Interrupted source objectives cross resume only after both source and destination Off fences are durable. A destination-owned task wins; the source retains its text Off and records `resumeRetainedFor` so historical repairs cannot resurrect it. Normal commit, restart and exact resume-shadow repair use the same transfer; failure retains source state for retry. The source fence is retired only after an accepted move and the durable session rebind; repeated projection cannot revoke a newer destination save.
 
 Deliberate On files/rearms an obligation **only when the chat is idle**: a proven eligible final
 or an exhausted model-specific silence/failure window with no current work. Generating chats,
