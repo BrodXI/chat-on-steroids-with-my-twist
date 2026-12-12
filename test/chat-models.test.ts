@@ -76,6 +76,7 @@ describe('durable observed ChatGPT model catalog', () => {
   it('never retries a genuinely unreadable picker or a retained failed refresh as if a page were missing', () => {
     requestChatModels(false);
     const unreadable = pendingChatModelRequest()!;
+    expect(observeChatModels({ nonce: unreadable.nonce, waiting: 'page_unreachable' })).toBe(true);
     observeChatModels({ nonce: unreadable.nonce, models: null, error: 'picker_unavailable' });
     expect(retryPassiveCatalogOnPageReturn()).toBe(false);
     requestChatModels(false);
@@ -85,6 +86,15 @@ describe('durable observed ChatGPT model catalog', () => {
     vi.advanceTimersByTime(120000);
     expect(getChatModels()).toMatchObject({ state: 'ready', models, error: expect.any(String) });
     expect(retryPassiveCatalogOnPageReturn()).toBe(false);
+  });
+  it('does not retry an explicit model refresh that times out while its page is unreachable', () => {
+    requestChatModels(true);
+    const explicit = pendingChatModelRequest()!;
+    expect(observeChatModels({ nonce: explicit.nonce, waiting: 'page_unreachable' })).toBe(true);
+    vi.advanceTimersByTime(120000);
+    expect(getChatModels()).toMatchObject({ state: 'unavailable', models: [], error: expect.any(String) });
+    expect(retryPassiveCatalogOnPageReturn()).toBe(false);
+    expect(pendingChatModelRequest()).toBeNull();
   });
   it('gives the first explicit promotion a fresh budget without extending repeated Refresh clicks', () => {
     requestChatModels(false); const passive = pendingChatModelRequest()!;

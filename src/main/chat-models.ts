@@ -97,8 +97,11 @@ function scheduleDeadline(at: number): void {
 }
 function expire(): void {
   if (request && Date.now() >= request.expiresAt) {
+    const passivePageUnreachable = !request.allowOpen && lastProblem === waitingReasons.page_unreachable;
     logInfo(`model discovery expired id=${request.nonce}`); request = null;
     failed(`Model discovery timed out. ${lastProblem ?? catalog.waiting ?? 'Check the browser extension and the signed-in ChatGPT page, then retry.'}`);
+    // Only a timed-out passive missing-page inspection owns the page-return retry.
+    if (!passivePageUnreachable) lastProblem = null;
   }
 }
 export function getChatModels(): ChatModelCatalog {
@@ -170,6 +173,7 @@ function prepareRefreshFence(): { nonce: string; ready: boolean; work: Promise<b
     if (request?.nonce === nonce) {
       request = null;
       if (deadline) clearTimeout(deadline); deadline = null;
+      lastProblem = null;
       failed('Model refresh could not start because the local state was not saved. Retry after restoring local storage.');
       changed(); wakeBrowserWork();
     }
@@ -212,6 +216,7 @@ export async function startChatModelDiscovery(allowOpen = true): Promise<ChatMod
         if (request?.nonce !== nonce) return;
         request = null;
         if (deadline) clearTimeout(deadline); deadline = null;
+        lastProblem = null;
         failed(`${(error as Error).message}. Retry model discovery.`.slice(0, 240));
         changed(); wakeBrowserWork();
       }
@@ -270,6 +275,8 @@ export function observeChatModels(raw: unknown): boolean {
     unavailablePageReturnRetried = false;
     writeDurableSoon('chat-models', { observedAt: catalog.observedAt, models });
   } else failed(error);
+  // A terminal picker response supersedes any prior missing-page progress.
+  lastProblem = null;
   request = null;
   if (deadline) clearTimeout(deadline); deadline = null;
   changed(); wakeBrowserWork(); return true;
