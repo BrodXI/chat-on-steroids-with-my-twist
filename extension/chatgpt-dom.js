@@ -1970,8 +1970,10 @@ var CLF_DOM = (() => {
     return /^you(?:'|’)ve reached the maximum length for this conversation, but you can keep talking by starting a new chat\.?$/i.test(String(value || '').replace(/\s+/g, ' ').trim());
   }
   // A hard ceiling is a provider UI notice, not an assistant quoting that notice.
+  // ChatGPT also renders the native failure card as an aside[role="alert"]. Keep
+  // ordinary navigation asides excluded while accepting that exact alert surface.
   function conversationLengthNode(node) {
-    return node && !node.closest(`${OWN_SURFACES},.markdown,[data-markdown-text-style],[data-message-author-role],[data-message-id],[data-content-search-unit-key],[data-user-message-bubble],[contenteditable],textarea,input,pre,code,[hidden],[inert],[aria-hidden="true"],nav,aside`) &&
+    return node && !node.closest(`${OWN_SURFACES},.markdown,[data-markdown-text-style],[data-message-author-role],[data-message-id],[data-content-search-unit-key],[data-user-message-bubble],[contenteditable],textarea,input,pre,code,[hidden],[inert],[aria-hidden="true"],nav,aside:not([role="alert"])`) &&
       displayed(node) && composerCssVisible(node);
   }
   /**
