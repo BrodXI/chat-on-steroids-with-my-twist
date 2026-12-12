@@ -5042,6 +5042,43 @@ describe('H2 resume transport evidence', () => {
     expect(emitted(live.sent, 'chat_error')).toHaveLength(1);
   });
 
+  it('H2 keeps the interrupted source recoverable after its local failed end and clears it on a later successful resume', async () => {
+    live = await harness();
+    startGenerating(live.document);
+    assistantTurn(live.document, 'answer', []);
+    live.hook.observe(); await settle();
+    resumeSignal(live, 'cos-resume-request'); resumeSignal(live, 'cos-resume-response');
+    const turnId = emitted(live.sent, 'turn_start').at(-1)!.event.turnId;
+    const banner = alertBanner(live.document, 'Resume stream unavailable');
+    live.hook.observe(); await settle();
+    stopGenerating(live.document); live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS + 1000);
+    live.hook.observe(); await settle(); await live.hook.flush();
+    expect(emitted(live.sent, 'turn_end').at(-1)?.event).toMatchObject({ turnId, outcome: 'failed' });
+    // Once the banner vanishes, the exact 404 still owns the unfinished source.
+    // The background must not mistake its disappearance for a healed page.
+    banner.remove();
+    live.hook.observe(); await settle();
+    expect(await live.runtimeMessage({ type: 'clf-page-status' })).toMatchObject({ generating: false, assistantError: true });
+    resumeSignal(live, 'cos-resume-request', 'recovered-after-end');
+    resumeSignal(live, 'cos-resume-response', 'recovered-after-end', undefined, 200, true);
+    expect(await live.runtimeMessage({ type: 'clf-page-status' })).toMatchObject({ assistantError: false });
+  });
+
+  it('H2 does not treat partial prose as a completed answer when Fiber is unavailable', async () => {
+    live = await nonProHarness();
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'answer', []);
+    live.hook.observe(); await settle();
+    prose(live.document, section, 'partial-404', 'Still working on the task.');
+    resumeSignal(live, 'cos-resume-request'); resumeSignal(live, 'cos-resume-response');
+    stopGenerating(live.document); live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS + 1000);
+    live.hook.observe(); await settle(); await live.hook.flush();
+    expect(emitted(live.sent, 'turn_end')).toHaveLength(0);
+    expect(await live.runtimeMessage({ type: 'clf-page-status' })).toMatchObject({ assistantError: true });
+  });
+
   it.each(['idle', 'other-conversation', 'navigation', 'new-question', 'unmatched', 'not-404'])('H2 ignores %s resume evidence', async scenario => {
     live = await harness();
     if (scenario !== 'idle') {
@@ -22135,6 +22172,42 @@ describe('the goal loop', () => {
     harnessed.sent.filter((message) => message.type === 'goal_ack');
   const peeks = (harnessed: Harness): number =>
     harnessed.sent.filter((message) => message.type === 'activity').length;
+
+  it('releases a settling lock on navigation so the next chat can collect its own durable final', async () => {
+    const other = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+    const pending = { replyId: 'other-final', turnId: 'g-other', acceptedAt: 1000, eventSeq: 12 };
+    live = await harness(`https://chatgpt.com/c/${CHAT}`, {
+      ...goalReplies(),
+      activity: message => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null,
+        goal: { enabled: true, own: true, mode: 'loop', hasKey: true, model: MODEL,
+          pending: message.conversationId === other ? pending : null, draft: null } } }),
+      goal_draft: () => goalReplies().goal_draft()
+    });
+    await live.hook.pullActivity();
+    const timer = live.window.setTimeout;
+    const wakes: Array<() => void> = [];
+    live.window.setTimeout = ((fn: () => void, ms?: number) => {
+      if (ms === 1000) { wakes.push(fn); return 0; }
+      return timer(fn, ms);
+    }) as typeof live.window.setTimeout;
+    // The old watch owns the lock before its first poll. Navigate without
+    // letting that suspended continuation exit first.
+    live.hook.noteGoalTurn(null, 'completed', 'g-old');
+    expect(wakes.length).toBeGreaterThan(0);
+    live.window.history.pushState({}, '', `/c/${other}`);
+    live.hook.observe();
+    await settle();
+    await live.hook.pullActivity();
+    await settle();
+    expect(drafts(live)).toEqual([expect.objectContaining({
+      conversationId: other, turnId: pending.turnId, terminalRequired: true
+    })]);
+    for (const wake of wakes.splice(0)) wake();
+    await settle();
+    await live.hook.pullActivity();
+    await settle();
+    expect(drafts(live)).toHaveLength(1);
+  });
 
   it('restores a saved chat goal without replaying a historical finished answer as fresh work', async () => {
     let requested = 0;

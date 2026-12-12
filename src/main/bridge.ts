@@ -10643,9 +10643,21 @@ async function noteRecoveryObservations(
     };
     if (staleReport(recorded)) continue;
     // Resume can legitimately return 404 on an idle page. The recorder's exact current
-    // generation (not a stale tab's turn or the newest question chosen below) must own H2.
-    if (item.reason === 'stream_gone' && (!sessionId || recorded?.conversationId !== conversationId ||
-        !item.turnId || recorded.activeTurnId !== item.turnId ||
+    // generation must own H2. A single durable journal batch can also contain the
+    // 404 followed by its own non-final end; the recorder admitted the error while
+    // that turn was open, before applying the end. Do not throw away that proof.
+    const endedWithStreamGone = item.reason === 'stream_gone' && !!sessionId && !!item.turnId &&
+      activity.terminal && activity.endedTurnId === item.turnId && ended?.turnId === item.turnId &&
+      ended.outcome !== 'stopped' && observations.indexOf(item) < observations.indexOf(ended) &&
+      !recorded?.activeTurnId && recorded?.lastTurnOutcome === ended.outcome &&
+      (await readRecentEvents(sessionId, 1, { kinds: ['chat_error'], maxBytes: 256 * 1024,
+        acceptEvent: event => event.kind === 'chat_error' && event.turnId === item.turnId &&
+          event.reason === 'stream_gone' && event.recoverable === true })).length > 0;
+    const streamGoneCurrent = (summary: SessionSummary | null | undefined) => !!summary &&
+      summary.conversationId === conversationId && !supersededTurn(summary, item.turnId) &&
+      (summary.activeTurnId === item.turnId ||
+        (endedWithStreamGone && !summary.activeTurnId && summary.lastTurnOutcome === ended?.outcome));
+    if (item.reason === 'stream_gone' && (!sessionId || !item.turnId || !streamGoneCurrent(recorded) ||
         await readCompletedFinal(sessionId, conversationId, item.turnId))) continue;
     // Auto-compaction owns this chat's recovery clock until its ticket commits or is cancelled.
     // A native error inside a handoff is not permission for the ordinary two-minute response
@@ -10676,8 +10688,8 @@ async function noteRecoveryObservations(
       // never attach the old 404 to that newly read question or reserve its budget.
       const current = await getSession(sessionId!);
       const questionId = current?.timelineTurns?.[item.turnId!]?.questionId;
-      if (!source || source.turnId !== item.turnId || source.completed || current?.conversationId !== conversationId ||
-          current.activeTurnId !== item.turnId || (questionId && source.key !== `user:${questionId}`)) continue;
+      if (!source || source.turnId !== item.turnId || source.completed || !streamGoneCurrent(current) ||
+          (questionId && source.key !== `user:${questionId}`)) continue;
     }
     // One authored question owns the transport episode, whether fetch or its DOM card wins.
     const episode = `assistant-error:${source?.key ?? 'page'}`;

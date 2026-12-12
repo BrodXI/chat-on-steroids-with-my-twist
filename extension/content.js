@@ -674,7 +674,8 @@
   let streamGone = null;
   const latestQuestionId = () => CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id ?? null;
   function currentStreamGone() {
-    return streamGone && streamGone.epoch === epoch && streamGone.turnId === turnId &&
+    return streamGone && !stopRequestedAt && streamGone.conversationId === conversationId &&
+      CLF_DOM.conversationId() === conversationId && streamGone.epoch === epoch && streamGone.turnId === turnId &&
       streamGone.questionId === latestQuestionId();
   }
   /**
@@ -1889,6 +1890,11 @@
       .map(message => message.id));
     generating = true;
     unwitnessedGeneration = true;
+    if (turnId !== open) {
+      streamGone = null;
+      resumedOrder = 0;
+      pendingResumes.clear();
+    }
     turnId = open;
     genNode = null;
     priorSections = new WeakSet(baselineSections);
@@ -2088,6 +2094,8 @@
     // longer on screen — and `goalTurnId` carried a finished turn's id across as the id this
     // chat must not draft twice. The watch loop itself notices the change on its own tick and
     // exits; what it leaves behind is what this clears.
+    goalBusy = false;
+    goalOwedTurn = null;
     goalTurnId = null;
     goalRetries = 0;
     goalRetryWaitMs = 0;
@@ -2545,7 +2553,7 @@
     // model proof either; never treat that absence as proof of a non-Pro turn. Read the
     // existing passive picker authority, without opening it or trusting a cached selection.
     const selection = CLF_DOM.visibleModelSelection?.();
-    if (!fiberPresent && !unwitnessedGeneration && selection?.model && !proSelection(selection) && answerText(turn).length > 0) return { outcome: 'completed' };
+    if (!currentStreamGone() && !fiberPresent && !unwitnessedGeneration && selection?.model && !proSelection(selection) && answerText(turn).length > 0) return { outcome: 'completed' };
     if (turnStalled()) {
       return {
         outcome: 'stalled',
@@ -2820,8 +2828,10 @@
     // fail-closed guard for stale/legacy/reinjected state.
     const endedTurnId = turnId;
     liveFiberClosingProof = null;
-    streamGone = null;
-    resumedOrder = 0;
+    // A failed or stalled lifecycle is not evidence that the stream recovered.
+    // Keep the exact 404 visible to the existing repair owner until native final
+    // proof, a successful resume, Stop, or a different generation retires it.
+    if (result.outcome === 'stopped' || fiberTerminalMessageId) streamGone = null;
     generating = false;
     quietSince = 0;
     quietTurn = null;
@@ -3193,6 +3203,9 @@
       stopRequestedAt = 0;
       stallReported = false;
       genCount++;
+      streamGone = null;
+      resumedOrder = 0;
+      pendingResumes.clear();
       turnId = `g-${RUN_ID}-${epoch}-${genCount}`;
       unwitnessedGeneration = false;
       bindResumeGoalTurn(turnId);
@@ -3391,6 +3404,11 @@
       // claiming server-side cancellation; later exact work can disprove it.
       if (stopRequestedAt) quietOutcome = { outcome: 'stopped' };
       let result = quietOutcome || endOutcome(quietTurn || turn);
+      // A 404 can arrive after the first quiet sample captured a degraded DOM
+      // "completed" verdict. Partial prose cannot discharge the interrupted turn.
+      if (result.outcome === 'completed' && currentStreamGone()) {
+        result = quietOutcome = { outcome: 'unknown' };
+      }
       const settled = result.reason === 'thinking_failed' || quietFor >= TURN_SETTLE_MS;
       // `unknown` means exactly "nothing proves the turn ended". A real
       // answer/error/interrupt closes after the settle window, and ten minutes of genuine
@@ -5448,6 +5466,11 @@
           priorMessage?.conflicted || (localOwner && priorMessage?.owner && priorMessage.owner !== localOwner && !steeredTransition)
         );
         let owner = ownerConflict ? '' : localOwner || (priorMessage && priorMessage.owner) || '';
+        // A final can first appear after a failed lifecycle was already recorded.
+        // Only its exact, nonconflicting turn owner may retire the transport fault.
+        if (exactTerminal && localOwner && owner === localOwner && localOwner === turnId &&
+            turn.conversationId === conversationId && !turn.conversationConflict &&
+            !approvalHolding() && currentStreamGone()) streamGone = null;
         // Ownership may strengthen after an earlier scan saw the message before its DOM turn
         // was bound. It may never weaken merely because a concurrent later scan has no local
         // claim: that was the 2026-08-31 final-without-turnId race. A contradictory positive
@@ -8816,8 +8839,10 @@
         try {
           await requestGoalDraft(forTurn, () => alive && conversationId === forId && epoch === forEpoch && goalTurnId === forTurn);
         } finally {
-          goalBusy = false;
-          goalIdled();
+          if (epoch === forEpoch && conversationId === forId) {
+            goalBusy = false;
+            goalIdled();
+          }
         }
       }
     } finally {
@@ -11393,6 +11418,7 @@
     }
     goalOwedTurn = null;
     goalTurnId = endedTurnId;
+    goalTicketId = null;
     goalRetries = 0;
     setGoalPhase('');
     // Goal is now authoritative for this exact completed turn. Raising the sender tab is a
@@ -11497,8 +11523,8 @@
       const target = conversationId, forEpoch = epoch, revision = turnProgressRevision;
       const safe = () => alive && epoch === forEpoch && conversationId === target && CLF_DOM.conversationId() === target &&
         turnProgressRevision === revision && goalConfig?.pending?.replyId === pending.replyId &&
-        goalConfig?.pending?.acceptedAt === pending.acceptedAt && goalUsable() &&
-        !stopRequestedAt && pendingTools === 0 && !nativeBusy && !job?.busy &&
+        goalConfig?.pending?.acceptedAt === pending.acceptedAt && goalUsable() && !goalConfig?.queuePending &&
+        !generating && !stopRequestedAt && pendingTools === 0 && !nativeBusy && !job?.busy &&
         CLF_DOM.composerVisible() && !(CLF_DOM.composerText() || '').trim() && !CLF_DOM.hasComposerAttachments() &&
         !CLF_DOM.errors().some(error => error.blocking === true);
       void (async () => {
@@ -11509,7 +11535,8 @@
       })()
         .catch(() => undefined)
         .finally(() => {
-          if (epoch === forEpoch && conversationId === target) goalBusy = false;
+          if (epoch !== forEpoch || conversationId !== target) return;
+          goalBusy = false;
           goalIdled();
         });
       return;
@@ -11532,7 +11559,16 @@
       epoch === forEpoch &&
       goalTurnId === forTurn &&
       goalTicketId === ticketId;
-    void requestGoalDraft(forTurn, current, true);
+    // Hold the same pickup lock as the live watcher: an activity response can
+    // offer a draft or a newer final while this request is still in flight.
+    goalBusy = true;
+    void requestGoalDraft(forTurn, current, true).finally(() => {
+      if (epoch !== forEpoch || conversationId !== forId) return;
+      goalBusy = false;
+      renderControl();
+      injectStage();
+      goalIdled();
+    });
   }
 
   /**
@@ -11555,6 +11591,7 @@
     const forId = conversationId;
     const forEpoch = epoch;
     const current = () => alive && conversationId === forId && epoch === forEpoch && goalTurnId === forTurn;
+    let handoffToDurable = false;
     try {
       // A long-running local tool can legitimately outlast the old five-minute watch.
       // Retiring the watcher at that deadline left goalTurnId claimed and the panel
@@ -11581,9 +11618,33 @@
         if (!goalUsable()) return void setGoalPhase('');
         const nextText = briefSoFar(ended, text);
         const nextActivity = briefActivityMark(ended);
-        const pending = await peekPendingTools();
+        const pending = await peekPendingTools(forId);
         if (!current()) return;
-        const busy = CLF_DOM.generating() || pending === null || pending > 0;
+        // Recheck work and policy after the bridge round trip. A queue, a new
+        // generation or compaction may have arrived while the count was read.
+        if (generating || !goalUsable()) return void setGoalPhase('');
+        if (nativeBusy || job?.busy || goalConfig?.queuePending) {
+          goalTurnId = null;
+          goalTicketId = null;
+          setGoalPhase('');
+          return;
+        }
+        const nativeGenerating = CLF_DOM.generating();
+        const durable = goalConfig?.pending;
+        if (goalDraft?.turnId === forTurn) {
+          setGoalPhase('drafting');
+          return;
+        }
+        if (nativeGenerating && pending === 0 && durable?.replyId && durable.turnId === forTurn) {
+          // The app already recorded this exact final. A stale Stop control
+          // must go through its existing terminal-proof/deadline/Stop-claim
+          // path. Holding goalBusy here prevents that path from ever running.
+          // Do not interpret a busy button or elapsed time as permission to send.
+          goalTicketId = null;
+          handoffToDurable = true;
+          return;
+        }
+        const busy = nativeGenerating || pending === null || pending > 0;
         if (busy || nextText !== text || nextActivity !== activity) {
           text = nextText;
           activity = nextActivity;
@@ -11600,6 +11661,14 @@
           void pullActivity();
           return;
         }
+        // Once the exact durable reply is visible it owns pickup, including
+        // its acceptance identity and retry fence. Do not open a second local
+        // request that the next activity poll could mistake for unclaimed debt.
+        if (durable?.replyId && durable.turnId === forTurn) {
+          goalTicketId = null;
+          handoffToDurable = true;
+          return;
+        }
         await requestGoalDraft(forTurn, current);
         return;
       }
@@ -11612,6 +11681,7 @@
         renderControl();
         injectStage();
         goalIdled();
+        if (handoffToDurable) maybeRecoverDurableGoalTurn();
       }
     }
   }
@@ -11657,12 +11727,14 @@
     }
     goalBusy = true;
     try {
-      await requestGoalDraft(forTurn, current);
+      await requestGoalDraft(forTurn, current, forTicket !== null);
     } finally {
-      goalBusy = false;
-      renderControl();
-      injectStage();
-      goalIdled();
+      if (epoch === forEpoch && conversationId === forId) {
+        goalBusy = false;
+        renderControl();
+        injectStage();
+        goalIdled();
+      }
     }
   }
 
@@ -11678,15 +11750,18 @@
   }
 
   async function requestGoalDraft(forTurn, current, terminalRequired = false) {
+    const target = conversationId;
+    const onSource = () => current() && CLF_DOM.conversationId() === target;
+    if (!onSource()) return;
     goalTypingSince = 0;
     setGoalPhase('requesting');
     const reply = await ask({
       type: 'goal_draft',
-      conversationId,
+      conversationId: target,
       turnId: forTurn,
       ...(terminalRequired ? { terminalRequired: true } : {})
-    });
-    if (!current()) return;
+    }, onSource);
+    if (!onSource()) return;
     if (!reply || reply.ok !== true) {
       // HTTP failures retain call()'s { ok, status, data } envelope; worker/transport
       // failures have top-level fields. Keep the machine code separate from display text.
@@ -11771,8 +11846,10 @@
       if (goalTurnId === draft.turnId) { goalTurnId = null; goalTicketId = null; }
       setGoalPhase('');
     } finally {
-      if (alive && epoch === forEpoch && conversationId === target) goalBusy = wasBusy;
-      goalIdled();
+      if (alive && epoch === forEpoch && conversationId === target) {
+        goalBusy = wasBusy;
+        goalIdled();
+      }
     }
   }
 
@@ -11935,6 +12012,7 @@
       preparedDraft?.dispose();
       if (!onDocument()) return;
       if (!sendAttempted && (workResumed || sourceBusy())) await deferGoalDraftForWork(draft);
+      if (!onDocument()) return;
       goalBusy = false;
       goalIdled();
       // Only once the draft is spent. This marks when *this draft* first found the composer
@@ -13521,7 +13599,7 @@
     if (typeof data.id !== 'string' || data.id.length > 100 || typeof data.conversationId !== 'string' ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.conversationId)) return;
     if (data.type === 'cos-resume-request') {
-      if (!generating || !turnId || stopRequestedAt || data.conversationId !== conversationId ||
+      if ((!generating && !currentStreamGone()) || !turnId || stopRequestedAt || data.conversationId !== conversationId ||
           CLF_DOM.conversationId() !== conversationId) return;
       const questionId = latestQuestionId();
       if (!questionId || questionId !== openedUserMessageId) return;
@@ -13533,14 +13611,14 @@
     pendingResumes.delete(data.id);
     if (!owner || owner.conversationId !== data.conversationId ||
         owner.conversationId !== conversationId || CLF_DOM.conversationId() !== conversationId ||
-        owner.epoch !== epoch || owner.turnId !== turnId || !generating || stopRequestedAt ||
+        owner.epoch !== epoch || owner.turnId !== turnId || stopRequestedAt ||
         owner.questionId !== latestQuestionId()) return;
     if (data.status === 200 && data.streamOpened === true) {
       resumedOrder = Math.max(resumedOrder, owner.order);
       if (streamGone && streamGone.order <= owner.order) streamGone = null;
       return;
     }
-    if (data.status !== 404 || owner.order < resumedOrder || currentStreamGone()) return;
+    if (!generating || data.status !== 404 || owner.order < resumedOrder || currentStreamGone()) return;
     const native = fiberTurnFor(generationTurn());
     if (native?.endMessageId) return;
     streamGone = owner;

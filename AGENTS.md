@@ -923,8 +923,11 @@ readiness/restoration never replays them. A 404 earns `chat_error` with `reason:
 and `recoverable:true` only while that exact generation/question/epoch still owns it and
 has no native final or Stop. Idle-load 404s, late/foreign requests and ordinary polling abstain.
 The fact neither closes the turn nor renews activity. A newer resume's SSE-open headers,
-terminal evidence or navigation retires its page projection; local tool work behind a broken
-stream does not. Older 404s cannot resurrect failure after a newer successful resume.
+exact native final evidence, Stop or navigation retires its page projection; an unfinished
+local lifecycle end and local tool work behind a broken stream do not. Partial DOM prose
+cannot complete a 404-owned response. The bridge also retains an admitted 404 followed by
+the same non-final turn end in one durable journal batch; an idle-page 404 alone still has
+no authority. Older 404s cannot resurrect failure after a newer successful resume.
 Recorder protocol 22 installs the matching isolated handler; MAIN observer replacement keeps
 its existing nonstreaming disposal gate. Tests: `usage-observer`, `content-script`, `bridge`.
 Replacing a versioned instance cancels its readers and retires listeners; a provider's wrapper
@@ -5013,6 +5016,11 @@ A completed MCP-backed response without final text is a recovery indication, not
 normal chats use two minutes before reload and one minute of listening after confirmed reload.
 An unfinished response uses shared Continue recovery; a canonical final releases Goal/Loop
 decision preparation without another silence wait.
+The page's settling watcher yields its pickup to the existing durable reply cursor for the exact
+recorded final, including when a stale native Stop control would otherwise hold the watcher forever.
+That cursor owns the terminal probe, recovery deadline and Stop claim; active tools, new work,
+queued user input and missing terminal proof remain vetoes. One pickup request owns the page lock;
+navigation clears that chat's local lock and owed turn, and late releases are fenced to their epoch.
 Fresh work invalidates that debt and any captured draft, including across async activity reads.
 Pro uses ten-minute silence (five on Thinking failed) and five-minute listening/deferral.
 If the source reports work before a prepared continuation reaches native Send, abandon that
