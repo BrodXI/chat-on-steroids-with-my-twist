@@ -1267,7 +1267,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
 // ---------------------------------------------------------------------------
 
 /**
- * One tool, four actions, registered only while multi-agent mode is on. Fresh installs enable
+ * One tool, five actions, registered only while multi-agent mode is on. Fresh installs enable
  * it; existing configs keep their stored choice, so a user who has it off never sees this schema.
  *
  * Caller identity comes from transport/page evidence, never model arguments. When permitted,
@@ -1285,12 +1285,12 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
     toolDeclaration('agents', () => ({
       title: 'Multi-agent run',
       description:
-        'Runs workers as separate ChatGPT chats, not ChatGPT’s own in-conversation subagents. Without model/reasoning_effort, saved app defaults apply; they are set only for a user’s explicit request. A suitable sleeping worker is reused with message, not respawned. ' +
-        'message: prime↔worker. Reports arrive with tool results, not by restarting an idle prime. ' +
-        'status: your active, sleeping/revivable and terminal workers, incl. parked families, and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: inspect a retained same-family message ID without resending it. finish: records the report, then normally sleeps.',
+        'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. Message reuses a sleeping worker. ' +
+        'message: prime↔worker. Reports accompany tool results; idle primes are not restarted. ' +
+        'status: owned active, sleeping and terminal workers, parked families and pending reports; one call collects them. Repeated polling adds nothing. receipt: retained delivery evidence. finish: records a report, normally sleeps.',
       inputSchema: z.object({
         action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt']).describe('What to do.'),
-        receipt_id: z.string().regex(/^[0-9a-f]{8}$/).optional().describe('receipt: the retained same-family message ID returned by message.'),
+        receipt_id: z.string().regex(/^[0-9a-f]{8}$/).optional().describe('receipt: same-family message ID.'),
         run_id: z.string().uuid().optional().describe('Select your returned worker family when status lists several; never grants another caller’s workers.'),
         context: z
           .string()
