@@ -254,7 +254,7 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         if (!current?.githubOnly || current.ungrouped || !accountId) return fail('Connect the GitHub account in the repository picker first.');
         const url = parseGitHubRepository(input.url).url;
         const verified = await githubCli.verifyRepository(url, accountId);
-        await confirmation(mainText('Add GitHub-only CoS project?'), verified.repository.url + '\n' + mainText('Verified GitHub account ID: {0}').replace('{0}', () => accountId));
+        await confirmation(mainText('Add GitHub-only CoS project?'), verified.repository.url + '\n' + mainText('Verified GitHub account ID: {0}').replace('{0}', () => String(accountId)));
         await stillOwner();
         const live = await getProject(source.projectId);
         if (!live?.githubOnly || live.ungrouped || live.githubCli?.accountId !== accountId || live.githubCli.repositoryId !== current.githubCli?.repositoryId)
