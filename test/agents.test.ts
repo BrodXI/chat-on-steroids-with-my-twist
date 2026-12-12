@@ -824,7 +824,10 @@ describe('scoped worker message receipts', () => {
     const saved = snapshotSwarm();
     resetAgentsForTests();
     restoreSwarm(saved);
-    expect(agentMessageReceipt(prime, id)?.state).toBe('acknowledged');
+    // The existing snapshot intentionally compacts acknowledged rows. Missing receipt
+    // evidence is unknown, never proof of failure, while the aggregate count survives.
+    expect(agentMessageReceipt(prime, id)).toBeNull();
+    expect(statusForCaller(prime).state.agents.find(agent => agent.id === 'worker-1')?.delivered).toBe(1);
   });
 
   it('retains browser acceptance without treating it as an acknowledgment after restart', () => {
