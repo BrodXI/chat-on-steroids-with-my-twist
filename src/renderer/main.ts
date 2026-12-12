@@ -607,6 +607,26 @@ function desktopUnattributedRow(): HTMLElement {
   return row;
 }
 
+function browserMcpToolsRow(): HTMLElement {
+  const row = el('label', 'tool');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.id = 'browserMcpTools';
+  input.addEventListener('change', async () => {
+    const edit = ++browserMcpEditSequence;
+    const chosen = input.checked;
+    if (await save({ browserMcpEdit: edit })) return;
+    if (edit === browserMcpEditSequence && input.checked === chosen) {
+      input.checked = requestedSettings?.mcp?.browserToolsEnabled ?? state?.config.mcp?.browserToolsEnabled ?? true;
+    }
+  });
+  const body = el('span');
+  body.append(el('strong', '', () => t('Enable browser MCP tools')),
+    el('em', '', () => t('Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.')));
+  row.append(input, body);
+  return row;
+}
+
 function linuxDesktopRow(): HTMLElement {
   const row = el('label', 'tool linux-desktop-row');
   const input = document.createElement('input');
@@ -714,7 +734,7 @@ function buildGroups(): void {
       body.append(el('strong', '', () => t(CAPABILITY_LABELS[cap])), el('em', '', () => t(CAPABILITY_DETAILS[cap])));
       label.append(input, body);
       tools.append(label);
-      if (cap === 'control') tools.append(desktopAskRow(), desktopUnattributedRow());
+      if (cap === 'control') tools.append(desktopAskRow(), desktopUnattributedRow(), browserMcpToolsRow());
       if (cap === 'screen') tools.append(linuxDesktopRow(), linuxScreenshotConsentRow());
     }
     tools.append(toolNames([]));
@@ -768,7 +788,8 @@ function paintGroups(): void {
     root.hidden = false;
     root.classList.toggle('is-open', openGroup === group.id);
 
-    const names = [...new Set(group.caps.flatMap((cap) => capabilityTools(cap, state!.platform?.family)))];
+    const names = [...new Set(group.caps.flatMap((cap) => capabilityTools(cap, state!.platform?.family)))].filter(name =>
+      group.id !== 'desktop' || state!.config.mcp?.browserToolsEnabled !== false || !name.startsWith('browser_'));
     if (group.id === 'desktop' && names.length > 0) names.push('exec');
     const namesRow = root.querySelector<HTMLElement>('.tool-names')!;
     if (Array.from(namesRow.children, child => child.textContent).join('\n') !== names.join('\n')) {
@@ -876,9 +897,13 @@ function toolsOn(next: AppState): number {
 // cannot repaint a control before the later save has captured what the user changed there.
 let settingsSaveQueue: Promise<void> = Promise.resolve();
 let requestedSettings: SettingsPatch | null = null;
+// Repeated choices are distinct edits: an older refusal must not undo the newest toggle.
+let browserMcpEditSequence = 0;
+// A locally refused edit never supersedes a pending save for rollback purposes.
+let browserMcpQueuedEditSequence = 0;
 
 /** Resolves true once main saved the form, false when nothing was saved (an invalid field, a refusal). */
-function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: AppearanceSettings } = {}): Promise<boolean> {
+function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: AppearanceSettings; browserMcpEdit?: number } = {}): Promise<boolean> {
   if (applying || !state) return Promise.resolve(false);
 
   const previous: AppState['config'] = requestedSettings
@@ -973,14 +998,17 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       instructions: previous.mcp?.instructions ?? '',
       persistentUrls: $<HTMLInputElement>('mcpPersistentUrls').checked,
       suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked,
+      browserToolsEnabled: $<HTMLInputElement>('browserMcpTools').checked,
       manageCos: $<HTMLInputElement>('mcpManageCos').checked
     }
   };
   requestedSettings = patch;
+  if (over.browserMcpEdit !== undefined) browserMcpQueuedEditSequence = over.browserMcpEdit;
+  const browserMcpEdit = browserMcpQueuedEditSequence;
 
   const work = settingsSaveQueue.then(
-    () => saveSnapshot(patch, previous),
-    () => saveSnapshot(patch, previous)
+    () => saveSnapshot(patch, previous, browserMcpEdit),
+    () => saveSnapshot(patch, previous, browserMcpEdit)
   );
   settingsSaveQueue = work.then(
     () => undefined,
@@ -989,9 +1017,10 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
   return work;
 }
 
-async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']): Promise<boolean> {
+async function saveSnapshot(patch: SettingsPatch, previous: AppState['config'], browserMcpEdit: number): Promise<boolean> {
   const toolSurfaceChanged =
     previous.multiAgent.enabled !== patch.multiAgent.enabled ||
+    (previous.mcp?.browserToolsEnabled !== false) !== (patch.mcp?.browserToolsEnabled !== false) ||
     (Object.keys(patch.capabilities) as Capability[]).some((cap) => {
       const before = previous.capabilities[cap] && !(previous.readOnly && WRITE_CAPABILITIES.includes(cap));
       const after = patch.capabilities[cap] && !(patch.readOnly && WRITE_CAPABILITIES.includes(cap));
@@ -1066,6 +1095,9 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     }
     if (state && (!requestedSettings || requestedSettings.mcp?.manageCos === patch.mcp?.manageCos)) {
       $<HTMLInputElement>('mcpManageCos').checked = state.config.mcp?.manageCos === true;
+    }
+    if (state && browserMcpEdit === browserMcpQueuedEditSequence) {
+      $<HTMLInputElement>('browserMcpTools').checked = state.config.mcp?.browserToolsEnabled !== false;
     }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
     if (state && (!requestedSettings || requestedSettings.ui.secretsShield === patch.ui.secretsShield)) {
@@ -2029,6 +2061,7 @@ function apply(next: AppState): void {
   // saveSnapshot restores the persisted value explicitly if a save is refused.
   if (!requestedSettings) {
     applyChecked($<HTMLInputElement>('mcpSuppressUnattributedNotices'), config.mcp?.suppressUnattributedNotices === true, previousState?.config.mcp?.suppressUnattributedNotices);
+    applyChecked($<HTMLInputElement>('browserMcpTools'), config.mcp?.browserToolsEnabled !== false, previousState ? previousState.config.mcp?.browserToolsEnabled !== false : undefined);
     applyChecked($<HTMLInputElement>('mcpManageCos'), config.mcp?.manageCos === true, previousState?.config.mcp?.manageCos);
   }
   // Stable URLs live only in the OS-backed secret store; without it they keep rotating.
