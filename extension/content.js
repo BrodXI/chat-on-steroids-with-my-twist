@@ -674,7 +674,8 @@
   let streamGone = null;
   const latestQuestionId = () => CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id ?? null;
   function currentStreamGone() {
-    return streamGone && streamGone.epoch === epoch && streamGone.turnId === turnId &&
+    return streamGone && !stopRequestedAt && streamGone.conversationId === conversationId &&
+      CLF_DOM.conversationId() === conversationId && streamGone.epoch === epoch && streamGone.turnId === turnId &&
       streamGone.questionId === latestQuestionId();
   }
   /**
@@ -1889,6 +1890,11 @@
       .map(message => message.id));
     generating = true;
     unwitnessedGeneration = true;
+    if (turnId !== open) {
+      streamGone = null;
+      resumedOrder = 0;
+      pendingResumes.clear();
+    }
     turnId = open;
     genNode = null;
     priorSections = new WeakSet(baselineSections);
@@ -2547,7 +2553,7 @@
     // model proof either; never treat that absence as proof of a non-Pro turn. Read the
     // existing passive picker authority, without opening it or trusting a cached selection.
     const selection = CLF_DOM.visibleModelSelection?.();
-    if (!fiberPresent && !unwitnessedGeneration && selection?.model && !proSelection(selection) && answerText(turn).length > 0) return { outcome: 'completed' };
+    if (!currentStreamGone() && !fiberPresent && !unwitnessedGeneration && selection?.model && !proSelection(selection) && answerText(turn).length > 0) return { outcome: 'completed' };
     if (turnStalled()) {
       return {
         outcome: 'stalled',
@@ -2822,8 +2828,10 @@
     // fail-closed guard for stale/legacy/reinjected state.
     const endedTurnId = turnId;
     liveFiberClosingProof = null;
-    streamGone = null;
-    resumedOrder = 0;
+    // A failed or stalled lifecycle is not evidence that the stream recovered.
+    // Keep the exact 404 visible to the existing repair owner until native final
+    // proof, a successful resume, Stop, or a different generation retires it.
+    if (result.outcome === 'stopped' || fiberTerminalMessageId) streamGone = null;
     generating = false;
     quietSince = 0;
     quietTurn = null;
@@ -3195,6 +3203,9 @@
       stopRequestedAt = 0;
       stallReported = false;
       genCount++;
+      streamGone = null;
+      resumedOrder = 0;
+      pendingResumes.clear();
       turnId = `g-${RUN_ID}-${epoch}-${genCount}`;
       unwitnessedGeneration = false;
       bindResumeGoalTurn(turnId);
@@ -3393,6 +3404,11 @@
       // claiming server-side cancellation; later exact work can disprove it.
       if (stopRequestedAt) quietOutcome = { outcome: 'stopped' };
       let result = quietOutcome || endOutcome(quietTurn || turn);
+      // A 404 can arrive after the first quiet sample captured a degraded DOM
+      // "completed" verdict. Partial prose cannot discharge the interrupted turn.
+      if (result.outcome === 'completed' && currentStreamGone()) {
+        result = quietOutcome = { outcome: 'unknown' };
+      }
       const settled = result.reason === 'thinking_failed' || quietFor >= TURN_SETTLE_MS;
       // `unknown` means exactly "nothing proves the turn ended". A real
       // answer/error/interrupt closes after the settle window, and ten minutes of genuine
@@ -5450,6 +5466,11 @@
           priorMessage?.conflicted || (localOwner && priorMessage?.owner && priorMessage.owner !== localOwner && !steeredTransition)
         );
         let owner = ownerConflict ? '' : localOwner || (priorMessage && priorMessage.owner) || '';
+        // A final can first appear after a failed lifecycle was already recorded.
+        // Only its exact, nonconflicting turn owner may retire the transport fault.
+        if (exactTerminal && localOwner && owner === localOwner && localOwner === turnId &&
+            turn.conversationId === conversationId && !turn.conversationConflict &&
+            !approvalHolding() && currentStreamGone()) streamGone = null;
         // Ownership may strengthen after an earlier scan saw the message before its DOM turn
         // was bound. It may never weaken merely because a concurrent later scan has no local
         // claim: that was the 2026-08-31 final-without-turnId race. A contradictory positive
@@ -13578,7 +13599,7 @@
     if (typeof data.id !== 'string' || data.id.length > 100 || typeof data.conversationId !== 'string' ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.conversationId)) return;
     if (data.type === 'cos-resume-request') {
-      if (!generating || !turnId || stopRequestedAt || data.conversationId !== conversationId ||
+      if ((!generating && !currentStreamGone()) || !turnId || stopRequestedAt || data.conversationId !== conversationId ||
           CLF_DOM.conversationId() !== conversationId) return;
       const questionId = latestQuestionId();
       if (!questionId || questionId !== openedUserMessageId) return;
@@ -13590,14 +13611,14 @@
     pendingResumes.delete(data.id);
     if (!owner || owner.conversationId !== data.conversationId ||
         owner.conversationId !== conversationId || CLF_DOM.conversationId() !== conversationId ||
-        owner.epoch !== epoch || owner.turnId !== turnId || !generating || stopRequestedAt ||
+        owner.epoch !== epoch || owner.turnId !== turnId || stopRequestedAt ||
         owner.questionId !== latestQuestionId()) return;
     if (data.status === 200 && data.streamOpened === true) {
       resumedOrder = Math.max(resumedOrder, owner.order);
       if (streamGone && streamGone.order <= owner.order) streamGone = null;
       return;
     }
-    if (data.status !== 404 || owner.order < resumedOrder || currentStreamGone()) return;
+    if (!generating || data.status !== 404 || owner.order < resumedOrder || currentStreamGone()) return;
     const native = fiberTurnFor(generationTurn());
     if (native?.endMessageId) return;
     streamGone = owner;
