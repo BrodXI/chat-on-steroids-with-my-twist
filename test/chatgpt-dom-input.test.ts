@@ -594,6 +594,30 @@ describe('native Project entry readiness', () => {
     expect(failure).toHaveBeenCalledWith(expect.stringMatching(/^transition-timeout:last=source-route/));
   });
 
+  it('bounds Project navigation even when the provider alternates between source and home', async () => {
+    const link = sourceLink();
+    box.textContent = '';
+    let clicks = 0;
+    link.addEventListener('click', event => {
+      event.preventDefault(); clicks++;
+      dom.reconfigure({ url: projectUrl });
+      box.remove();
+    });
+    const failure = vi.fn();
+    let settled: boolean | null = null;
+    const entered = api.enterProject(entry, undefined, failure).then(result => { settled = result; return result; });
+    // Each route previously renewed the opposite phase's deadline.
+    for (let i = 0; i < 14; i++) {
+      dom.reconfigure({ url: i % 2 === 0 ? `https://chatgpt.com/c/${entry.sourceConversationId}` : projectUrl });
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(settled).toBe(false);
+    expect(await entered).toBe(false);
+    expect(failure).toHaveBeenCalledTimes(1);
+    expect(failure).toHaveBeenCalledWith(expect.stringMatching(/^transition-timeout:last=/));
+    expect(clicks).toBe(1);
+  });
+
   it('reports a Project route whose editor never becomes ready after the one click', async () => {
     const link = sourceLink();
     box.textContent = '';

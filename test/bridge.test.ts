@@ -3733,6 +3733,30 @@ describe('automatic compaction', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('ends an emergency resume after exhausted pre-dispatch openings and retains the handoff', async () => {
+    vi.useFakeTimers();
+    try {
+      await pair();
+      const from = randomUUID();
+      const session = await createSession({ conversationId: from });
+      const { markEmergencyContinuationNow } = await import('../src/main/session/continuation.js');
+      const entry = await openContinuationNow(session.id, from, true);
+      expect(await markEmergencyContinuationNow(entry.token, null)).not.toBeNull();
+      expect(await attachSummary(entry.token, SAMPLE_BRIEF)).not.toBeNull();
+      const saved = (await getSession(session.id))!.lastHandoffId;
+      expect(saved).toBeTruthy();
+      setBrowserOpener(async () => { throw new Error('replacement never opened'); });
+      for (let pass = 0; pass < 16 && continuationForSession(session.id); pass++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await sweepStaleSwarm(Date.now());
+        await flushDurable();
+      }
+      expect(continuationForSession(session.id)).toBeNull();
+      expect(continuationByToken(entry.token)?.state ?? 'aborted').toBe('aborted');
+      expect((await getSession(session.id))).toMatchObject({ conversationId: from, lastHandoffId: saved });
+    } finally { vi.useRealTimers(); }
+  });
+
   // CodeRabbit on #2336: the saved-summary fallback runs once per ticket and marks it tried even when it refuses, so the
   // release of a Normal chat must not wait behind that mark. A chat that was blocked when the opening pickups ran (the
   // person's block keeps the chat as it is) is released by a later hourly pass once the block is lifted.
