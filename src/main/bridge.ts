@@ -6687,6 +6687,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         // regions). Nothing was sent and the brief is fine: an automatic Compact & Resume keeps it, and
         // the next opening pickup opens the replacement chat again, instead of writing a new brief later.
         logInfo(`bridge: ${specKey(command.spec)} — ChatGPT did not open the source Project in time (${projectEntryDetail}); the brief is kept and the new chat is opened again at the next pickup`);
+        markRetryingOpening(command.spec.token);
+        logInfo(`bridge: ${specKey(command.spec)} — the job is reported as retrying until the next opening pickup`);
         receipt = {
           id,
           client: client || command.owner,
@@ -7908,6 +7910,11 @@ export type ResumeStage =
   /** ChatGPT was asked for the brief and has not finished writing it yet. */
   | 'handoff-pending'
   | 'opening'
+  /**
+   * The brief is saved and ChatGPT could not open the source Project in time: nothing was sent, and the
+   * ticket opens the new chat again at its next pickup (`nextTryAt`).
+   */
+  | 'retrying'
   | 'waiting-for-browser'
   | 'done'
   | 'failed';
@@ -7930,6 +7937,8 @@ export interface ResumeJobView {
   automatic: boolean;
   /** True while the button must stay disabled. */
   busy: boolean;
+  /** While `retrying`: when the next opening pickup is due, or null when that is unknown or already due. */
+  nextTryAt: number | null;
   handoffId: string | null;
   sourceSend: {
     state: ContinuationSendState;
@@ -7943,7 +7952,17 @@ export interface ResumeJobView {
   error: string | null;
 }
 
-const RUNNING_STAGES = new Set<ResumeStage>(['handoff-pending', 'opening', 'waiting-for-browser']);
+const RUNNING_STAGES = new Set<ResumeStage>(['handoff-pending', 'opening', 'retrying', 'waiting-for-browser']);
+/** Tokens of automatic tickets whose Project entry failed and that wait for their next opening pickup. */
+const retryingOpenings = new Set<string>();
+const RETRYING_OPENINGS_CAP = 50;
+function markRetryingOpening(token: string): void {
+  retryingOpenings.delete(token);
+  retryingOpenings.add(token);
+  while (retryingOpenings.size > RETRYING_OPENINGS_CAP) retryingOpenings.delete(retryingOpenings.values().next().value!);
+}
+export { markRetryingOpening as markRetryingOpeningForTests };
+export const retryingOpeningCountForTests = (): number => retryingOpenings.size;
 
 /**
  * The token of the last continuation opened for a session.
@@ -7968,6 +7987,22 @@ function resumeCommandFor(sessionId: string, token: string | undefined): Command
   return commands.find(({ spec }) => spec.type === 'resume' && spec.sessionId === sessionId && spec.token === token);
 }
 
+/**
+ * When the ticket next queues an opening pickup, or null when that is unknown or due. Only the opening
+ * phase's own watch counts: a watch left from an earlier phase says nothing about it. After the last quick
+ * pickup the sweep queues nothing at `nextAt` but moves the deadline to the hourly cadence (see
+ * inspectOwedCompactions), so the forecast is that later deadline.
+ */
+function nextOpeningTryAt(entry: ContinuationView): number | null {
+  const watch = compactionWatch.get(entry.from);
+  if (!watch || watch.token !== entry.token || watch.phase !== 'opening') return null;
+  const schedule = COMPACTION_PICKUPS.opening;
+  const at = entry.automatic && watch.attempts >= schedule.attempts
+    ? watch.nextAt + AUTOMATIC_OPENING_SLOW_MS - schedule.every
+    : watch.nextAt;
+  return at > Date.now() ? at : null;
+}
+
 /** The job for a session, if there is one worth telling the page about. */
 export function resumeJobFor(sessionId: string): ResumeJobView | null {
   const token = sessionTokens.get(sessionId);
@@ -7983,7 +8018,11 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
           ? 'handoff-pending'
           : command && !isLeased(command) && !openInBrowser
             ? 'waiting-for-browser'
-            : 'opening';
+            : !command && retryingOpenings.has(entry.token)
+              ? 'retrying'
+              : 'opening';
+  if (stage === 'done' || stage === 'failed') retryingOpenings.delete(entry.token);
+  const nextTryAt = stage === 'retrying' ? nextOpeningTryAt(entry) : null;
   return {
     sessionId,
     token: entry.token,
@@ -7991,6 +8030,7 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
     startedAt: entry.openedAt,
     automatic: entry.automatic,
     busy: RUNNING_STAGES.has(stage),
+    nextTryAt,
     handoffId: entry.handoffId,
     sourceSend: entry.sourceSend,
     destinationSend: entry.destinationSend,
@@ -14242,6 +14282,7 @@ export function resetBridgeForTests(): void {
   refusalNoticedAt.clear();
   pickupWatch.clear();
   compactionWatch.clear();
+  retryingOpenings.clear();
   emergencyBuilds.clear();
   // Re-armed rather than cleared: the seam stands in for a process that has just started
   // serving, which is exactly what the fence measures. Clearing it would leave the watchdog
