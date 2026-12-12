@@ -52,6 +52,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { isProModel } from '../../shared/chat-models.js';
+import { MAX_COMPACT_FOCUS_CHARS } from '../../shared/handoff.js';
 import { continuationMarkerOf, isReasoningEffort, type Handoff, type ReasoningEffort } from '../../shared/session.js';
 import { logInfo, logWarn } from '../logger.js';
 import {
@@ -65,7 +66,7 @@ import {
 } from '../agents.js';
 import { clearChatWorkspace, moveChatWorkspace, workspaceForChat } from '../workspace.js';
 import { clearGoalObjective, clearGoalSwitch, goalObjectiveFor, goalSwitchFor, moveGoalObjective, moveGoalSwitch, retireGoalDraftsFor } from '../goal.js';
-import { writeDurableNow, writeDurableSoon } from '../durable.js';
+import { writeDurableNow, writeDurableSnapshotSoon } from '../durable.js';
 import { retireCompactedSchedule } from '../scheduled-runs.js';
 import { retireUnsentCompactedScheduledInputs } from './input.js';
 import { handoffContinuationId, handoffMatchesContinuation, prepareHandoff, resumeBootstrapMatches } from './handoff.js';
@@ -202,6 +203,12 @@ export function normalizeProjectId(value: unknown): string | null {
   return /^g-p-[0-9a-f]{32}$/.test(candidate) ? candidate : null;
 }
 
+export function normalizeCompactionFocus(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, MAX_COMPACT_FOCUS_CHARS) : null;
+}
+
 type RequestedModel = { model: string; reasoningEffort: ReasoningEffort | null };
 
 function requestedModel(value: unknown): RequestedModel | null {
@@ -271,6 +278,8 @@ interface Continuation {
    * restarted -- and by then the tab that knew the Project may be gone.
    */
   project: string | null;
+  /** Optional one-off focus instruction supplied for this compaction (`/compact <focus>`). */
+  focus: string | null;
   sourceSend: ContinuationSendCheckpoint;
   destinationSend: ContinuationDestinationCheckpoint;
   error: string | null;
@@ -303,6 +312,8 @@ interface ContinuationRecord {
   askedAt?: number | null;
   /** Absent in records written before Project affinity was carried; null means the site root. */
   project?: string | null;
+  /** Absent in records written before per-compaction focus existed. */
+  focus?: string | null;
   state: ContinuationState;
   summary: string;
   handoffId: string | null;
@@ -336,6 +347,7 @@ function durableRecord(entry: Continuation): ContinuationRecord {
     ...(entry.emergency ? { emergency: true as const } : {}),
     askedAt: entry.askedAt,
     project: entry.project,
+    focus: entry.focus,
     state: entry.state,
     summary: entry.summary.slice(0, 512 * 1024),
     handoffId: entry.handoffId,
@@ -368,11 +380,20 @@ export function snapshotContinuations(): ContinuationSnapshot {
 }
 
 function changed(): void {
-  writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
+  writeDurableSnapshotSoon(CONTINUATIONS_STATE, snapshotContinuations);
+}
+
+// Checkpoint locks serialize each token; the WAL contains every token. Build
+// and persist each whole-file generation only after its predecessor publishes.
+let walTail: Promise<unknown> = Promise.resolve();
+function serializeWal<T>(work: () => Promise<T>): Promise<T> {
+  const next = walTail.then(work, work);
+  walTail = next.catch(() => undefined);
+  return next;
 }
 
 async function changedNow(): Promise<void> {
-  await writeDurableNow(CONTINUATIONS_STATE, snapshotContinuations());
+  await serializeWal(() => writeDurableNow(CONTINUATIONS_STATE, snapshotContinuations()));
 }
 
 function publishRecord(entry: Continuation, record: ContinuationRecord): void {
@@ -382,6 +403,7 @@ function publishRecord(entry: Continuation, record: ContinuationRecord): void {
   if (record.state === 'committed' || record.state === 'aborted') endResumeClaim(entry.token);
   entry.to = record.to;
   entry.project = normalizeProjectId(record.project);
+  entry.focus = normalizeCompactionFocus(record.focus);
   entry.requestedModel = requestedModel(record.requestedModel);
   // Never let a durable read move the deadline backwards: a snapshot written before this field
   // existed reports nothing, and reading that as "last touched when it opened" would expire a
@@ -412,26 +434,30 @@ async function transitionNow(
   entry: Continuation,
   derive: (current: ContinuationRecord) => ContinuationRecord
 ): Promise<ContinuationRecord> {
-  const current = durableRecord(entry);
-  const next = derive(current);
-  // Any semantic transition is forward progress, so it renews the waiting deadline. Without this
-  // the stamp would only ever be set at open and the manual clock would be back to counting from
-  // there — the same bug in a new field.
-  if (JSON.stringify(next) !== JSON.stringify(current)) next.touchedAt = Date.now();
-  try {
-    // Persist the proposed semantic state before publishing it into the live transaction.
-    // If the durable boundary rejects, callers still see the previous state and can retry or
-    // abort safely instead of inheriting a half-published `committing`/handoff transition.
-    await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, next));
-  } catch (err) {
-    // writeDurableNow deliberately preserves a failed generation for retry. This staged
-    // transaction rejected that generation, so supersede it with the still-authoritative
-    // current snapshot before a background retry can publish a transition we never accepted.
-    writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
-    throw err;
-  }
-  publishRecord(entry, next);
-  return next;
+  return serializeWal(async () => {
+    const current = durableRecord(entry);
+    const next = derive(current);
+    // Any semantic transition is forward progress, so it renews the waiting deadline. Without this
+    // the stamp would only ever be set at open and the manual clock would be back to counting from
+    // there — the same bug in a new field.
+    if (JSON.stringify(next) !== JSON.stringify(current)) next.touchedAt = Date.now();
+    try {
+      // Persist the proposed semantic state before publishing it into the live transaction.
+      // If the durable boundary rejects, callers still see the previous state and can retry or
+      // abort safely instead of inheriting a half-published `committing`/handoff transition.
+      await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, next), {
+        onPersisted: () => publishRecord(entry, next)
+      });
+    } catch (err) {
+      // writeDurableNow deliberately preserves a failed generation for retry. This staged
+      // transaction rejected that generation, so supersede it with the still-authoritative
+      // current snapshot before a background retry can publish a transition we never accepted.
+      changed();
+      throw err;
+    }
+    publishRecord(entry, next);
+    return next;
+  });
 }
 
 export type ContinuationCommitResult =
@@ -475,6 +501,8 @@ export interface ContinuationView {
   askedAt: number | null;
   /** The Project the replacement chat belongs in, or null for the site root. */
   project: string | null;
+  /** Optional one-off focus instruction for this compaction, or null. */
+  focus: string | null;
   sourceSend: ContinuationSendCheckpoint;
   destinationSend: ContinuationDestinationCheckpoint;
 }
@@ -494,6 +522,7 @@ const view = (entry: Continuation): ContinuationView => ({
   ...(entry.emergency ? { emergency: true as const } : {}),
   askedAt: entry.askedAt,
   project: entry.project,
+  focus: entry.focus,
   sourceSend: { ...entry.sourceSend },
   destinationSend: { ...entry.destinationSend }
 });
@@ -790,7 +819,13 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
  * one already running. That is deliberate — the previous design let each press become its
  * own handoff and its own fresh tab.
  */
-function makeContinuation(sessionId: string, fromConversationId: string, automatic: boolean, project: string | null): Continuation {
+function makeContinuation(
+  sessionId: string,
+  fromConversationId: string,
+  automatic: boolean,
+  project: string | null,
+  focus: string | null = null
+): Continuation {
   return {
     requestedModel: null,
     sourceTurnId: null,
@@ -798,6 +833,7 @@ function makeContinuation(sessionId: string, fromConversationId: string, automat
     sessionId,
     from: fromConversationId,
     project,
+    focus,
     openedAt: Date.now(),
     touchedAt: Date.now(),
     sourceProgress: 0,
@@ -822,6 +858,7 @@ export async function openContinuationNow(
   fromConversationId: string,
   automatic = false,
   project: string | null = null,
+  focus: string | null | boolean = null,
   emergency = false
 ): Promise<ContinuationView> {
   sweep();
@@ -833,8 +870,8 @@ export async function openContinuationNow(
   const work = (async (): Promise<ContinuationView> => {
     const again = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
     if (again) return view(again);
-    const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project));
-    if (emergency) {
+    const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project), normalizeCompactionFocus(focus));
+    if (emergency || focus === true) {
       entry.emergency = true;
       // The same no-source-send checkpoint as reopening a saved summary. No provider
       // message id is invented, and the explicit emergency flag survives restart.
@@ -847,14 +884,18 @@ export async function openContinuationNow(
       entry.requestedModel = requestedModel(source.selectedModel);
     }
     try {
-      await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, durableRecord(entry)));
+      await serializeWal(async () => {
+        await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, durableRecord(entry)), {
+          onPersisted: () => byToken.set(entry.token, entry)
+        });
+        byToken.set(entry.token, entry);
+      });
     } catch (err) {
       // Rejecting the staged open must supersede durable.ts's retained failed generation,
       // otherwise its retry could resurrect a token the bridge never returned to the page.
-      writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
+      changed();
       throw err;
     }
-    byToken.set(entry.token, entry);
     beginPrimeTransfer(fromConversationId);
     logInfo(`continuation ${entry.token.slice(0, 8)} durably opened for session ${sessionId} in chat ${fromConversationId}`);
     return view(entry);
@@ -941,12 +982,14 @@ export async function dispatchContinuationSourceSendNow(token: string, before?: 
     const entry = byToken.get(token);
     if (!entry || !isOpen(entry) || entry.state !== 'awaiting-summary') return false;
     if (entry.sourceSend.state !== 'attempted-unresolved') return false;
+    const dispatchedAt = Date.now();
     await transitionNow(entry, (current) => ({
       ...current,
+      askedAt: current.askedAt ?? dispatchedAt,
       sourceSend: {
         state: 'dispatched-unresolved', messageId: null,
         before: typeof before === 'string' && before ? before.slice(0, 200) : null,
-        dispatchedAt: Date.now()
+        dispatchedAt
       }
     }));
     return true;
@@ -1919,6 +1962,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       to: typeof raw.to === 'string' && raw.to ? raw.to : null,
       openedAt: raw.openedAt,
       project: normalizeProjectId(raw.project),
+      focus: normalizeCompactionFocus(raw.focus),
       // Older snapshots have no touch stamp; the open time is the honest floor for them.
       sourceProgress: Number.isSafeInteger(raw.sourceProgress) && raw.sourceProgress! >= 0 && raw.sourceProgress! <= 4_000_000 ? raw.sourceProgress! : 0,
       touchedAt: Number.isFinite(raw.touchedAt) && raw.touchedAt! >= raw.openedAt && raw.touchedAt! <= now ? Number(raw.touchedAt) : raw.openedAt,
