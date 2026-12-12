@@ -3068,14 +3068,19 @@ through a debugger. This fixture is not signed-in ChatGPT or installed-runtime a
 
 Chrome 125+ grants the companion required `debugger`, `tabs` and HTTP(S) host access. The app
 adds no per-tab approval UI: existing screen/control settings govern observation/input and
-Read-only still masks mutation. Only an explicit `browser_tabs new` creates a tab; listing or
-attaching never activates one. A soft blue edge glow, without a hard border or text badge,
+Read-only still masks mutation. Explicit `browser_tabs new` creates a background tab in the
+conversation's owned window when available; `browser_tabs new_window` requests a separate normal,
+unfocused window in the same browser profile. Listing or attaching never activates one. A soft blue edge glow, without a hard border or text badge,
 identifies an attached tab; release removes the
 indicator and debugger without closing the page. Chrome's own permission/debugger UI remains.
 New tabs begin at their requested URL through `tabs.create`; debugger acquisition no longer
 precedes that navigation on a temporary `about:blank` page. Creation and attachment have separate
 receipts: `created: true` survives an `attachmentError`, retaining the same tab handle for inspection
-or deliberate attachment. A known attachment limit fails before creating a tab. The existing
+or deliberate attachment. New-window creation likewise retains its creation receipt independently
+of attachment. Only a single exact unclaimed tab in the returned window receipt may be attached;
+never guess from a later tab query. An unresolved receipt says to list tabs without repeating
+creation. Live write permission and the returned window are checked again before debugger
+acquisition. A known attachment limit fails before creating a tab. The existing
 bounded readiness wait observes document commit, not completion of every subresource, and releases
 its listeners on closure. It never opens a replacement. Chrome answers no `Page.enable` on a tab it
 discarded (`status: unloaded` or `discarded: true`, #1568), so an explicit attach first reloads that
@@ -3091,7 +3096,7 @@ foreground behavior and are not a browser-tool fallback.
 
 `mcp/tools-browser.ts` registers eight Desktop tools through the normal kernel, including code
 mode and recording. Screen permits list/attach/release, snapshots, screenshots and diagnostics;
-control permits new/close/navigation/input and page JavaScript. Execution retains exact durable
+control permits new/new_window/close/navigation/input and page JavaScript. Execution retains exact durable
 session ownership, or a permitted `request:<id>` while exact attribution is pending. Only truly
 headerless calls use the legacy anonymous principal. At claim, the paired bridge resolves the
 browser's bounded held-request hints through the canonical correlation index. Only request
@@ -3099,6 +3104,12 @@ principals proved to belong to the current durable session become aliases, inclu
 Compact & Resume. Unknown requests and anonymous leases cannot be adopted by guessing. Live
 policy and caller attachment are checked at handout and before page input, including late proof.
 Active executor/orchestration pages are protected from competing browser actions.
+
+`browser_tabs` list accepts optional `ownedOnly:true`. The extension uses its existing lease
+predicate, including only exact proved request aliases, before title/URL filtering and pagination.
+It rechecks read permission after querying tabs. The broker refuses anonymous principals and
+unconfirmed scoped replies from older extensions or replies containing foreign-owned rows.
+Ordinary lists and inspection permissions are unchanged; this is not browser-profile isolation.
 
 `browser_snapshot` can review any chosen HTTP(S) tab without acquiring a debugger, including
 active ChatGPT pages and tabs attached by another caller. This fixed isolated-world reader returns
