@@ -1143,7 +1143,11 @@ export interface AgentInfo {
  * on that call would drop a message the model never saw. `offeredOnFinish` narrows the
  * one place where that is unrecoverable rather than merely annoying.
  */
+export type WorkerReportKind = 'progress' | 'checkpoint' | 'blocker';
+
 export interface AgentMessage {
+  /** Optional typed worker report, delivered through the normal prime inbox. */
+  workerReport?: { id: string; kind: WorkerReportKind };
   id: string;
   from: string;
   to: string;

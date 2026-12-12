@@ -135,6 +135,8 @@ import {
   requestWorkerRevivals,
   statusForCaller,
   agentMessageReceipt,
+  stageWorkerReport,
+  workerReportStatus,
   stageFinishAgent,
   stageMessages,
   stagePrimeMessage,
@@ -1267,7 +1269,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
 // ---------------------------------------------------------------------------
 
 /**
- * One tool, five actions, registered only while multi-agent mode is on. Fresh installs enable
+ * One tool, eight actions, registered only while multi-agent mode is on. Fresh installs enable
  * it; existing configs keep their stored choice, so a user who has it off never sees this schema.
  *
  * Caller identity comes from transport/page evidence, never model arguments. When permitted,
@@ -1287,10 +1289,11 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
       description:
         'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
         'message: prime↔worker. Reports accompany tool results; idle primes are not restarted. ' +
-        'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: retained delivery evidence. finish: records a report, normally sleeps.',
+        'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. finish: records a report, normally sleeps.',
       inputSchema: z.object({
-        action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt']).describe('What to do.'),
+        action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt', 'report', 'checkpoint', 'blocker']).describe('What to do.'),
         receipt_id: z.string().regex(/^[0-9a-f]{8}$/).optional().describe('receipt: same-family message ID.'),
+        report_id: z.string().max(46).optional().describe('report/checkpoint/blocker: assignment UUID:sequence from status.'),
         run_id: z.string().uuid().optional().describe('Select your returned worker family when status lists several; never grants another caller’s workers.'),
         context: z
           .string()
@@ -1315,13 +1318,13 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
                 .max(80)
                 .optional()
                 .describe(
-                  'Only for a model the user asked for; app settings supply the default. An exact account-observed model id or provider alias. Invalid overrides return observed ids before opening; the browser checks availability before Send.'
+                  'User-requested model; app settings default. Account-observed id or alias; invalid choices return observed ids before opening. Availability checked before Send.'
                 ),
               reasoning_effort: z
                 .enum(REASONING_EFFORTS)
                 .optional()
                 .describe(
-                  'Only for an effort the user asked for; app settings supply the default. Selects reasoning only, never a model.'
+                  'User-requested reasoning only; app settings default. No model change.'
                 )
             }).strict()
           )
@@ -1357,7 +1360,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           .max(36)
           .optional()
           .describe('message: existing prime run id; prime-only, no worker/status access.'),
-        text: z.string().min(1).max(4000).optional().describe('message: what to say.'),
+        text: z.string().min(1).max(4000).optional().describe('message/report text.'),
         result: z
           .string()
           .min(1)
@@ -1368,19 +1371,22 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           )
       })
       .superRefine((input, ctx) => {
-        const reject = (field: 'context' | 'workers' | 'messages' | 'to' | 'target_run_id' | 'text' | 'result' | 'receipt_id', message: string): void => {
+        const reject = (field: 'context' | 'workers' | 'messages' | 'to' | 'target_run_id' | 'text' | 'result' | 'receipt_id' | 'report_id', message: string): void => {
           if (input[field] !== undefined) ctx.addIssue({ code: 'custom', path: [field], message });
         };
         if (input.action !== 'spawn') {
           reject('context', 'context is only valid with action=spawn');
           reject('workers', 'workers is only valid with action=spawn');
         }
+        const reporting = input.action === 'report' || input.action === 'checkpoint' || input.action === 'blocker';
         if (input.action !== 'message') {
           reject('messages', 'messages is only valid with action=message');
           reject('to', 'to is only valid with action=message');
           reject('target_run_id', 'target_run_id is only valid with action=message');
-          reject('text', 'text is only valid with action=message');
+          if (!reporting) reject('text', 'text is only valid with message/report/checkpoint/blocker');
         }
+        if (!reporting) reject('report_id', 'report_id is only valid with report/checkpoint/blocker');
+        else if (!input.report_id || !input.text) ctx.addIssue({ code: 'custom', path: ['report_id'], message: 'report/checkpoint/blocker requires report_id and text' });
         if (input.action !== 'finish') reject('result', 'result is only valid with action=finish');
         if (input.action !== 'receipt') reject('receipt_id', 'receipt_id is only valid with action=receipt');
         else if (!input.receipt_id) ctx.addIssue({ code: 'custom', path: ['receipt_id'], message: 'receipt requires receipt_id' });
@@ -1558,6 +1564,25 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           };
         }
 
+        if (input.action === 'report' || input.action === 'checkpoint' || input.action === 'blocker') {
+          if (!input.report_id || !input.text) return fail('Report requires report_id and text.');
+          const caller = await callerNow(startedAt, { runId: input.run_id, member: true });
+          const kind = input.action === 'report' ? 'progress' : input.action;
+          const staged = stageWorkerReport(caller, kind, input.report_id, input.text);
+          if (!staged.repeat) {
+            await acceptAgentMutation(staged, 'The report acceptance failed. Retry the same report_id and text.',
+              'The worker assignment changed during report acceptance.');
+            if (staged.message) await recordAgentMessage(staged.message, 'sent', caller.conversationId);
+          }
+          if (currentCall()) currentCall()!.caller.runId = staged.runId;
+          return {
+            content: [{ type: 'text' as const, text: staged.repeat
+              ? 'This report was already accepted; nothing was requeued.'
+              : 'Report accepted in the prime inbox. This does not confirm delivery; the worker remains active.' }],
+            structuredContent: { action: input.action, report_id: input.report_id, message_id: staged.messageId, repeat: staged.repeat }
+          };
+        }
+
         if (input.action === 'finish') {
           if (!input.result) {
             return fail(
@@ -1612,6 +1637,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
         const status = statusForCaller(caller);
         const me = status.self;
         const state = status.state;
+        const reports = workerReportStatus(caller);
         const providerSessionOwner = !caller.conversationId && validProviderSessionKey(caller.providerSessionKey);
         const providerSessionNotice = providerSessionOwner
           ? '\n\nIdentity: provider session. CoS can manage this worker family and return reports through MCP in this same session, but it has no ChatGPT conversation ID or transcript access.'
@@ -1659,6 +1685,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
               type: 'text' as const,
               text:
                 `You are ${me.id}.\n` +
+                (me.id !== PRIME_ID && reports[0] ? `Next report_id: ${reports[0].assignment_id}:${reports[0].next_sequence}\n` : '') +
                 state.agents
                   .map(
                     (info) =>
@@ -1701,6 +1728,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
             self: me.id,
             ...(providerSessionOwner ? { identity_mode: 'provider-session', conversation_id_available: false } : {}),
             free_worker_slots: slots,
+            reports,
             ...(families.length > 1 ? { available_runs: families } : {}),
             agents: state.agents.map((info) => ({
               id: info.id,

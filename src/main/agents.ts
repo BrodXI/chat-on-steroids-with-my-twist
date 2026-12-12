@@ -13,8 +13,8 @@
  * workers that prove they were still running remain recognized even above the current limit.
  */
 
-import { randomUUID } from 'node:crypto';
-import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState } from '../shared/session.js';
+import { createHash, randomUUID } from 'node:crypto';
+import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState, WorkerReportKind } from '../shared/session.js';
 import { REASONING_EFFORTS, isReasoningEffort } from '../shared/session.js';
 import { getConfig } from './config.js';
 import { setWorkerSlotSource, workerSlotsRefusal } from './chats-at-once.js';
@@ -315,8 +315,42 @@ type AcknowledgedReceipt = Pick<AgentMessage, 'id' | 'from' | 'to' | 'time' | 'o
   ackedAt: number;
 };
 
+interface WorkerReportCursor {
+  id: string;
+  kind: WorkerReportKind;
+  sequence: number;
+  messageId: string;
+  time: number;
+  digest: string;
+}
+
+interface WorkerCheckpoint {
+  id: string;
+  messageId: string;
+  time: number;
+  text: string;
+}
+
+interface WorkerReportState {
+  assignmentId: string;
+  last: WorkerReportCursor | null;
+  checkpoint: WorkerCheckpoint | null;
+}
+
+interface WorkerReportPlan {
+  id: string;
+  kind: WorkerReportKind;
+  sequence: number;
+  digest: string;
+  body: string;
+}
+
 interface Agent {
   info: AgentInfo;
+  reportState?: WorkerReportState;
+  /** Projections of the existing message/wake acceptance transaction, not another queue. */
+  stagedReportState?: WorkerReportState;
+  stagedAssignmentState?: WorkerReportState;
   queue: AgentMessage[];
   /** Only the owning prime stores this family's bounded, non-routing evidence. */
   acknowledgedReceipts?: AcknowledgedReceipt[];
@@ -1570,6 +1604,7 @@ export function identify(caller: Caller): AgentInfo {
 const briefFor = workerBrief;
 function makeWorker(id: string, label: string, task: string, model: string | null, reasoningEffort: ReasoningEffort | null): Agent {
   return {
+    reportState: newWorkerReportState(),
     info: {
       id,
       role: 'worker',
@@ -2760,7 +2795,7 @@ export function stageMessages(
   caller: Caller,
   items: ReadonlyArray<{ to: string; text: string; label?: string }>,
   /** `review`: the app's next-step brief to its Goal step reviewer (#1832), which may be long. */
-  options: { review?: boolean } = {}
+  options: { review?: boolean; workerReport?: WorkerReportPlan } = {}
 ): StagedAgentMessages {
   caller = exactCaller(caller);
   requireFamilySelection(caller);
@@ -2783,7 +2818,7 @@ export function stageMessages(
     }
   }
   try {
-    return stageMessagesActive(caller, items, resumedDormant, options.review === true);
+    return stageMessagesActive(caller, items, resumedDormant, options.review === true, options.workerReport);
   } catch (error) {
     if (resumedDormant) parkRun(run, 'a dormant-owner message was rejected before any worker was woken');
     throw error;
@@ -2794,7 +2829,8 @@ function stageMessagesActive(
   caller: Caller,
   items: ReadonlyArray<{ to: string; text: string; label?: string }>,
   resumedDormant: boolean,
-  review = false
+  review = false,
+  workerReport?: WorkerReportPlan
 ): StagedAgentMessages {
   const run = runForCaller(caller);
   const from = requireMember(caller);
@@ -2813,6 +2849,10 @@ function stageMessagesActive(
     );
   }
 
+  if (workerReport && (from.info.role !== 'worker' || !from.reportState ||
+      from.stagedReportState || from.stagedAssignmentState || items.length !== 1 || items[0]?.to !== PRIME_ID)) {
+    throw new AgentError('REPORT_IN_PROGRESS: worker report cannot be staged in this assignment.');
+  }
   const planned: Array<{ to: Agent; message: AgentMessage }> = [];
   const perRecipient = new Map<string, number>();
   /** Sleeping recipients this batch is about to wake, and therefore about to take a slot for. */
@@ -2871,6 +2911,9 @@ function stageMessagesActive(
       );
     }
     if (to.info.state === 'sleeping') {
+      if (to.stagedReportState || to.stagedAssignmentState) {
+        throw new AgentError('REPORT_IN_PROGRESS: the worker assignment or report is still being accepted.');
+      }
       if (to.info.silenceParked && !to.info.revivable) {
         throw new AgentError(
           `${toId} is context-limited and its previous turn is still unresolved${where}. Nothing was sent. Spawn a new worker for new work.`
@@ -2916,9 +2959,13 @@ function stageMessagesActive(
     const already = perRecipient.get(to.info.id) ?? 0;
     assertRoom(to, already + 1);
     perRecipient.set(to.info.id, already + 1);
-    planned.push({ to, message: newMessage(from.info.id, to.info.id, trimmed) });
+    const message = newMessage(from.info.id, to.info.id, trimmed);
+    if (workerReport) message.workerReport = { id: workerReport.id, kind: workerReport.kind };
+    planned.push({ to, message });
   }
 
+  const reportProjection = workerReport
+    ? projectWorkerReport(from.reportState!, workerReport, planned[0]!.message) : undefined;
   for (const { to, message } of planned) {
     unpublishedMessages.add(message);
     enqueue(to, message);
@@ -2926,6 +2973,7 @@ function stageMessagesActive(
   // Reservation is part of the same all-or-nothing plan as the queue entries: every check
   // above has passed by now, so no recipient can still turn out to be unreachable.
   const previousAssignments = new Map([...reserved].map((agent) => [agent, beginRevival(agent, labels.get(agent))]));
+  if (reportProjection) from.stagedReportState = reportProjection;
   changed();
   const messages = planned.map(({ message }) => ({ ...message }));
   let settled = false;
@@ -2939,6 +2987,11 @@ function stageMessagesActive(
       settled = true;
       if (!run || !runProjectionStillOwned(run)) return;
       for (const { message } of planned) unpublishedMessages.delete(message);
+      if (reportProjection && from.stagedReportState === reportProjection) {
+        from.reportState = reportProjection;
+        delete from.stagedReportState;
+      }
+      for (const agent of reserved) settleWorkerAssignment(agent, true);
       // The app's next-step brief starts the reviewer's own limit again (#1832).
       if (review) for (const { to } of planned) if (to.info.reviewer === true) to.info.reviewAskedAt = Date.now();
       for (const recipient of recipients) recount(recipient);
@@ -2955,6 +3008,8 @@ function stageMessagesActive(
         const index = to.queue.indexOf(message);
         if (index >= 0) to.queue.splice(index, 1);
       }
+      if (reportProjection && from.stagedReportState === reportProjection) delete from.stagedReportState;
+      for (const agent of reserved) settleWorkerAssignment(agent, false);
       // The slot goes back with the message it was reserved for. A rejected write must not
       // leave a worker `waking` with nothing on its way to wake it.
       for (const agent of reserved) {
@@ -3111,6 +3166,145 @@ function parseAcknowledgedReceipt(raw: unknown, agents: Map<string, Agent>): Ack
       !((from === PRIME_ID && sender.info.role === 'prime' && recipient.info.role === 'worker') ||
         (to === PRIME_ID && recipient.info.role === 'prime' && sender.info.role === 'worker'))) return null;
   return { id, from, to, time, offeredAt, offers, ackedAt };
+}
+
+const MAX_WORKER_REPORT_CHARS = 3800;
+
+function workerReportIdParts(id: unknown): { assignmentId: string; sequence: number } | null {
+  if (typeof id !== 'string') return null;
+  const parts = id.split(':');
+  const assignmentId = parts[0];
+  const sequence = parts[1];
+  if (parts.length !== 2 || !assignmentId || assignmentId !== assignmentId.toLowerCase() ||
+      !managedAllocationRunPattern.test(assignmentId) || !sequence || !/^[1-9][0-9]{0,8}$/.test(sequence)) return null;
+  return { assignmentId, sequence: Number(sequence) };
+}
+
+function isWorkerReportKind(kind: unknown): kind is WorkerReportKind {
+  return kind === 'progress' || kind === 'checkpoint' || kind === 'blocker';
+}
+
+function newWorkerReportState(checkpoint: WorkerCheckpoint | null = null): WorkerReportState {
+  return { assignmentId: randomUUID(), last: null, checkpoint };
+}
+
+function legacyWorkerReportState(info: AgentInfo): WorkerReportState {
+  // Stable upgrade identity even if the process exits before its first migration write.
+  const h = createHash('sha256').update(JSON.stringify([info.workerAllocationRunId ?? info.runId,
+    info.id, info.createdAt, info.conversationId])).digest('hex');
+  return { assignmentId: h.slice(0, 8) + '-' + h.slice(8, 12) + '-5' + h.slice(13, 16) +
+    '-8' + h.slice(17, 20) + '-' + h.slice(20, 32), last: null, checkpoint: null };
+}
+
+function copyWorkerReportState(state: WorkerReportState): WorkerReportState {
+  return { assignmentId: state.assignmentId, last: state.last ? { ...state.last } : null,
+    checkpoint: state.checkpoint ? { ...state.checkpoint } : null };
+}
+
+function parseWorkerReportState(raw: unknown): WorkerReportState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = raw as Partial<WorkerReportState>;
+  if (typeof row.assignmentId !== 'string' || row.assignmentId !== row.assignmentId.toLowerCase() ||
+      !managedAllocationRunPattern.test(row.assignmentId)) return null;
+  let last: WorkerReportCursor | null = null;
+  if (row.last !== null) {
+    const r = row.last;
+    const id = workerReportIdParts(r?.id);
+    if (!r || !id || id.assignmentId !== row.assignmentId || id.sequence !== r.sequence ||
+        !isWorkerReportKind(r.kind) || typeof r.messageId !== 'string' || !/^[0-9a-f]{8}$/.test(r.messageId) ||
+        !receiptTimestamp(r.time) || typeof r.digest !== 'string' || !/^[0-9a-f]{64}$/.test(r.digest)) return null;
+    last = { id: r.id, sequence: id.sequence, kind: r.kind, messageId: r.messageId, time: r.time, digest: r.digest };
+  }
+  const cp = row.checkpoint;
+  const cpId = workerReportIdParts(cp?.id);
+  const checkpoint = cp && cpId && typeof cp.messageId === 'string' && /^[0-9a-f]{8}$/.test(cp.messageId) &&
+    receiptTimestamp(cp.time) && typeof cp.text === 'string' && cp.text.length > 0 && cp.text.length <= MAX_WORKER_REPORT_CHARS &&
+    (cpId.assignmentId !== row.assignmentId || (last !== null && cpId.sequence <= last.sequence))
+    ? { id: cp.id, messageId: cp.messageId, time: cp.time, text: cp.text } : null;
+  return { assignmentId: row.assignmentId, last, checkpoint };
+}
+
+function projectWorkerReport(state: WorkerReportState, plan: WorkerReportPlan, message: AgentMessage): WorkerReportState {
+  return { assignmentId: state.assignmentId,
+    last: { id: plan.id, kind: plan.kind, sequence: plan.sequence, digest: plan.digest, messageId: message.id, time: message.time },
+    checkpoint: plan.kind === 'checkpoint'
+      ? { id: plan.id, messageId: message.id, time: message.time, text: plan.body } : state.checkpoint };
+}
+
+function settleWorkerAssignment(agent: Agent, accepted: boolean): void {
+  if (accepted && agent.stagedAssignmentState) agent.reportState = agent.stagedAssignmentState;
+  delete agent.stagedAssignmentState;
+}
+
+/** Exact caller-scoped progress/checkpoint state. The prime sees its family's metadata,
+ * and a worker only its own. Bound checkpoint previews; keep the full checkpoint for recovery. */
+export function workerReportStatus(input: Caller) {
+  const caller = exactCaller(input);
+  const status = statusForCaller(caller);
+  const family = selectedFamily(caller);
+  if (!status.self || !family) return [];
+  const self = status.self;
+  return [...family.agents.values()].filter(agent => !unpublishedAgents.has(agent) &&
+    agent.info.role === 'worker' && (self.id === PRIME_ID || self.id === agent.info.id))
+    .flatMap(agent => {
+      const state = agent.reportState;
+      if (!state) return [];
+      const last = state.last;
+      const checkpoint = state.checkpoint;
+      const max = self.id === agent.info.id ? MAX_WORKER_REPORT_CHARS : 300;
+      return [{
+        worker_id: agent.info.id, assignment_id: state.assignmentId,
+        next_sequence: (last?.sequence ?? 0) + 1,
+        last_report: last ? { id: last.id, kind: last.kind, message_id: last.messageId, time: last.time } : null,
+        checkpoint: checkpoint ? { id: checkpoint.id, message_id: checkpoint.messageId, time: checkpoint.time,
+          text: checkpoint.text.slice(0, max), truncated: checkpoint.text.length > max } : null
+      }];
+    });
+}
+
+/** One ordered report per assignment sequence; the existing inbox remains the delivery owner. */
+export function stageWorkerReport(input: Caller, kind: WorkerReportKind, id: string, text: string): {
+  runId: string; message: AgentMessage | null; messageId: string; repeat: boolean;
+  commit: () => boolean; rollback: () => void;
+} {
+  const caller = exactCaller(input);
+  requireFamilySelection(caller);
+  const status = statusForCaller(caller);
+  const family = selectedFamily(caller);
+  const agent = status.self && family?.agents.get(status.self.id);
+  if (!family || !agent || agent.info.role !== 'worker' || unpublishedAgents.has(agent) || !agent.reportState) {
+    throw new AgentError('Only an exact worker can submit its own report.');
+  }
+  if (agent.stagedReportState || agent.stagedAssignmentState) throw new AgentError('REPORT_IN_PROGRESS: retry after acceptance settles.');
+  const state = agent.reportState;
+  const parts = workerReportIdParts(id);
+  const body = typeof text === 'string' ? text.trim() : '';
+  if (!parts || !isWorkerReportKind(kind) || !body || body.length > MAX_WORKER_REPORT_CHARS) {
+    throw new AgentError('Report requires assignment UUID:sequence and 1–3800 characters of text.');
+  }
+  if (parts.assignmentId !== state.assignmentId) throw new AgentError('STALE_ASSIGNMENT: report id does not name the current assignment.');
+  const digest = createHash('sha256').update(JSON.stringify([kind, body])).digest('hex');
+  const last = state.last;
+  if (last && parts.sequence === last.sequence) {
+    if (last.id !== id || last.digest !== digest) throw new AgentError('REPORT_CONFLICT: this sequence already names different content.');
+    return { runId: familyKey(family), message: null, messageId: last.messageId, repeat: true,
+      commit: () => true, rollback: () => undefined };
+  }
+  if (parts.sequence !== (last?.sequence ?? 0) + 1) {
+    throw new AgentError('REPORT_SEQUENCE: use the next sequence from status. Older reports are not requeued.');
+  }
+  if (agent.info.state !== 'active' && agent.info.state !== 'detached') {
+    throw new AgentError('Only an active worker can submit a new report.');
+  }
+  const staged = stageMessages(caller, [{ to: PRIME_ID, text: '[' + agent.info.id + ' ' + kind + ' ' + id + ']\n' + body }],
+    { workerReport: { id, kind, sequence: parts.sequence, digest, body } });
+  const message = staged.messages[0]!;
+  return { runId: staged.runId, message, messageId: message.id, repeat: false,
+    commit: () => {
+      staged.commit();
+      return agent.reportState?.last?.id === id;
+    },
+    rollback: staged.rollback };
 }
 
 function appendAcknowledgedReceipts(
@@ -4034,6 +4228,11 @@ function beginRevival(agent: Agent, label?: string): WorkerAssignment {
     silenceRecoveryTurnId: agent.info.silenceRecoveryTurnId,
     silenceRecoveryRequestOriginMax: agent.info.silenceRecoveryRequestOriginMax
   };
+  // A completed assignment gets a new identity on accepted reuse. Ambiguous silence
+  // and same-turn recovery retain the prior identity. A refused wake never rotates it.
+  if (agent.info.result !== null && !agent.info.silenceParked) {
+    agent.stagedAssignmentState = newWorkerReportState(agent.reportState?.checkpoint ?? null);
+  }
   // The prime explicitly names new work; an omitted label preserves the existing name.
   // An old report must not masquerade as the result of the waking assignment. Keep that
   // report in the prime's existing inbox/history; status carries only a bounded task preview.
@@ -4090,6 +4289,7 @@ export function stageQueuedWorkerRevivals(ids: readonly string[], runId?: string
       agent.info.state !== 'sleeping' ||
       !agent.info.revivable ||
       !agent.info.conversationId ||
+      agent.stagedReportState || agent.stagedAssignmentState ||
       ceilingCrossed(agent.info)
     ) {
       continue;
@@ -4113,12 +4313,14 @@ export function stageQueuedWorkerRevivals(ids: readonly string[], runId?: string
     commit: () => {
       if (settled) return;
       settled = true;
+      for (const { agent } of reserved) settleWorkerAssignment(agent, true);
       changed('telemetry');
     },
     rollback: () => {
       if (settled) return;
       settled = true;
       for (const { agent, sleptAt, assignment } of reserved) {
+        settleWorkerAssignment(agent, false);
         if (agent.info.state !== 'waking') continue;
         Object.assign(agent.info, assignment);
         returnWakingWorkerToStopped(
@@ -5472,6 +5674,8 @@ export function restoreRetiredWorkers(snapshot: RetiredWorkersSnapshot | null): 
 interface SerializedAgent {
   info: AgentInfo;
   queue: AgentMessage[];
+  /** Additive v8 worker assignment/report state, accepted in the existing snapshot. */
+  reportState?: WorkerReportState;
   /** Additive v8 field: only the prime entry may contain family receipt metadata. */
   acknowledgedReceipts?: AcknowledgedReceipt[];
 }
@@ -5744,7 +5948,10 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
       if (includeUnpublished && agent.info.id === PRIME_ID) {
         queue.push(...stagedFinishes.map((stage) => ({ ...stage.report })));
       }
-      return { info, queue, ...(agent.info.id === PRIME_ID && receipts.length > 0 ?
+      const reportState = includeUnpublished
+        ? agent.stagedAssignmentState ?? agent.stagedReportState ?? agent.reportState : agent.reportState;
+      return { info, queue, ...(reportState ? { reportState: copyWorkerReportState(reportState) } : {}),
+        ...(agent.info.id === PRIME_ID && receipts.length > 0 ?
         { acknowledgedReceipts: receipts.map(receipt => ({ ...receipt })) } : {}) };
     });
 }
@@ -6040,6 +6247,10 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
       }))
     };
     if (agent.info.role === 'worker') {
+      const reportState = parseWorkerReportState(entry.reportState);
+      agent.reportState = reportState ?? (entry.reportState === undefined
+        ? legacyWorkerReportState(agent.info) : newWorkerReportState());
+      if (!reportState) repaired = true;
       if (agent.info.state === 'invited' && agent.info.conversationId) {
         agent.info.state = 'active';
         agent.info.activatedAt ??= savedAt || Date.now();

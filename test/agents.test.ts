@@ -112,6 +112,8 @@ const {
   swarmStateForCaller,
   statusForCaller,
   agentMessageReceipt,
+  stageWorkerReport,
+  workerReportStatus,
   waitingForSubAgents,
   REVIEW_MAX_MS,
   REVIEW_TEXT_CHARS,
@@ -885,6 +887,70 @@ describe('scoped worker message receipts', () => {
     const foreign = { conversationId: 'another-receipt-prime' };
     startSwarm(1, foreign);
     expect(agentMessageReceipt(foreign, last)).toBeNull();
+  });
+
+  it('retains nonterminal checkpoints and idempotent report sequences in the same durable inbox', async () => {
+    startSwarm(2);
+    const one = startWorker('worker-1');
+    const two = startWorker('worker-2');
+    const state = workerReportStatus(one.caller)[0]!;
+    const id = state.assignment_id + ':1';
+    expect(workerReportStatus(two.caller).map(row => row.worker_id)).toEqual(['worker-2']);
+    expect(workerReportStatus(prime)).toHaveLength(2);
+    expect(() => stageWorkerReport(two.caller, 'checkpoint', id, 'foreign')).toThrow(/STALE_ASSIGNMENT/);
+    const snapshots: Array<ReturnType<typeof snapshotSwarm>> = [];
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    const first = stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body');
+    expect(workerReportStatus(one.caller)[0]?.last_report).toBeNull();
+    expect(offerMessages(PRIME_ID)).toEqual([]);
+    expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body')).toThrow(/REPORT_IN_PROGRESS/);
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const projected = snapshots.at(-1)!;
+    expect(projected.agents.find(row => row.info.id === 'worker-1')?.reportState?.last?.id).toBe(id);
+    expect(projected.agents.find(row => row.info.id === PRIME_ID)?.queue[0]?.workerReport).toEqual({ id, kind: 'checkpoint' });
+    first.rollback();
+    expect(workerReportStatus(one.caller)[0]?.last_report).toBeNull();
+    const retry = stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body');
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    expect(retry.commit()).toBe(true);
+    expect(workerReportStatus(one.caller)[0]?.checkpoint?.text).toBe('checkpoint body');
+    expect(swarmState().agents.find(row => row.id === 'worker-1')?.state).toBe('active');
+    expect(offerMessages(PRIME_ID)).toHaveLength(1);
+    acknowledgeOffers(PRIME_ID);
+    const saved = snapshotSwarm();
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    const repeat = stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body');
+    expect(repeat).toMatchObject({ repeat: true, messageId: retry.messageId, message: null });
+    expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'changed')).toThrow(/REPORT_CONFLICT/);
+    expect(() => stageWorkerReport(one.caller, 'progress', state.assignment_id + ':3', 'gap')).toThrow(/REPORT_SEQUENCE/);
+    expect(pendingCount(PRIME_ID)).toBe(0);
+    expect(workerReportStatus(one.caller)[0]?.checkpoint?.text).toBe('checkpoint body');
+    const next = stageWorkerReport(one.caller, 'blocker', state.assignment_id + ':2', 'need evidence');
+    expect(next.commit()).toBe(true);
+    expect(workerReportStatus(one.caller)[0]?.last_report?.kind).toBe('blocker');
+    expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body')).toThrow(/REPORT_SEQUENCE/);
+    expect(workerReportStatus(one.caller)[0]?.checkpoint?.id).toBe(id);
+  });
+
+  it('rotates report assignment only on accepted reuse and retains prior checkpoint provenance', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const old = workerReportStatus(worker.caller)[0]!;
+    const id = old.assignment_id + ':1';
+    stageWorkerReport(worker.caller, 'checkpoint', id, 'first assignment').commit();
+    finishAgent(worker.caller, 'done');
+    const staged = stageMessages(prime, [{ to: 'worker-1', text: 'next assignment' }]);
+    expect(workerReportStatus(prime)[0]?.assignment_id).toBe(old.assignment_id);
+    staged.rollback();
+    expect(workerReportStatus(prime)[0]?.assignment_id).toBe(old.assignment_id);
+    const retry = stageMessages(prime, [{ to: 'worker-1', text: 'next assignment' }]);
+    retry.commit();
+    const current = workerReportStatus(prime)[0]!;
+    expect(current.assignment_id).not.toBe(old.assignment_id);
+    expect(current.next_sequence).toBe(1);
+    expect(current.checkpoint?.id).toBe(id);
+    expect(() => stageWorkerReport(worker.caller, 'checkpoint', id, 'first assignment')).toThrow(/STALE_ASSIGNMENT/);
   });
 
   it('retains browser acceptance without treating it as an acknowledgment after restart', () => {
@@ -3787,9 +3853,9 @@ describe('through the MCP endpoint', () => {
     await endpoint.stop();
   });
 
-  // One flat tool with five actions. The names it replaced are gone outright, not aliased,
+  // One flat tool with eight actions. The names it replaced are gone outright, not aliased,
   // so a chat still holding the old instructions gets an honest unknown-tool error.
-  it('publishes one agents tool with exactly five actions', async () => {
+  it('publishes one agents tool with exactly eight actions', async () => {
     const reply = await post({ jsonrpc: '2.0', id: nextId++, method: 'tools/list', params: {} });
     const names = (reply.result.tools as Array<{ name: string }>).map((tool) => tool.name);
     expect(names).toContain('agents');
@@ -3808,7 +3874,7 @@ describe('through the MCP endpoint', () => {
     const schema = (reply.result.tools as Array<{ name: string; inputSchema: any }>).find(
       (tool) => tool.name === 'agents'
     )!.inputSchema;
-    expect(schema.properties.action.enum.slice().sort()).toEqual(['finish', 'message', 'receipt', 'spawn', 'status']);
+    expect(schema.properties.action.enum.slice().sort()).toEqual(['blocker', 'checkpoint', 'finish', 'message', 'receipt', 'report', 'spawn', 'status']);
     expect(schema.properties.target_run_id).toBeDefined();
     expect(schema.properties.receipt_id).toMatchObject({ type: 'string', pattern: '^[0-9a-f]{8}$' });
     // Revive is gone from the wire as well as from the broker: no field survives for it.

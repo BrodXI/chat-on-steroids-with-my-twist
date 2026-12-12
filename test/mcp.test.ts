@@ -1160,7 +1160,7 @@ describe('surface boundaries', () => {
     expect(agentsTool.description).toBe(
       'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
       'message: prime↔worker. Reports accompany tool results; idle primes are not restarted. ' +
-      'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: retained delivery evidence. finish: records a report, normally sleeps.'
+      'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. finish: records a report, normally sleeps.'
     );
     expect(agentsTool.inputSchema.properties.run_id.description).toBe(
       'Select your returned worker family when status lists several; never grants another caller’s workers.'
@@ -1181,6 +1181,7 @@ describe('surface boundaries', () => {
       'finish: factual handoff under RESULT / CHANGES / VALIDATION / BLOCKERS.'
     );
     expect(agentsTool.inputSchema.properties.receipt_id).toMatchObject({ type: 'string', pattern: '^[0-9a-f]{8}$', description: 'receipt: same-family message ID.' });
+    expect(agentsTool.inputSchema.properties.report_id).toMatchObject({ type: 'string', maxLength: 46 });
     const targetRun = agentsTool.inputSchema.properties.target_run_id;
     expect(targetRun.description).toBe(
       'message: existing prime run id; prime-only, no worker/status access.'
@@ -1193,10 +1194,10 @@ describe('surface boundaries', () => {
       'This worker\'s job: objective, relevant files, constraints and expected handoff.'
     );
     expect(worker.properties.model.description).toBe(
-      'Only for a model the user asked for; app settings supply the default. An exact account-observed model id or provider alias. Invalid overrides return observed ids before opening; the browser checks availability before Send.'
+      'User-requested model; app settings default. Account-observed id or alias; invalid choices return observed ids before opening. Availability checked before Send.'
     );
     expect(worker.properties.reasoning_effort.description).toBe(
-      'Only for an effort the user asked for; app settings supply the default. Selects reasoning only, never a model.'
+      'User-requested reasoning only; app settings default. No model change.'
     );
     const targetRunOverhead = Buffer.byteLength(
       `,"target_run_id":${JSON.stringify(agentsTool.inputSchema.properties.target_run_id)}`,

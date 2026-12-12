@@ -4525,6 +4525,13 @@ Unknown, pruned, ambiguous and missing legacy receipts never imply failure; ordi
 on restart, while browser acceptance retains its existing stronger proof. Browser-final
 acknowledgment metadata crosses the same staged finish barrier as the queue removal and report;
 ordinary acknowledgment retains the existing debounced persistence semantics.
+Workers can report progress, a checkpoint or a blocker without finishing. The report id is the
+worker's current assignment UUID and next sequence from status. A typed message is staged in
+the same prime inbox; its accepted cursor and latest checkpoint share that snapshot, and the
+ordinary snapshot cannot publish them early. Exact last-report retries are idempotent, conflicting
+or older sequences are refused. Accepted reuse of a completed assignment rotates its ID, while
+rejected wakes and same-turn recovery preserve it. Previous checkpoint provenance is retained.
+Status shows only authorized report metadata and bounded checkpoint previews.
 If late proof identifies a provisional prime as an existing worker, its accepted fleet is
 attached to that worker's real root prime; the worker cannot control descendants or spawn more.
 Spawn acceptance remains atomic when proof arrives during its disk barrier: the unpublished
