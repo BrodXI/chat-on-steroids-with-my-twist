@@ -4,6 +4,7 @@ import { fail, guard, ok, type SurfaceRegistrar } from './kernel.js';
 import { toolDeclaration } from './tool-declarations.js';
 import { cosInspectSchema, cosManageSchema, pluginInventory, projectView, skillInventory } from './cos-management-contract.js';
 import { getConfig } from '../config.js';
+import { mainText } from '../main-texts.js';
 import { APP_VERSION } from '../version.js';
 import { pluginManager } from '../plugins/manager.js';
 import { rearmPluginRefresh } from '../plugin-refresh.js';
@@ -68,8 +69,8 @@ async function target(reg: SurfaceRegistrar, id: string, write = false) {
 }
 
 async function confirmation(title: string, detail: string) {
-  const result = await dialog.showMessageBox({ type: 'question', title: 'CoS management',
-    message: title, detail, buttons: ['Cancel', 'Allow'], defaultId: 0, cancelId: 0, noLink: true });
+  const result = await dialog.showMessageBox({ type: 'question', title: mainText('CoS management'),
+    message: title, detail, buttons: [mainText('Cancel'), mainText('Confirm')], defaultId: 0, cancelId: 0, noLink: true });
   if (result.response !== 1) throw new Error('Cancelled by the user. No requested operation was started.');
 }
 
@@ -163,7 +164,8 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         const entry = snapshot.catalog.find(p => p.id === input.catalogId);
         if (!entry) return fail('Only an exact bundled catalog entry can be installed from GPT.');
         if (snapshot.plugins.some(p => p.catalogId === input.catalogId)) return fail('Already installed. Inspect the existing plugin.');
-        await confirmation('Install ' + entry.name + '?', 'CoS will install and start the catalog integration (' + entry.id + '). Review its source and requirements in Plugins if unsure.');
+        await confirmation(mainText('Install {0}?').replace('{0}', () => entry.name),
+          mainText('CoS will install and start the catalog integration ({0}). Review its source and requirements in Plugins if unsure.').replace('{0}', () => entry.id));
         await stillOwner();
         if (pluginManager.snapshot().plugins.some(p => p.catalogId === input.catalogId)) return fail('Already installed.');
         return response(pluginInventory(await pluginManager.install({ catalogId: entry.id })));
@@ -183,7 +185,7 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
       case 'plugin_update':
       case 'plugin_remove': {
         const selected = plugin(input.id);
-        await confirmation((input.action === 'plugin_update' ? 'Update ' : 'Remove ') + selected.name + '?', 'Installed plugin: ' + selected.id + ' (' + selected.version + ').');
+        await confirmation(mainText(input.action === 'plugin_update' ? 'Update {0}?' : 'Remove {0}?').replace('{0}', () => selected.name), selected.id + ' (' + selected.version + ')');
         await stillOwner();
         const current = plugin(input.id);
         if (current.version !== selected.version || current.name !== selected.name) return fail('Plugin changed; inspect again.');
@@ -200,14 +202,14 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
       case 'skill_enable': await skill(input.id); await stillOwner(); return response(skillInventory(await setManagedSkillEnabled(input.id, input.enabled)));
       case 'skill_import': {
         const location = parseGitHubSkillUrl(input.url);
-        await confirmation('Import GitHub skill?', location.owner + '/' + location.repository + '\n' + input.url);
+        await confirmation(mainText('Import GitHub skill?'), location.owner + '/' + location.repository + '\n' + input.url);
         await stillOwner();
         return response(skillInventory(await importGitHubSkill(input.url)));
       }
       case 'skill_update':
       case 'skill_remove': {
         const selected = await skill(input.id);
-        await confirmation((input.action === 'skill_update' ? 'Update ' : 'Remove ') + selected.name + '?', 'Managed skill: ' + selected.id);
+        await confirmation(mainText(input.action === 'skill_update' ? 'Update {0}?' : 'Remove {0}?').replace('{0}', () => selected.name), selected.id);
         await stillOwner();
         const current = await skill(input.id);
         if (current.origin?.revision !== selected.origin?.revision || current.name !== selected.name) return fail('Skill changed; inspect again.');
@@ -241,7 +243,7 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
       }
       case 'project_add': {
         const resolved = await resolvePath(getConfig().roots, input.folder);
-        await confirmation('Add CoS project?', resolved.real);
+        await confirmation(mainText('Add CoS project?'), resolved.real);
         await stillOwner();
         return response(projectView(await addProject(resolved.real)));
       }
@@ -252,7 +254,7 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         if (!current?.githubOnly || current.ungrouped || !accountId) return fail('Connect the GitHub account in the repository picker first.');
         const url = parseGitHubRepository(input.url).url;
         const verified = await githubCli.verifyRepository(url, accountId);
-        await confirmation('Add GitHub-only CoS project?', verified.repository.url + '\nVerified GitHub account ID: ' + accountId);
+        await confirmation(mainText('Add GitHub-only CoS project?'), verified.repository.url + '\n' + mainText('Verified GitHub account ID: {0}').replace('{0}', () => accountId));
         await stillOwner();
         const live = await getProject(source.projectId);
         if (!live?.githubOnly || live.ungrouped || live.githubCli?.accountId !== accountId || live.githubCli.repositoryId !== current.githubCli?.repositoryId)

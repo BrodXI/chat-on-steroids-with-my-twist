@@ -1576,8 +1576,10 @@ describe('desktop input delivery and helper ownership', () => {
         activity: () => holdActivity
           ? new Promise(resolve => { releaseActivity = resolve; })
           : ({ ok: true, data: { entries: [], stream: [], nextSince: 0, activeTurnId: null, userAnchors: [] } }),
-        desktop_input: message => ({ ok: true, data: message.authorize
-          ? { ok: true } : message.ack ? { ok: acknowledge } : { input: claimed({ text: submitted }) } })
+        desktop_input: message => message.ack && !acknowledge
+          ? { ok: false, error: 'stale_send_receipt' }
+          : ({ ok: true, data: message.authorize || message.ack
+              ? { ok: true } : { input: claimed({ text: submitted }) } })
       });
       holdActivity = true;
       live.dom.reconfigure({ url: `https://chatgpt.com/?cos-input=${inputId}` });
