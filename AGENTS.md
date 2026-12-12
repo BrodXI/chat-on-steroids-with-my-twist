@@ -2463,6 +2463,13 @@ revisions cannot replace the newest question's ownership. Other errors retain th
 30-second/turn rules and exact Thinking-failed policy. A new question or different error stays
 visible. Legacy duplicate rows fold in presentation without rewriting forensic history.
 
+Exact native maximum-length notices use `reason: conversation_length`, require an
+explicit non-recoverable, non-blocking classification and retain the reporting
+conversation ID and Project affinity. The first typed notice after a human-authored
+question owns that episode across reloads; automatic follow-ups and continuation
+markers do not reset it. Only the current frontend's durable notice may authorize
+its existing emergency continuation path.
+
 Every recorded chat-error card includes a short next-step explanation. Preserve the browser's
 blocking/recoverable classification for presentation; unknown legacy errors give manual guidance
 without promising automatic retry. Show the existing matching repair receipt in the card and

@@ -136,6 +136,7 @@ import {
   onNonExtensionSessionChange,
   recordAgentMessage,
   recordChatObservations,
+  readConversationLengthNotice,
   recordRequestEvidence,
   notifyChanged,
   recordAppNote,
@@ -2313,7 +2314,8 @@ function parseObservations(input: unknown): ChatObservation[] {
     }
     if (kind === 'chat_error' && item['reason'] === 'stream_gone') observation.reason = 'stream_gone';
     if (kind === 'chat_error' && item['reason'] === 'recorder_stalled') observation.reason = 'recorder_stalled';
-    if (kind === 'chat_error' && item['reason'] === 'conversation_length' && isConversationLengthLimit(observation.text)) observation.reason = 'conversation_length';
+    if (kind === 'chat_error' && item['reason'] === 'conversation_length' && item['recoverable'] === false &&
+        item['blocking'] !== true && isConversationLengthLimit(observation.text)) observation.reason = 'conversation_length';
     if (
       item['goalEligible'] === true &&
       kind === 'assistant_message' &&
@@ -9075,10 +9077,8 @@ async function failedCompactionTurnCurrent(conversationId: string, sessionId: st
 async function currentConversationLengthError(sessionId: string, id: string) {
   const session = await getSession(sessionId);
   if (session?.conversationId !== id) return null;
-  const events = await readRecentEvents(sessionId, 12, { kinds: ['chat_error'] });
-  const notice = events.find(event => event.kind === 'chat_error' && event.reason === 'conversation_length' &&
-    event.conversationId === id && isConversationLengthLimit(event.message.text) && !supersededTurn(session, event.turnId));
-  return notice?.kind === 'chat_error' ? notice : null;
+  const notice = await readConversationLengthNotice(sessionId, id);
+  return notice && !supersededTurn(session, notice.turnId) ? notice : null;
 }
 
 /** Resume preparation is recoverable from the continuation WAL after a crash.
@@ -10499,9 +10499,11 @@ async function noteRecoveryObservations(
     return;
   }
   const hardLimit = observations.find(item => item.kind === 'chat_error' && item.reason === 'conversation_length' &&
-    item.authoredTime !== true && isConversationLengthLimit(item.text) && !supersededTurn(recorded, item.turnId) &&
+    item.authoredTime !== true && item.recoverable === false && item.blocking !== true &&
+    isConversationLengthLimit(item.text) && !supersededTurn(recorded, item.turnId) &&
     (!item.turnId || !recorded?.activeTurnId || recorded.activeTurnId === item.turnId));
-  if (hardLimit && sessionId && recorded?.conversationId === conversationId) {
+  if (hardLimit && sessionId && recorded?.conversationId === conversationId &&
+      await currentConversationLengthError(sessionId, conversationId)) {
     // This provider failure is permanent for this frontend. Do not spend a reload,
     // ordinary recovery prompt or another native handoff request on it.
     endActivity(conversationId);

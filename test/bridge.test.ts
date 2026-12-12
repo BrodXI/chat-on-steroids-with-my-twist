@@ -22115,6 +22115,9 @@ describe('emergency conversation length recovery', () => {
     expect((await request('POST', '/events', { body: { conversationId, events: [error()] } })).status).toBe(200);
     expect(continuationForSession(sessionId)).toBeNull();
     expect(opened).toEqual([]);
+    expect(await readEvents(sessionId, { kinds: ['chat_error'] })).toEqual([
+      expect.objectContaining({ conversationId, reason: 'conversation_length', recoverable: false })
+    ]);
     await compactSession(sessionId);
     await waitForOpened(1, 10_000);
     expect(continuationForSession(sessionId)).toMatchObject({ emergency: true, automatic: false, state: 'awaiting-chat' });
@@ -22126,10 +22129,15 @@ describe('emergency conversation length recovery', () => {
     await request('POST', '/events', { body: { conversationId, events: [
       { ...error(), reason: undefined },
       { ...error(), text: 'A different provider problem' },
+      { ...error(), recoverable: true },
+      { ...error(), recoverable: undefined },
+      { ...error(), blocking: true },
       { kind: 'assistant_message', time: Date.now(), messageId: 'quoted-error', text: limit, state: 'final', final: true }
     ] } });
     expect(continuationForSession(sessionId)).toBeNull();
     expect(opened).toEqual([]);
+    expect((await readEvents(sessionId, { kinds: ['chat_error'] })).some(event =>
+      event.kind === 'chat_error' && event.reason === 'conversation_length')).toBe(false);
   });
 
   it('retains native Project affinity on a first-time emergency', async () => {

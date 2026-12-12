@@ -2869,6 +2869,53 @@ describe('canonical recorder 1.8', () => {
     expect(await readEvents(retry.sessionId!, { kinds: ['chat_error'] })).toHaveLength(1);
   });
 
+  it('records the exact hard-length notice with its conversation owner across journal replay', async () => {
+    const conversationId = 'conv-hard-length';
+    const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+    const error = { kind: 'chat_error' as const, time: 100_000, text: notice, recoverable: false,
+      reason: 'conversation_length' as const };
+    const first = await recordChatObservations(conversationId, [error]);
+    const sessionId = first.sessionId!;
+    await flushSessions(); resetRecorderForTests(); resetSessionStoreForTests();
+    const replay = await recordChatObservations(conversationId, [{ ...error, time: 200_000, turnId: 'remounted' }]);
+    expect(replay.stored).toBe(0);
+    expect(await readEvents(sessionId, { kinds: ['chat_error'] })).toEqual([
+      expect.objectContaining({ reason: 'conversation_length', conversationId, recoverable: false,
+        message: expect.objectContaining({ text: notice }) })
+    ]);
+    const other = await recordChatObservations('conv-hard-length-other', [error]);
+    expect(other.sessionId).not.toBe(sessionId);
+    expect(await readEvents(other.sessionId!, { kinds: ['chat_error'] })).toEqual([
+      expect.objectContaining({ reason: 'conversation_length', conversationId: 'conv-hard-length-other' })
+    ]);
+    await recordChatObservations(conversationId, [
+      { kind: 'user_message', messageId: 'new-authored-question', text: 'Try again', time: 300_000, authoredNow: true },
+      { ...error, time: 300_001 }
+    ]);
+    expect(await readEvents(sessionId, { kinds: ['chat_error'] })).toHaveLength(2);
+    await recordChatObservations(conversationId, [{ ...error, time: 400_000 }]);
+    expect(await readEvents(sessionId, { kinds: ['chat_error'] })).toHaveLength(2);
+  });
+
+  it('does not classify a legacy, malformed or non-terminal error as a hard-length notice', async () => {
+    const conversationId = 'conv-hard-length-negative';
+    const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+    const errors = [
+      { text: notice, recoverable: false },
+      { text: 'Quoted: ' + notice, recoverable: false, reason: 'conversation_length' as const },
+      { text: 'Vous avez atteint la limite quotidienne.', recoverable: false, reason: 'conversation_length' as const },
+      { text: notice, recoverable: true, reason: 'conversation_length' as const },
+      { text: notice, recoverable: false, blocking: true, reason: 'conversation_length' as const }
+    ];
+    const first = await recordChatObservations(conversationId, errors.map((error, i) => ({
+      ...error, kind: 'chat_error' as const, time: 100_000 + i * 60_000, turnId: 'turn-' + i
+    })));
+    await flushSessions(); resetRecorderForTests(); resetSessionStoreForTests();
+    const recorded = await readEvents(first.sessionId!, { kinds: ['chat_error'] });
+    expect(recorded).toHaveLength(errors.length);
+    for (const row of recorded) expect(row).not.toHaveProperty('reason', 'conversation_length');
+  });
+
   it('coalesces the same transport notice with Retry button text across document turns', async () => {
     const conversationId = 'conv-error-retry-label';
     const error = { kind: 'chat_error' as const, time: 100_000,
