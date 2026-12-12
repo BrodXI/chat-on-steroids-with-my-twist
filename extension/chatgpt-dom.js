@@ -4465,7 +4465,7 @@ var CLF_DOM = (() => {
       projectHomeId(new URL(link.href, location.href).pathname) === entry.id);
     return new Promise(resolve => {
       let clicked = false, done = false, lastObservation = 'source-not-ready', residueClears = 0, sourceResidueClears = 0;
-      let homeHydrating = false;
+      let homeDeadlineStarted = false;
       // Where the source chat was when the link was clicked, and how many times its own route
       // rewrite has since taken that click away.
       let clickedPath = '', reclicks = 0;
@@ -4486,8 +4486,8 @@ var CLF_DOM = (() => {
         // an empty, writable editor is; the caller still refuses to send while a chat id remains.
         // Turns of the earlier pages ChatGPT keeps mounted, undisplayed, are not on this page.
         if (clicked && projectHomeId() === entry.id) {
-          if (!homeHydrating) {
-            homeHydrating = true;
+          if (!homeDeadlineStarted) {
+            homeDeadlineStarted = true;
             clearTimeout(timer);
             timer = setTimeout(
               () => finish(false, 'transition-timeout:last=' + lastObservation),
@@ -4512,16 +4512,8 @@ var CLF_DOM = (() => {
           return;
         }
         if (clicked) {
-          // A provider route rewrite may return to the source after briefly showing Project
-          // home. Only the actual Project URL earns the longer editor-hydration budget.
-          if (homeHydrating) {
-            homeHydrating = false;
-            clearTimeout(timer);
-            timer = setTimeout(
-              () => finish(false, 'transition-timeout:last=' + lastObservation),
-              PROJECT_TRANSITION_MS
-            );
-          }
+          // A provider rewrite can return to the source after reaching Project home.
+          // Keep the first home deadline: oscillating routes must never renew it.
           // A replacement tab opens the source at /c/<id>, and ChatGPT then rewrites that route
           // twice (/g/<project>/c/<id>, then the same with the Project's name). A click that lands
           // between the two is taken by the router and then dropped by its own second rewrite: the

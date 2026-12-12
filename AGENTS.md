@@ -4338,6 +4338,12 @@ session and selection both name A. Placement and bootstrap project that one inte
 picker still verifies and records its own selection before Send. Legacy or unobserved selection
 stays null and is never reconstructed from a later change in A.
 
+Project entry grants its editor-hydration deadline once per opening. Alternating source and
+Project routes cannot renew that deadline. After the three existing emergency opening pickups
+fail before dispatch and no browser command remains, the bridge durably abandons that exact
+ticket while retaining the saved summary for an explicit retry. Dispatched or committed
+destinations retain their existing reconciliation and protection.
+
 An expired automatic browser command durably releases only its own unattempted destination
 claim before command retirement. Redeem, destination checkpoints and retirement serialize
 through command custody; checkpoints also prove the exact document owner and WAL claimant.

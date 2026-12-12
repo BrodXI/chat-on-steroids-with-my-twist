@@ -11689,7 +11689,20 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         watch.nextAt = now + AUTOMATIC_WRITING_SLOW_MS - schedule.every;
         continue;
       }
-      // An automatic ticket whose brief is written keeps opening its new chat, once an hour after the
+      // An emergency source can never accept another prompt. If all opening pickups
+      // failed before dispatch, release that exact ticket and expose its saved summary
+      // for another explicit attempt. Never cancel a live browser attempt or a send
+      // that may already have reached ChatGPT.
+      if (phase === 'opening' && entry.automatic && entry.emergency && sendUnattempted(entry.destinationSend)) {
+        if (commands.some(command => command.spec.type === 'resume' && command.spec.token === entry.token)) continue;
+        if (goalBlockReason(entry.from)) continue;
+        if (await cancelResumeNow(entry.sessionId, ['not-attempted', 'attempted-unresolved'],
+            'the browser could not open the replacement chat after repeated attempts; the saved summary is retained', entry.token)) {
+          changed();
+        }
+        continue;
+      }
+      // An ordinary automatic ticket whose brief is written keeps opening its new chat, once an hour after the
       // quick tries: while it is open it owns the chat's recovery, so stopping here stopped the chat (#1882).
       if (phase === 'opening' && entry.automatic) {
         // The new chat's send was dispatched and nothing came back from it in all the pickups, and a dispatched send is
