@@ -1148,6 +1148,8 @@ export type WorkerReportKind = 'progress' | 'checkpoint' | 'blocker';
 export interface AgentMessage {
   /** Optional typed worker report, delivered through the normal prime inbox. */
   workerReport?: { id: string; kind: WorkerReportKind };
+  /** Broker-generated completion; actionable for an explicitly opted-in prime. */
+  workerCompletion?: true;
   id: string;
   from: string;
   to: string;

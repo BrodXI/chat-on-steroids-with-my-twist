@@ -49,7 +49,7 @@ jobs:
         run: npx vitest run --maxWorkers=1 test/computer.test.ts test/mcp-shutdown.test.ts
       - name: Worker broker and MCP regressions
         if: inputs.task == 'worker-checks'
-        run: npx vitest run --maxWorkers=2 test/agents.test.ts test/swarm.test.ts test/mcp.test.ts test/control-api-workers.test.ts
+        run: npx vitest run --maxWorkers=2 test/agents.test.ts test/swarm.test.ts test/mcp.test.ts test/control-api-workers.test.ts test/prompt-watches.test.ts test/session-input.test.ts test/completion-input-integration.test.ts test/bridge.test.ts
 
   browser-extensions:
     if: inputs.task == 'browser-extensions' || inputs.task == 'windows-installer'

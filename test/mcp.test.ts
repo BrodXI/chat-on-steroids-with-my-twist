@@ -1159,7 +1159,7 @@ describe('surface boundaries', () => {
     const agentsTool = toolList(await core('tools/list')).find((tool) => tool.name === 'agents')!;
     expect(agentsTool.description).toBe(
       'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
-      'message: prime↔worker. Reports accompany tool results; idle primes are not restarted. ' +
+      'message: prime↔worker. Reports accompany tool results; default: no prime wake. ' +
       'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. finish: records a report, normally sleeps.'
     );
     expect(agentsTool.inputSchema.properties.run_id.description).toBe(
@@ -1844,7 +1844,7 @@ describe('capability gating', () => {
     const instructions: string = initialized.body.result.instructions ?? '';
     expect(instructions).toMatch(/Reuse\s+a sleeping worker for related follow-up work before spawning a replacement/);
     expect(instructions).toContain('Only terminal workers whose context is full need replacing');
-    expect(instructions).toContain('Reports arrive only with tool results; they do not restart an idle prime');
+    expect(instructions).toContain('reports arrive only with tool results; they do not restart an idle prime');
     expect(instructions).toContain('do not claim delegated verification is complete before reading its report');
 
     const tools = await core('tools/list');

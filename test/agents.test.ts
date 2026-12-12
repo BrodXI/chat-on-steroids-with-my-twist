@@ -115,6 +115,8 @@ const {
   stageWorkerReport,
   workerReportStatus,
   workerReportAcceptancePending,
+  workerReportWakeKeys,
+  workerReportWakeScope,
   waitingForSubAgents,
   REVIEW_MAX_MS,
   REVIEW_TEXT_CHARS,
@@ -936,6 +938,30 @@ describe('scoped worker message receipts', () => {
     expect(workerReportStatus(one.caller)[0]?.last_report?.kind).toBe('blocker');
     expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body')).toThrow(/REPORT_SEQUENCE/);
     expect(workerReportStatus(one.caller)[0]?.checkpoint?.id).toBe(id);
+  });
+
+  it('exposes only committed actionable reports to the exact attached prime notification scope', () => {
+    startSwarm(2);
+    const one = startWorker('worker-1');
+    const two = startWorker('worker-2');
+    const scope = workerReportWakeScope(prime);
+    expect(() => workerReportWakeScope(one.caller)).toThrow(/exact attached prime/);
+    expect(workerReportWakeKeys('foreign-chat', scope)).toBeNull();
+    const state = workerReportStatus(one.caller)[0]!;
+    stageWorkerReport(one.caller, 'progress', state.assignment_id + ':1', 'ordinary progress').commit();
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toEqual([]);
+    const staged = stageWorkerReport(one.caller, 'blocker', state.assignment_id + ':2', 'need a decision');
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toEqual([]);
+    staged.commit();
+    const first = workerReportWakeKeys(PRIME_CHAT, scope)!;
+    expect(first).toHaveLength(1);
+    const finish = stageFinishAgent(two.caller, 'finished assignment');
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toEqual(first);
+    finish.commit();
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toHaveLength(2);
+    offerMessages(PRIME_ID);
+    acknowledgeOffers(PRIME_ID);
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toEqual([]);
   });
 
   it('recovers a critical report projection after a crash and migrates legacy assignments deterministically', async () => {

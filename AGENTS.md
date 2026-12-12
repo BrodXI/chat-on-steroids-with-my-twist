@@ -4532,6 +4532,12 @@ ordinary snapshot cannot publish them early. Exact last-report retries are idemp
 or older sequences are refused. Accepted reuse of a completed assignment rotates its ID, while
 rejected wakes and same-turn recovery preserve it. Previous checkpoint provenance is retained.
 Status shows only authorized report metadata and bounded checkpoint previews.
+An exact attached prime may opt into a worker_reports prompt watch for its own family. It coalesces
+unread typed blockers and generated finishes in the existing watch ledger, with bounded keys and
+a one-minute minimum interval. Its ordinary scheduled outbox row is browser-only and never a
+completion interrupt. The same occurrence is validated against live ownership and unread keys
+at claim and authorization; cancellation or acknowledgment retires the unsent occurrence.
+No report prose is copied into the wake, and ambiguous delivery is not replayed.
 If late proof identifies a provisional prime as an existing worker, its accepted fleet is
 attached to that worker's real root prime; the worker cannot control descendants or spawn more.
 Spawn acceptance remains atomic when proof arrives during its disk barrier: the unpublished

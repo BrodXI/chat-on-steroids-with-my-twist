@@ -3264,6 +3264,39 @@ export function workerReportStatus(input: Caller) {
     });
 }
 
+/** A browser-attached prime can opt into its own family's actionable report wake. */
+export function workerReportWakeScope(input: Caller): string {
+  const caller = exactCaller(input);
+  requireEnabled();
+  requireFamilySelection(caller);
+  const family = selectedFamily(caller);
+  if (!family || !caller.conversationId || family.primeConversationId !== caller.conversationId ||
+      !ownsPrime(caller, family) || family.localOwnerId || family.transfer) {
+    throw new AgentError('Worker report notifications require an exact attached prime and owned family.');
+  }
+  return familyReplyAddress(family);
+}
+
+/** Internal watch lookup: the durable session must still point to this exact family prime.
+ * This is evidence for a generic notification, never cross-family inbox or routing authority. */
+export function workerReportWakeKeys(conversationId: string, familyId: string): string[] | null {
+  if (!getConfig().multiAgent.enabled) return null;
+  const family = familyForAddress(familyId);
+  if (!family || family.primeConversationId !== conversationId || family.localOwnerId || family.transfer ||
+      familyReplyAddress(family) !== familyId) return null;
+  const prime = family.agents.get(PRIME_ID);
+  if (!prime) return null;
+  const keys = new Set<string>();
+  for (const message of prime.queue) {
+    if (message.ackedAt !== null || unpublishedMessages.has(message) || message.fromRunId ||
+        message.to !== PRIME_ID || family.agents.get(message.from)?.info.role !== 'worker' ||
+        (message.workerCompletion !== true && message.workerReport?.kind !== 'blocker')) continue;
+    keys.add(createHash('sha256').update(JSON.stringify([message.id, message.from, message.time])).digest('hex').slice(0, 32));
+    if (keys.size >= 512) break;
+  }
+  return [...keys];
+}
+
 /** One ordered report per assignment sequence; the existing inbox remains the delivery owner. */
 export function stageWorkerReport(input: Caller, kind: WorkerReportKind, id: string, text: string): {
   runId: string; message: AgentMessage | null; messageId: string; repeat: boolean;
@@ -3625,6 +3658,7 @@ function planFinish(agent: Agent, result: string): { info: AgentInfo; report: Ag
     PRIME_ID,
     `[${agent.info.id} ${terminal ? 'finished' : 'reported'}] ${info.result}${caveat}${capacity}`
   );
+  report.workerCompletion = true;
   return { info, report };
 }
 
