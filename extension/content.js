@@ -1103,9 +1103,9 @@
   let mentionPlugins = false;
   function sendSubmittedText(stillCurrent, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null,
                              matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, mention = currentCoreMention(), sentRequest = null,
-                             whileGenerating = false, stillCurrentAfterClick = null) {
+                             whileGenerating = false, stillCurrentAfterClick = null, resumeDraft = null, onNativeClick = null) {
     return CLF_DOM.send({ stillCurrent, stillCurrentAfterClick, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating,
-      observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
+      resumeDraft, onNativeClick, observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
   }
   const GOAL_MARKER_INSTRUCTION = '\n\nFor this Goal session only: at the end of each final reply, write exactly one separate last line: [[COS_GOAL:COMPLETE]] if the entire requested task is finished, or [[COS_GOAL:CONTINUE]] if requested work remains. Do not claim completion for partial work. If user input is required, explain it and omit both markers.';
   function matchesUserSendReceipt(message, receipt) {
@@ -13095,12 +13095,19 @@
     // The last custody writes await HTTP. They cannot preserve the composer or SPA route
     // that was checked above; prove both again after each write and at the native click.
     const exactBootstrapDraft = () => squeeze(CLF_DOM.composerText()) === expectedText;
+    let resumePreClickSettled = false;
     const rejectChangedBootstrap = async () => {
-      if (await failIfRetargeted()) return true;
+      if (resumePreClickSettled) return true;
+      if (!stillOnTarget()) { resumePreClickSettled = true; await failIfRetargeted(); return true; }
       if (exactBootstrapDraft()) return false;
+      resumePreClickSettled = true;
       if (boot.type === 'resume' && !squeeze(CLF_DOM.composerText())) {
         continuationJournalPending = false;
+        // The send observer may already have finished while the authorization reply
+        // was in flight. Its finally block cannot release a gate it saw as pending.
+        commandJournalGate = false;
         await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationLost: true });
+        void flush();
         return true;
       }
       await fail(t(
@@ -13108,6 +13115,8 @@
         'the composer changed during bootstrap authorization; the draft was preserved and nothing was sent'
       ));
       continuationJournalPending = false;
+      commandJournalGate = false;
+      void flush();
       return true;
     };
     let acceptedBootstrap = null;
@@ -13143,34 +13152,40 @@
       }
       continuationJournalPending = true;
       const permit = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationAttempt: true });
+      if (stillOnTarget() && !CLF_DOM.composer()) await waitPageView(() => CLF_DOM.composer(), stillOnTarget, 3000);
       if (await rejectChangedBootstrap()) return;
       if (!permit || permit.ok !== true || !permit.data || permit.data.allowed !== true) {
         await bootstrapDraft.clear();
         return;
       }
-      // As on the source side: the claim above promises nothing was submitted, and this second
-      // write is the exclusive cut taken immediately before the click.
-      const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true });
-      if (await rejectChangedBootstrap()) return;
-      if (!armed || armed.ok !== true || !armed.data || armed.data.armed !== true) {
-        await bootstrapDraft.clear();
-        return;
-      }
     }
     if (!stillOnTarget() || !exactBootstrapDraft()) { await rejectChangedBootstrap(); return; }
-    // The destination Resume prompt is the first authored evidence in a brand-new chat.
-    // Record it before send() clicks so reportMessages can open B's turn immediately instead
-    // of waiting until Fiber eventually exposes the first connector request.
-    rememberUserSend();
+    // Other bootstrap types keep their existing receipt boundary. Resume records its
+    // own receipt at the actual native click, never at the durable authorization.
+    if (boot.type !== 'resume') rememberUserSend();
     // The bootstrap's own receipt, which allows for the composer's Markdown escaping — see
     // matchesSubmittedBootstrap. Every other caller keeps the exact comparison.
-    const authorizeBootstrapSend = () => {
+    const authorizeBootstrapSend = async stillSending => {
+      if (!stillSending?.() || !bootstrapReadyToSend() || !stillOnTarget() || !exactBootstrapDraft()) return false;
+      if (boot.type === 'resume') {
+        // The claim above permits a retry but does not authorize a click. Take the exclusive
+        // dispatch checkpoint only after native Send is ready, immediately before CLF_DOM clicks.
+        const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true });
+        if (!armed || armed.ok !== true || !armed.data || armed.data.armed !== true) {
+          sendRefusal = 'not-authorized';
+          return false;
+        }
+        // The DOM Send operation still owns this one authorization. It will wait
+        // for an exact remounted editor/control, and reject changed or foreign drafts.
+        if (!stillSending() || !bootstrapReadyToSend() || !stillOnTarget()) return false;
+      }
       if (attempt && boot.type === 'worker') attempt.phase = 'dispatching';
       return true;
     };
     // Why Send ended without acceptance (#882): one short code from CLF_DOM.send, so a failed worker
     // start or wake says which step it reached instead of only that it failed.
     let sendRefusal = null;
+    let resumeNativeClick = false;
     let revivalBecameBusy = false;
     const bootstrapReadyToSend = () => {
       if (attempt?.cancelled || !sendingBootstrap()) return false;
@@ -13193,18 +13208,39 @@
       return true;
     };
     step('sending');
+    if (boot.type === 'resume' && !bootstrapDraft.current() && !bootstrapDraft.rebind()) {
+      await fail(t('content_bootstrap_composer_changed_authorizing',
+        'the composer changed during bootstrap authorization; the draft was preserved and nothing was sent'));
+      continuationJournalPending = false;
+      commandJournalGate = false;
+      void flush();
+      return;
+    }
     if (!(await sendSubmittedText(bootstrapReadyToSend, false, authorizeBootstrapSend,
                                   boot.type === 'resume' ? acceptResumeReceipt : null,
                                   matchesSubmittedBootstrap, boot.type === 'resume' ? 30_000 : null,
                                   why => { sendRefusal = why; },
                                   currentCoreMention(), boot.type === 'resume'
                                     ? clickedAt => sentRequestSince(clickedAt, sendEpoch) : null,
-                                  false, reportingBootstrap))) {
-      // Once send() was invoked, a missing/cleared draft cannot prove that no click
-      // happened. Only the exact pre-click check above may release the dispatch.
+                                  false, reportingBootstrap, boot.type === 'resume' ? bootstrapDraft : null,
+                                  boot.type === 'resume' ? () => { resumeNativeClick = true; rememberUserSend(); } : null))) {
       if (boot.type === 'resume') {
-        // Retain the armed ticket and journal gate for exact marker reconciliation; never
-        // replay an ambiguous click or let ordinary events create its shadow session.
+        // A refused or timed-out readiness check is not a native click. Report the
+        // exact command failure, instead of leaving its pasted draft and ticket stuck.
+        // Conversely, once native click was invoked, never infer non-delivery from a
+        // missing receipt, even if the editor still holds the draft.
+        // A person may have submitted the marked draft themselves while we waited.
+        // A trusted edit/interaction or navigation is not proof of non-delivery.
+        if (!resumeNativeClick && !resumePreClickSettled && stillOnTarget() && bootstrapDraft.unmodified() &&
+            !await rejectChangedBootstrap()) {
+          resumePreClickSettled = true;
+          if (stillOnTarget()) bootstrapDraft.withdraw();
+          const notAccepted = t('content_bootstrap_send_not_accepted', 'ChatGPT did not accept the bootstrap send');
+          await fail(sendRefusal ? `${notAccepted} (${sendRefusal})` : notAccepted);
+          continuationJournalPending = false;
+          commandJournalGate = false;
+          void flush();
+        }
         return;
       }
       // The command fails either way; that is what keeps a possible click from being replayed.

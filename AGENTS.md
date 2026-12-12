@@ -4446,6 +4446,12 @@ offers the same brief again (#1882: ChatGPT limiting history or a region change 
 late, and the written brief was thrown away). A manual press, a user interruption or any other
 failure still aborts. After its three quick opening pickups an automatic ticket tries once an hour
 (`AUTOMATIC_OPENING_SLOW_MS`, logged once): while open it owns the chat's recovery, so it must not stop.
+Resume's destination dispatch checkpoint is taken only when native Send is ready. The existing
+exact draft lease may follow one unchanged editor remount while the authorization is pending,
+without requesting a second dispatch. A temporarily redrawn Send control waits within the
+same readiness deadline. The native click owns the receipt; a definitively unclicked,
+untouched draft may be withdrawn and reported failed, but a possible click retains marker
+reconciliation and the journal gate.
 A dispatched new-chat send (`destinationSend` `dispatched-unresolved`) is never replayed, so no pickup is queued for
 it; while no browser attempt is out, each quarter hour still counts as one of the three opening pickups (logged:
 "its new chat has not reported back"). After them, an automatic ticket of a chat with Goal or Loop on ends and the chat
