@@ -1293,7 +1293,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
       inputSchema: z.object({
         action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt', 'report', 'checkpoint', 'blocker']).describe('What to do.'),
         receipt_id: z.string().regex(/^[0-9a-f]{8}$/).optional().describe('receipt: same-family message ID.'),
-        report_id: z.string().max(46).optional().describe('report/checkpoint/blocker: assignment UUID:sequence from status.'),
+        report_id: z.string().max(46).optional().describe('Report ID from status: assignment UUID:sequence.'),
         run_id: z.string().uuid().optional().describe('Select your returned worker family when status lists several; never grants another caller’s workers.'),
         context: z
           .string()
@@ -1318,7 +1318,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
                 .max(80)
                 .optional()
                 .describe(
-                  'User-requested model; app settings default. Account-observed id or alias; invalid choices return observed ids before opening. Availability checked before Send.'
+                  'User-requested model; app settings default. Observed id/alias; invalid choices list observed ids. Availability checked before Send.'
                 ),
               reasoning_effort: z
                 .enum(REASONING_EFFORTS)

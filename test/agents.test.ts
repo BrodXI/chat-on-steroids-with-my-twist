@@ -114,6 +114,7 @@ const {
   agentMessageReceipt,
   stageWorkerReport,
   workerReportStatus,
+  workerReportAcceptancePending,
   waitingForSubAgents,
   REVIEW_MAX_MS,
   REVIEW_TEXT_CHARS,
@@ -904,11 +905,15 @@ describe('scoped worker message receipts', () => {
     expect(workerReportStatus(one.caller)[0]?.last_report).toBeNull();
     expect(offerMessages(PRIME_ID)).toEqual([]);
     expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body')).toThrow(/REPORT_IN_PROGRESS/);
+    expect(workerReportAcceptancePending('c-worker-1')).toBe(true);
+    expect(() => stageFinishAgent(one.caller, 'finished too early')).toThrow(/REPORT_IN_PROGRESS/);
+    expect(finishWorkerConversation('c-worker-1', 'orphan sweep')).toBeNull();
     expect(await persistCriticalSwarmNow()).toBe(true);
     const projected = snapshots.at(-1)!;
     expect(projected.agents.find(row => row.info.id === 'worker-1')?.reportState?.last?.id).toBe(id);
     expect(projected.agents.find(row => row.info.id === PRIME_ID)?.queue[0]?.workerReport).toEqual({ id, kind: 'checkpoint' });
     first.rollback();
+    expect(workerReportAcceptancePending('c-worker-1')).toBe(false);
     expect(workerReportStatus(one.caller)[0]?.last_report).toBeNull();
     const retry = stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body');
     expect(await persistCriticalSwarmNow()).toBe(true);
@@ -931,6 +936,36 @@ describe('scoped worker message receipts', () => {
     expect(workerReportStatus(one.caller)[0]?.last_report?.kind).toBe('blocker');
     expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body')).toThrow(/REPORT_SEQUENCE/);
     expect(workerReportStatus(one.caller)[0]?.checkpoint?.id).toBe(id);
+  });
+
+  it('recovers a critical report projection after a crash and migrates legacy assignments deterministically', async () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const legacy = snapshotSwarm()!;
+    for (const group of [legacy, ...(legacy.activeRuns ?? [])]) {
+      delete group.agents.find(row => row.info.id === 'worker-1')!.reportState;
+    }
+    resetAgentsForTests();
+    restoreSwarm(legacy);
+    const old = workerReportStatus(worker.caller)[0]!;
+    resetAgentsForTests();
+    restoreSwarm(legacy);
+    expect(workerReportStatus(worker.caller)[0]?.assignment_id).toBe(old.assignment_id);
+    expect(old.next_sequence).toBe(1);
+    const snapshots: Array<ReturnType<typeof snapshotSwarm>> = [];
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    const id = old.assignment_id + ':1';
+    const staged = stageWorkerReport(worker.caller, 'checkpoint', id, 'crash boundary');
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const critical = snapshots.at(-1)!;
+    resetAgentsForTests();
+    restoreSwarm(critical);
+    expect(stageWorkerReport(worker.caller, 'checkpoint', id, 'crash boundary')).toMatchObject({
+      repeat: true, messageId: staged.messageId, message: null
+    });
+    expect(offerMessages(PRIME_ID).map(row => row.id)).toEqual([staged.messageId]);
+    expect(workerReportStatus(worker.caller)[0]?.checkpoint?.text).toBe('crash boundary');
+    expect(workerReportStatus({ conversationId: 'foreign-checkpoint-chat' })).toEqual([]);
   });
 
   it('rotates report assignment only on accepted reuse and retains prior checkpoint provenance', () => {
@@ -3792,6 +3827,34 @@ describe('through the MCP endpoint', () => {
     ]);
     return (await pending).result?.structuredContent ?? {};
   };
+
+  it('accepts structured worker reports through MCP, rejects invalid fields and deduplicates a lost response', async () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    const status = await structuredAsChat('c-worker-1', 'status');
+    const row = (status.reports as Array<{ assignment_id: string; next_sequence: number }>)[0]!;
+    const report_id = row.assignment_id + ':' + row.next_sequence;
+    const args = { report_id, text: 'persistent checkpoint from MCP' };
+    expect(await asChat(PRIME_CHAT, 'checkpoint', args)).toMatch(/only an exact worker/i);
+    expect(await asChat('c-worker-1', 'checkpoint', { ...args, to: PRIME_ID })).toMatch(/only valid|invalid/i);
+    let rejectWrite = true;
+    onSwarmPersistNow(async () => {
+      if (rejectWrite) { rejectWrite = false; throw new Error('injected report barrier failure'); }
+    });
+    expect(await asChat('c-worker-1', 'checkpoint', args)).toMatch(/report acceptance failed|injected report barrier failure/i);
+    expect(pendingCount(PRIME_ID)).toBe(0);
+    const accepted = await structuredAsChat('c-worker-1', 'checkpoint', args);
+    expect(accepted).toMatchObject({ action: 'checkpoint', report_id, message_id: expect.any(String), repeat: false });
+    expect(await structuredAsChat('c-worker-1', 'checkpoint', args)).toMatchObject({
+      action: 'checkpoint', report_id, message_id: accepted.message_id, repeat: true
+    });
+    expect(await asChat('c-worker-1', 'blocker', args)).toMatch(/REPORT_CONFLICT/);
+    expect(pendingCount(PRIME_ID)).toBe(1);
+    expect(offerMessages(PRIME_ID)).toEqual([expect.objectContaining({
+      id: accepted.message_id, workerReport: { id: report_id, kind: 'checkpoint' }
+    })]);
+    expect(swarmState().agents.find(agent => agent.id === 'worker-1')?.state).toBe('active');
+  });
 
   it('returns an exact receipt id through MCP and exposes delivery counts without resending', async () => {
     startSwarm(1);

@@ -1194,7 +1194,7 @@ describe('surface boundaries', () => {
       'This worker\'s job: objective, relevant files, constraints and expected handoff.'
     );
     expect(worker.properties.model.description).toBe(
-      'User-requested model; app settings default. Account-observed id or alias; invalid choices return observed ids before opening. Availability checked before Send.'
+      'User-requested model; app settings default. Observed id/alias; invalid choices list observed ids. Availability checked before Send.'
     );
     expect(worker.properties.reasoning_effort.description).toBe(
       'User-requested reasoning only; app settings default. No model change.'

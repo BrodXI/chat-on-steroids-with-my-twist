@@ -3244,6 +3244,7 @@ export function workerReportStatus(input: Caller) {
   const family = selectedFamily(caller);
   if (!status.self || !family) return [];
   const self = status.self;
+  let previewBudget = 6000;
   return [...family.agents.values()].filter(agent => !unpublishedAgents.has(agent) &&
     agent.info.role === 'worker' && (self.id === PRIME_ID || self.id === agent.info.id))
     .flatMap(agent => {
@@ -3251,7 +3252,8 @@ export function workerReportStatus(input: Caller) {
       if (!state) return [];
       const last = state.last;
       const checkpoint = state.checkpoint;
-      const max = self.id === agent.info.id ? MAX_WORKER_REPORT_CHARS : 300;
+      const max = self.id === agent.info.id ? MAX_WORKER_REPORT_CHARS : Math.min(300, previewBudget);
+      if (checkpoint) previewBudget -= Math.min(max, checkpoint.text.length);
       return [{
         worker_id: agent.info.id, assignment_id: state.assignmentId,
         next_sequence: (last?.sequence ?? 0) + 1,
@@ -3691,6 +3693,9 @@ function runProjectionStillOwned(owner: Run): boolean {
 }
 
 function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: readonly string[] = []): StagedFinish {
+  if (agent.stagedReportState || agent.stagedAssignmentState) {
+    throw new AgentError('REPORT_IN_PROGRESS: finish must wait for report or assignment acceptance.');
+  }
   const run = runForAgent(agent);
   if (!canStageFinish(agent)) {
     logInfo(`multi-agent: ${agent.info.id} called finish again after it had already stopped (${agent.info.state})`);
@@ -3781,6 +3786,9 @@ export function stageFinishAgent(caller: Caller, result: string): StagedFinish {
  */
 export function finishAgent(caller: Caller, result: string): FinishResult {
   const agent = finishTarget(caller);
+  if (agent.stagedReportState || agent.stagedAssignmentState) {
+    throw new AgentError('REPORT_IN_PROGRESS: finish must wait for report or assignment acceptance.');
+  }
   if (!canStop(agent.info.state)) {
     logInfo(`multi-agent: ${agent.info.id} called finish again after it had already stopped (${agent.info.state})`);
     return { info: { ...agent.info }, report: null, repeat: true };
@@ -3804,8 +3812,15 @@ export function finishWorkerConversation(conversationId: string, result: string)
   const run = runForConversation(conversationId);
   if (!run || !conversationId) return null;
   const agent = agentForConversationId(conversationId);
-  if (!agent || agent.info.role !== 'worker' || !canStop(agent.info.state)) return null;
+  if (!agent || agent.info.role !== 'worker' || !canStop(agent.info.state) ||
+      agent.stagedReportState || agent.stagedAssignmentState) return null;
   return finishAgent({ conversationId }, result);
+}
+
+/** Bridge observation retries use the same exact worker binding. */
+export function workerReportAcceptancePending(conversationId: string): boolean {
+  const agent = agentForConversationId(conversationId);
+  return Boolean(agent?.info.role === 'worker' && (agent.stagedReportState || agent.stagedAssignmentState));
 }
 
 /** Browser-owned counterpart to stageFinishAgent(), resolved from the worker's bound chat. */
@@ -4003,9 +4018,9 @@ function sleepAgent(agent: Agent, reason: string): FinishResult | null {
   const run = runForAgent(agent);
   if (!run || agent.info.role !== 'worker') return null;
   if (!canStop(agent.info.state)) return null;
-  // A finish crossing its own durable acceptance barrier is the stronger, more specific
-  // statement about the same transition. Never publish two of them.
-  if (activeFinishStages.has(agent)) return null;
+  // An accepted report must precede the stop report in the existing inbox.
+  // Silence maintenance can retry after the staged mutation settles.
+  if (activeFinishStages.has(agent) || agent.stagedReportState || agent.stagedAssignmentState) return null;
   const terminal = ceilingCrossed(agent.info);
   const now = Date.now();
   agent.info.state = terminal ? 'finished' : 'sleeping';

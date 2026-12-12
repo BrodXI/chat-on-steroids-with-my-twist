@@ -226,6 +226,7 @@ import { ownCoreHint,
   reactivateSilentCeilingRunForTerminal,
   persistCriticalSwarmNow,
   stageWorkerConversationFinish,
+  workerReportAcceptancePending,
   workerConversationGone,
   workerRevivalDeliveredSince,
   type WorkerRevival
@@ -2397,6 +2398,7 @@ async function reconcileWorkerFinish(id: string, sessionId: string, observations
   const current = agentInfoForOwnedConversation(id);
   if (!finalText || !current || current.runId !== worker.runId || current.state !== worker.state ||
       current.sleptAt !== worker.sleptAt || current.lastRevivalCommandId !== worker.lastRevivalCommandId) return true;
+  if (workerReportAcceptancePending(id)) return false;
   const staged = stageWorkerConversationFinish(id, finalText);
   if (!staged?.report) return true;
   try {
