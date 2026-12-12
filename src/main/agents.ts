@@ -38,6 +38,8 @@ export const PRIME_ID = 'prime';
  * matter while still telling the sender "Sent", so the limit is a refusal instead.
  */
 const MAX_QUEUE = 200;
+/** Metadata-only acknowledgment history, shared by all members of one family. */
+const MAX_RECEIPT_HISTORY = 512;
 export const MAX_MESSAGE_CHARS = 4000;
 /**
  * Maximum broker prose appended to one MCP result.
@@ -308,9 +310,16 @@ function canStageFinish(agent: Agent): boolean {
   );
 }
 
+type AcknowledgedReceipt = Pick<AgentMessage, 'id' | 'from' | 'to' | 'time' | 'offers'> & {
+  offeredAt: number;
+  ackedAt: number;
+};
+
 interface Agent {
   info: AgentInfo;
   queue: AgentMessage[];
+  /** Only the owning prime stores this family's bounded, non-routing evidence. */
+  acknowledgedReceipts?: AcknowledgedReceipt[];
 }
 
 /**
@@ -575,6 +584,7 @@ interface FinishStageState {
    * write succeeds would silently lose work on a crash/rejected write.
    */
   acknowledgedMessageIds: string[];
+  acknowledgedAt: number;
   settled: boolean;
 }
 const activeFinishStages = new Map<Agent, FinishStageState>();
@@ -3083,6 +3093,48 @@ export function acknowledgeOffers(id: string, byFinish = false, callStartedAt = 
   return acknowledgeAgentOffers(agent, byFinish, callStartedAt);
 }
 
+function receiptTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** Whitelist persisted evidence. Neither message bodies nor cross-family routing survive here. */
+function parseAcknowledgedReceipt(raw: unknown, agents: Map<string, Agent>): AcknowledgedReceipt | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { id, from, to, time, offeredAt, offers, ackedAt, fromRunId } = raw as Partial<AgentMessage>;
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}$/.test(id) || fromRunId !== undefined ||
+      typeof from !== 'string' || typeof to !== 'string' ||
+      !receiptTimestamp(time) || !receiptTimestamp(offeredAt) || !receiptTimestamp(ackedAt) ||
+      typeof offers !== 'number' || !Number.isSafeInteger(offers) || offers < 1) return null;
+  const sender = agents.get(from);
+  const recipient = agents.get(to);
+  if (!sender || !recipient || sender === recipient ||
+      !((from === PRIME_ID && sender.info.role === 'prime' && recipient.info.role === 'worker') ||
+        (to === PRIME_ID && recipient.info.role === 'prime' && sender.info.role === 'worker'))) return null;
+  return { id, from, to, time, offeredAt, offers, ackedAt };
+}
+
+function appendAcknowledgedReceipts(
+  agents: Map<string, Agent>,
+  previous: readonly AcknowledgedReceipt[],
+  messages: readonly AgentMessage[],
+  ackedAt: number
+): AcknowledgedReceipt[] {
+  const next = [...previous];
+  for (const message of messages) {
+    if (unpublishedMessages.has(message)) continue;
+    const receipt = parseAcknowledgedReceipt({ ...message, ackedAt }, agents);
+    // Preserve collisions rather than choosing one ambiguous short historical id.
+    if (receipt) next.push(receipt);
+  }
+  return next.slice(-MAX_RECEIPT_HISTORY);
+}
+
+function retainAcknowledgments(agents: Map<string, Agent>, messages: readonly AgentMessage[], ackedAt: number): void {
+  const prime = agents.get(PRIME_ID);
+  if (!prime || messages.length === 0) return;
+  prime.acknowledgedReceipts = appendAcknowledgedReceipts(agents, prime.acknowledgedReceipts ?? [], messages, ackedAt);
+}
+
 function acknowledgeAgentOffers(
   agent: Agent,
   byFinish = false,
@@ -3105,6 +3157,8 @@ function acknowledgeAgentOffers(
   if (offered.length === 0) return [];
   const now = Date.now();
   for (const message of offered) message.ackedAt = now;
+  const owner = allFamilies().find(family => family.agents.get(agent.info.id) === agent);
+  if (owner) retainAcknowledgments(owner.agents, offered, now);
   agent.info.delivered += offered.length;
   recount(agent);
   changed('telemetry');
@@ -3175,12 +3229,13 @@ export function agentMessageReceipt(input: Caller, messageId: string) {
   const family = selectedFamily(caller);
   if (!status.self || !family || !/^[0-9a-f]{8}$/.test(messageId)) return null;
   const memberId = status.self.id;
-  const rows = [...family.agents.values()]
+  const live = [...family.agents.values()]
     .filter(agent => !unpublishedAgents.has(agent))
     .flatMap(agent => agent.queue)
-    .filter(message => message.id === messageId && !message.fromRunId &&
-      !unpublishedMessages.has(message) &&
-      (memberId === PRIME_ID || message.from === memberId || message.to === memberId));
+    .filter(message => message.ackedAt === null && !message.fromRunId && !unpublishedMessages.has(message));
+  const retained = family.agents.get(PRIME_ID)?.acknowledgedReceipts ?? [];
+  const rows = [...live, ...retained].filter(message => message.id === messageId &&
+    (memberId === PRIME_ID || message.from === memberId || message.to === memberId));
   if (rows.length !== 1) return null;
   const message = rows[0]!;
   const timestamp = (value: number | null): number | null =>
@@ -3193,7 +3248,7 @@ export function agentMessageReceipt(input: Caller, messageId: string) {
     from: message.from,
     to: message.to,
     state: acknowledged !== null ? 'acknowledged' :
-      offered !== null && message.offeredViaRevival ? 'browser_accepted' :
+      offered !== null && 'offeredViaRevival' in message && message.offeredViaRevival ? 'browser_accepted' :
       offered !== null ? 'offered' : 'queued',
     queued_at: timestamp(message.time),
     offered_at: offered,
@@ -3465,6 +3520,7 @@ function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: reado
     agent,
     ...planned,
     acknowledgedMessageIds: [...new Set(acknowledgedMessageIds)],
+    acknowledgedAt: planned.info.sleptAt ?? Date.now(),
     settled: false
   };
   activeFinishStages.set(agent, stage);
@@ -3482,14 +3538,14 @@ function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: reado
       // Publishing those same facts changes only live readers and the debounced mirror.
       if (stage.acknowledgedMessageIds.length > 0) {
         const acked = new Set(stage.acknowledgedMessageIds);
-        const now = Date.now();
-        let delivered = 0;
+        const delivered: AgentMessage[] = [];
         for (const message of agent.queue) {
           if (message.ackedAt !== null || !acked.has(message.id)) continue;
-          message.ackedAt = now;
-          delivered += 1;
+          message.ackedAt = stage.acknowledgedAt;
+          delivered.push(message);
         }
-        agent.info.delivered += delivered;
+        retainAcknowledgments(stage.run.agents, delivered, stage.acknowledgedAt);
+        agent.info.delivered += delivered.length;
         recount(agent);
       }
       // Feature-disable parking may already have put the live row into `sleeping`. The staged
@@ -5416,6 +5472,8 @@ export function restoreRetiredWorkers(snapshot: RetiredWorkersSnapshot | null): 
 interface SerializedAgent {
   info: AgentInfo;
   queue: AgentMessage[];
+  /** Additive v8 field: only the prime entry may contain family receipt metadata. */
+  acknowledgedReceipts?: AcknowledgedReceipt[];
 }
 
 interface DormantRunSnapshot {
@@ -5634,6 +5692,15 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
     includeUnpublished
       ? [...activeFinishStages.values()].filter((stage) => !stage.settled && stage.run.agents === agents)
       : [];
+  // Use the same staged finish barrier as the queue removal and prime report. Never
+  // publish these acknowledgments in an ordinary snapshot until the finish commits.
+  let receipts = agents.get(PRIME_ID)?.acknowledgedReceipts ?? [];
+  for (const finish of stagedFinishes) {
+    const ids = new Set(finish.acknowledgedMessageIds);
+    receipts = appendAcknowledgedReceipts(agents, receipts,
+      finish.agent.queue.filter(message => message.ackedAt === null && ids.has(message.id)),
+      finish.acknowledgedAt);
+  }
   return [...agents.values()]
     .filter((agent) => !unpublishedAgents.has(agent) || (includeUnpublished && stagedEligible))
     .map((agent) => {
@@ -5677,7 +5744,8 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
       if (includeUnpublished && agent.info.id === PRIME_ID) {
         queue.push(...stagedFinishes.map((stage) => ({ ...stage.report })));
       }
-      return { info, queue };
+      return { info, queue, ...(agent.info.id === PRIME_ID && receipts.length > 0 ?
+        { acknowledgedReceipts: receipts.map(receipt => ({ ...receipt })) } : {}) };
     });
 }
 
@@ -6004,6 +6072,16 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
     agents.set(entry.info.id, agent);
     if (agent.info.role === 'worker' && agent.info.managedWorktree) managedWorktreeHistoryPossible = true;
   }
+  const prime = agents.get(PRIME_ID);
+  const rawReceipts = entries.find(entry => entry?.info?.id === PRIME_ID)?.acknowledgedReceipts;
+  if (prime && Array.isArray(rawReceipts)) {
+    if (rawReceipts.length > MAX_RECEIPT_HISTORY) repaired = true;
+    prime.acknowledgedReceipts = rawReceipts.slice(-MAX_RECEIPT_HISTORY).flatMap(raw => {
+      const receipt = parseAcknowledgedReceipt(raw, agents);
+      if (!receipt) { repaired = true; return []; }
+      return [receipt];
+    });
+  } else if (rawReceipts !== undefined) repaired = true;
   return { agents, repaired };
 }
 

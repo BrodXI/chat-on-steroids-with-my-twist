@@ -4517,6 +4517,14 @@ the current incarnation. Restore preserves an alias that was actually saved; it 
 legacy reply address that an older build had already evicted from its bounded history. Ordinary prime results
 collect all its inboxes under one shared output budget, label repeated worker names by run, and
 acknowledge only messages actually offered. A wake returns its fresh incarnation ID.
+The scoped `agents receipt` lookup reports retained same-family message evidence only. Queued,
+offered, browser-accepted and acknowledged are distinct; acknowledgment is not task completion.
+The existing v8 broker snapshot keeps at most 512 metadata-only acknowledged receipts per family
+on its prime entry. This evidence neither grants routing nor retains acknowledged message bodies.
+Unknown, pruned, ambiguous and missing legacy receipts never imply failure; ordinary offers reset
+on restart, while browser acceptance retains its existing stronger proof. Browser-final
+acknowledgment metadata crosses the same staged finish barrier as the queue removal and report;
+ordinary acknowledgment retains the existing debounced persistence semantics.
 If late proof identifies a provisional prime as an existing worker, its accepted fleet is
 attached to that worker's real root prime; the worker cannot control descendants or spawn more.
 Spawn acceptance remains atomic when proof arrives during its disk barrier: the unpublished

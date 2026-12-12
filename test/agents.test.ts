@@ -824,10 +824,67 @@ describe('scoped worker message receipts', () => {
     const saved = snapshotSwarm();
     resetAgentsForTests();
     restoreSwarm(saved);
-    // The existing snapshot intentionally compacts acknowledged rows. Missing receipt
-    // evidence is unknown, never proof of failure, while the aggregate count survives.
-    expect(agentMessageReceipt(prime, id)).toBeNull();
+    // Acknowledged bodies stay compacted, but bounded metadata survives restart.
+    expect(agentMessageReceipt(prime, id)).toMatchObject({ state: 'acknowledged', offers: 1, acknowledged_at: expect.any(Number) });
+    expect(agentMessageReceipt(one.caller, id)?.state).toBe('acknowledged');
+    expect(agentMessageReceipt(two.caller, id)).toBeNull();
+    expect(JSON.stringify(saved)).not.toContain('private assignment');
+    expect(offerMessages('worker-1')).toEqual([]);
     expect(statusForCaller(prime).state.agents.find(agent => agent.id === 'worker-1')?.delivered).toBe(1);
+  });
+
+  it('restores legacy snapshots without inventing missing receipts and resets uncertain offers', () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    const old = sendMessage(prime, 'worker-1', 'acknowledged before upgrade');
+    offerMessages('worker-1');
+    acknowledgeOffers('worker-1');
+    const pending = sendMessage(prime, 'worker-1', 'ordinary offer without proof');
+    offerMessages('worker-1');
+    const saved = snapshotSwarm()!;
+    for (const group of [saved, ...(saved.activeRuns ?? [])]) {
+      delete group.agents.find(entry => entry.info.id === PRIME_ID)!.acknowledgedReceipts;
+    }
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    expect(agentMessageReceipt(prime, old.id)).toBeNull();
+    expect(agentMessageReceipt(prime, pending.id)?.state).toBe('queued');
+    expect(statusForCaller(prime).state.agents.find(agent => agent.id === 'worker-1')?.delivered).toBe(1);
+    expect(offerMessages('worker-1').map(message => message.id)).toEqual([pending.id]);
+  });
+
+  it('bounds metadata per family and excludes other owners, malformed records and ambiguous ids', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    let last = '';
+    for (let n = 0; n < 513; n++) {
+      last = sendMessage(prime, 'worker-1', 'retained body ' + n).id;
+      offerMessages('worker-1');
+      acknowledgeOffers('worker-1');
+    }
+    const saved = snapshotSwarm()!;
+    const entry = saved.activeRuns![0]!.agents.find(agent => agent.info.id === PRIME_ID)!;
+    const history = entry.acknowledgedReceipts!;
+    expect(history).toHaveLength(512);
+    expect(history.at(-1)?.id).toBe(last);
+    expect(JSON.stringify(history)).not.toContain('retained body');
+    const lastRow = history.at(-1)!;
+    // Corrupt input cannot assert receipt evidence for nonexistent peers or invalid timestamps.
+    entry.acknowledgedReceipts = [
+      { ...lastRow, id: 'ffffffff', to: 'worker-999' },
+      { ...lastRow, id: 'eeeeeeee', ackedAt: -1 },
+      lastRow,
+      { ...lastRow, from: 'worker-1', to: PRIME_ID }
+    ];
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    expect(agentMessageReceipt(prime, 'ffffffff')).toBeNull();
+    expect(agentMessageReceipt(prime, 'eeeeeeee')).toBeNull();
+    expect(agentMessageReceipt(prime, last)).toBeNull();
+    expect(agentMessageReceipt(worker.caller, last)).toBeNull();
+    const foreign = { conversationId: 'another-receipt-prime' };
+    startSwarm(1, foreign);
+    expect(agentMessageReceipt(foreign, last)).toBeNull();
   });
 
   it('retains browser acceptance without treating it as an acknowledgment after restart', () => {
@@ -1930,17 +1987,26 @@ describe('a worker that is sleeping', () => {
     // The one disk generation that says the worker slept also says the already-delivered row
     // is gone and the prime report exists. Live readers stay pre-finish until commit.
     expect(projected.agents.find((entry) => entry.info.id === 'worker-1')?.queue).toEqual([]);
+    const receiptId = offered[0]!.id;
+    const projectedReceipt = projected.agents.find((entry) => entry.info.id === PRIME_ID)?.acknowledgedReceipts?.at(-1);
+    expect(projectedReceipt).toMatchObject({ id: receiptId, ackedAt: expect.any(Number) });
+    expect(agentMessageReceipt(prime, receiptId)?.state).toBe('offered');
+    expect(snapshotSwarm()!.agents.find(entry => entry.info.id === PRIME_ID)?.acknowledgedReceipts).toBeUndefined();
     expect(projected.agents.find((entry) => entry.info.id === PRIME_ID)?.queue.at(-1)?.text).toContain('final browser answer');
     expect(swarmState().agents.find((agent) => agent.id === 'worker-1')).toMatchObject({ state: 'active', pending: 1 });
 
     // A rejected acceptance write must restore the exact offer; it is still retryable work.
     staged!.rollback();
     expect(swarmState().agents.find((agent) => agent.id === 'worker-1')).toMatchObject({ state: 'active', pending: 1 });
+    expect(agentMessageReceipt(prime, receiptId)?.state).toBe('offered');
 
     const retry = stageWorkerConversationFinish('c-worker-1', 'final browser answer');
     expect(await persistCriticalSwarmNow()).toBe(true);
     retry!.commit();
     expect(swarmState().agents.find((agent) => agent.id === 'worker-1')).toMatchObject({ state: 'sleeping', pending: 0 });
+    const acceptedReceipt = persisted.at(-1)!.agents.find(entry => entry.info.id === PRIME_ID)?.acknowledgedReceipts?.at(-1);
+    expect(agentMessageReceipt(prime, receiptId)).toMatchObject({ state: 'acknowledged', acknowledged_at: acceptedReceipt?.ackedAt });
+    expect(snapshotSwarm()!.agents.find(entry => entry.info.id === PRIME_ID)?.acknowledgedReceipts).toEqual([acceptedReceipt]);
 
     stageMessages(prime, [{ to: 'worker-1', text: 'now inspect only the lexer' }]).commit();
     const revival = pendingWorkerRevivals()[0]!;
