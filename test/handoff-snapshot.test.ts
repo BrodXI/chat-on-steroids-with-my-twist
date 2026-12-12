@@ -230,7 +230,7 @@ describe('verified session snapshot in handoffs', () => {
     expect(handoff.text).not.toContain('- Ran check-6 (');
   });
 
-  it('adds nothing to sessions without recorded file changes or command runs', async () => {
+  it('adds no tool snapshot to sessions without recorded file changes or command runs', async () => {
     const session = await createSession({ conversationId: 'snap-empty' });
     await appendEvent(session.id, {
       kind: 'user_message',
@@ -239,6 +239,15 @@ describe('verified session snapshot in handoffs', () => {
       message: { text: 'Just talking through the architecture.', truncated: false, chars: 38 }
     });
 
+    const handoff = await prepareHandoff({ sessionId: session.id, text: BASE_BRIEF });
+    // The fork independently preserves original authored requests. Absence of
+    // verified tool evidence must not remove that separate handoff protection.
+    expect(handoff.text).toBe(BASE_BRIEF + '\n\nRecorded authored requests not quoted verbatim in the brief (earlier requests may have been superseded; use history_read for exact text):\n[seq 1 | user_message] Just talking through the architecture.\nEnd of recorded authored requests.');
+    expect(handoff.text).not.toContain('Verified tool evidence from this chat');
+  });
+
+  it('leaves the brief unchanged when neither tool evidence nor authored requests exist', async () => {
+    const session = await createSession({ conversationId: 'snap-no-events' });
     const handoff = await prepareHandoff({ sessionId: session.id, text: BASE_BRIEF });
     expect(handoff.text).toBe(BASE_BRIEF);
   });
