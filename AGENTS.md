@@ -5013,6 +5013,11 @@ A completed MCP-backed response without final text is a recovery indication, not
 normal chats use two minutes before reload and one minute of listening after confirmed reload.
 An unfinished response uses shared Continue recovery; a canonical final releases Goal/Loop
 decision preparation without another silence wait.
+The page's settling watcher yields its pickup to the existing durable reply cursor for the exact
+recorded final, including when a stale native Stop control would otherwise hold the watcher forever.
+That cursor owns the terminal probe, recovery deadline and Stop claim; active tools, new work,
+queued user input and missing terminal proof remain vetoes. One pickup request owns the page lock;
+navigation clears that chat's local lock and owed turn, and late releases are fenced to their epoch.
 Fresh work invalidates that debt and any captured draft, including across async activity reads.
 Pro uses ten-minute silence (five on Thinking failed) and five-minute listening/deferral.
 If the source reports work before a prepared continuation reaches native Send, abandon that

@@ -2088,6 +2088,8 @@
     // longer on screen — and `goalTurnId` carried a finished turn's id across as the id this
     // chat must not draft twice. The watch loop itself notices the change on its own tick and
     // exits; what it leaves behind is what this clears.
+    goalBusy = false;
+    goalOwedTurn = null;
     goalTurnId = null;
     goalRetries = 0;
     goalRetryWaitMs = 0;
@@ -8816,8 +8818,10 @@
         try {
           await requestGoalDraft(forTurn, () => alive && conversationId === forId && epoch === forEpoch && goalTurnId === forTurn);
         } finally {
-          goalBusy = false;
-          goalIdled();
+          if (epoch === forEpoch && conversationId === forId) {
+            goalBusy = false;
+            goalIdled();
+          }
         }
       }
     } finally {
@@ -11393,6 +11397,7 @@
     }
     goalOwedTurn = null;
     goalTurnId = endedTurnId;
+    goalTicketId = null;
     goalRetries = 0;
     setGoalPhase('');
     // Goal is now authoritative for this exact completed turn. Raising the sender tab is a
@@ -11497,8 +11502,8 @@
       const target = conversationId, forEpoch = epoch, revision = turnProgressRevision;
       const safe = () => alive && epoch === forEpoch && conversationId === target && CLF_DOM.conversationId() === target &&
         turnProgressRevision === revision && goalConfig?.pending?.replyId === pending.replyId &&
-        goalConfig?.pending?.acceptedAt === pending.acceptedAt && goalUsable() &&
-        !stopRequestedAt && pendingTools === 0 && !nativeBusy && !job?.busy &&
+        goalConfig?.pending?.acceptedAt === pending.acceptedAt && goalUsable() && !goalConfig?.queuePending &&
+        !generating && !stopRequestedAt && pendingTools === 0 && !nativeBusy && !job?.busy &&
         CLF_DOM.composerVisible() && !(CLF_DOM.composerText() || '').trim() && !CLF_DOM.hasComposerAttachments() &&
         !CLF_DOM.errors().some(error => error.blocking === true);
       void (async () => {
@@ -11509,7 +11514,8 @@
       })()
         .catch(() => undefined)
         .finally(() => {
-          if (epoch === forEpoch && conversationId === target) goalBusy = false;
+          if (epoch !== forEpoch || conversationId !== target) return;
+          goalBusy = false;
           goalIdled();
         });
       return;
@@ -11532,7 +11538,16 @@
       epoch === forEpoch &&
       goalTurnId === forTurn &&
       goalTicketId === ticketId;
-    void requestGoalDraft(forTurn, current, true);
+    // Hold the same pickup lock as the live watcher: an activity response can
+    // offer a draft or a newer final while this request is still in flight.
+    goalBusy = true;
+    void requestGoalDraft(forTurn, current, true).finally(() => {
+      if (epoch !== forEpoch || conversationId !== forId) return;
+      goalBusy = false;
+      renderControl();
+      injectStage();
+      goalIdled();
+    });
   }
 
   /**
@@ -11555,6 +11570,7 @@
     const forId = conversationId;
     const forEpoch = epoch;
     const current = () => alive && conversationId === forId && epoch === forEpoch && goalTurnId === forTurn;
+    let handoffToDurable = false;
     try {
       // A long-running local tool can legitimately outlast the old five-minute watch.
       // Retiring the watcher at that deadline left goalTurnId claimed and the panel
@@ -11581,9 +11597,30 @@
         if (!goalUsable()) return void setGoalPhase('');
         const nextText = briefSoFar(ended, text);
         const nextActivity = briefActivityMark(ended);
-        const pending = await peekPendingTools();
+        const pending = await peekPendingTools(forId);
         if (!current()) return;
-        const busy = CLF_DOM.generating() || pending === null || pending > 0;
+        // Recheck work and policy after the bridge round trip. A queue, a new
+        // generation or compaction may have arrived while the count was read.
+        if (generating || !goalUsable()) return void setGoalPhase('');
+        if (nativeBusy || job?.busy || goalConfig?.queuePending) {
+          goalTurnId = null;
+          goalTicketId = null;
+          setGoalPhase('');
+          return;
+        }
+        const nativeGenerating = CLF_DOM.generating();
+        const durable = goalConfig?.pending;
+        if (goalDraft?.turnId === forTurn) return;
+        if (nativeGenerating && pending === 0 && durable?.replyId && durable.turnId === forTurn) {
+          // The app already recorded this exact final. A stale Stop control
+          // must go through its existing terminal-proof/deadline/Stop-claim
+          // path. Holding goalBusy here prevents that path from ever running.
+          // Do not interpret a busy button or elapsed time as permission to send.
+          goalTicketId = null;
+          handoffToDurable = true;
+          return;
+        }
+        const busy = nativeGenerating || pending === null || pending > 0;
         if (busy || nextText !== text || nextActivity !== activity) {
           text = nextText;
           activity = nextActivity;
@@ -11600,6 +11637,14 @@
           void pullActivity();
           return;
         }
+        // Once the exact durable reply is visible it owns pickup, including
+        // its acceptance identity and retry fence. Do not open a second local
+        // request that the next activity poll could mistake for unclaimed debt.
+        if (durable?.replyId && durable.turnId === forTurn) {
+          goalTicketId = null;
+          handoffToDurable = true;
+          return;
+        }
         await requestGoalDraft(forTurn, current);
         return;
       }
@@ -11612,6 +11657,7 @@
         renderControl();
         injectStage();
         goalIdled();
+        if (handoffToDurable) maybeRecoverDurableGoalTurn();
       }
     }
   }
@@ -11657,12 +11703,14 @@
     }
     goalBusy = true;
     try {
-      await requestGoalDraft(forTurn, current);
+      await requestGoalDraft(forTurn, current, forTicket !== null);
     } finally {
-      goalBusy = false;
-      renderControl();
-      injectStage();
-      goalIdled();
+      if (epoch === forEpoch && conversationId === forId) {
+        goalBusy = false;
+        renderControl();
+        injectStage();
+        goalIdled();
+      }
     }
   }
 
@@ -11771,8 +11819,10 @@
       if (goalTurnId === draft.turnId) { goalTurnId = null; goalTicketId = null; }
       setGoalPhase('');
     } finally {
-      if (alive && epoch === forEpoch && conversationId === target) goalBusy = wasBusy;
-      goalIdled();
+      if (alive && epoch === forEpoch && conversationId === target) {
+        goalBusy = wasBusy;
+        goalIdled();
+      }
     }
   }
 
@@ -11935,6 +11985,7 @@
       preparedDraft?.dispose();
       if (!onDocument()) return;
       if (!sendAttempted && (workResumed || sourceBusy())) await deferGoalDraftForWork(draft);
+      if (!onDocument()) return;
       goalBusy = false;
       goalIdled();
       // Only once the draft is spent. This marks when *this draft* first found the composer
