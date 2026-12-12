@@ -111,6 +111,7 @@ const {
   swarmState,
   swarmStateForCaller,
   statusForCaller,
+  agentMessageReceipt,
   waitingForSubAgents,
   REVIEW_MAX_MS,
   REVIEW_TEXT_CHARS,
@@ -798,6 +799,58 @@ describe('star topology', () => {
     fillContext('c-worker-1');
     expect(finishAgent(worker.caller, 'done').info.state).toBe('finished');
     expect(() => sendMessage(prime, 'worker-1', 'one more thing')).toThrow(/finished/);
+  });
+});
+
+describe('scoped worker message receipts', () => {
+  it('exposes committed same-family rows only and separates queue, offer and acknowledgment', () => {
+    startSwarm(2);
+    const one = startWorker('worker-1');
+    const two = startWorker('worker-2');
+    const staged = stageMessages(prime, [{ to: 'worker-1', text: 'private assignment' }]);
+    const id = staged.messages[0]!.id;
+    expect(agentMessageReceipt(prime, id)).toBeNull();
+    staged.commit();
+    expect(agentMessageReceipt(prime, id)).toMatchObject({ message_id: id, from: PRIME_ID, to: 'worker-1', state: 'queued', offered_at: null, acknowledged_at: null });
+    expect(agentMessageReceipt(one.caller, id)?.state).toBe('queued');
+    expect(agentMessageReceipt(two.caller, id)).toBeNull();
+    expect(agentMessageReceipt({ conversationId: 'unrelated-receipt-chat' }, id)).toBeNull();
+    expect(JSON.stringify(agentMessageReceipt(prime, id))).not.toContain('private assignment');
+    expect(offerMessages('worker-1')).toHaveLength(1);
+    expect(agentMessageReceipt(prime, id)).toMatchObject({ state: 'offered', offers: 1, acknowledged_at: null });
+    expect(acknowledgeOffers('worker-1')).toHaveLength(1);
+    expect(agentMessageReceipt(prime, id)).toMatchObject({ state: 'acknowledged', acknowledged_at: expect.any(Number) });
+    expect(pendingCount('worker-1')).toBe(0);
+    const saved = snapshotSwarm();
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    expect(agentMessageReceipt(prime, id)?.state).toBe('acknowledged');
+  });
+
+  it('retains browser acceptance without treating it as an acknowledgment after restart', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    finishAgent(worker.caller, 'first task done');
+    const staged = stageMessages(prime, [{ to: 'worker-1', text: 'next task' }]);
+    const id = staged.messages[0]!.id;
+    staged.commit();
+    const revival = pendingWorkerRevivals()[0]!;
+    expect(noteWorkerRevived('worker-1', 'c-worker-1', revival.messageIds)).toBe(true);
+    expect(agentMessageReceipt(prime, id)?.state).toBe('browser_accepted');
+    const saved = snapshotSwarm();
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    expect(agentMessageReceipt(prime, id)?.state).toBe('browser_accepted');
+    expect(agentMessageReceipt(prime, id)?.acknowledged_at).toBeNull();
+  });
+
+  it('does not expose a rejected staged message', () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    const staged = stageMessages(prime, [{ to: 'worker-1', text: 'rejected' }]);
+    const id = staged.messages[0]!.id;
+    staged.rollback();
+    expect(agentMessageReceipt(prime, id)).toBeNull();
   });
 });
 
@@ -3604,6 +3657,22 @@ describe('through the MCP endpoint', () => {
     ]);
     return (await pending).result?.structuredContent ?? {};
   };
+
+  it('returns an exact receipt id through MCP and exposes delivery counts without resending', async () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    const sent = await structuredAsChat(PRIME_CHAT, 'message', { to: 'worker-1', text: 'receipt test assignment' });
+    expect(sent).toMatchObject({ action: 'message', queued: [{ to: 'worker-1' }],
+      receipts: [{ message_id: expect.stringMatching(/^[0-9a-f]{8}$/), to: 'worker-1', state: 'queued' }] });
+    const [{ message_id }] = sent.receipts as Array<{ message_id: string }>;
+    const read = await structuredAsChat(PRIME_CHAT, 'receipt', { receipt_id: message_id });
+    expect(read).toMatchObject({ action: 'receipt', receipt: { message_id, state: 'queued' } });
+    const status = await structuredAsChat(PRIME_CHAT, 'status');
+    expect(status.agents).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: 'worker-1', waiting: 1, awaiting_ack: 0, acknowledged: 0
+    })]));
+    expect(pendingCount('worker-1')).toBe(1);
+  });
 
   /**
    * Makes a call that ChatGPT's own message model names, from one conversation.

@@ -3162,6 +3162,46 @@ export function acknowledgeLocalReports(caller: Caller, messageIds: readonly str
   return acknowledged;
 }
 
+/**
+ * Read the retained receipt of one same-family message. A receipt is evidence, not a grant:
+ * the normal exact-caller family selection and member identity are checked first. Cross-family
+ * prime messages have a different routing contract and are intentionally not exposed here.
+ * Short historical message ids can collide; an ambiguous or pruned row is unknown, not failed.
+ */
+export function agentMessageReceipt(input: Caller, messageId: string) {
+  const caller = exactCaller(input);
+  const status = statusForCaller(caller);
+  requireFamilySelection(caller);
+  const family = selectedFamily(caller);
+  if (!status.self || !family || !/^[0-9a-f]{8}$/.test(messageId)) return null;
+  const memberId = status.self.id;
+  const rows = [...family.agents.values()]
+    .filter(agent => !unpublishedAgents.has(agent))
+    .flatMap(agent => agent.queue)
+    .filter(message => message.id === messageId && !message.fromRunId &&
+      !unpublishedMessages.has(message) &&
+      (memberId === PRIME_ID || message.from === memberId || message.to === memberId));
+  if (rows.length !== 1) return null;
+  const message = rows[0]!;
+  const timestamp = (value: number | null): number | null =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  const acknowledged = timestamp(message.ackedAt);
+  const offered = timestamp(message.offeredAt);
+  return {
+    run_id: familyKey(family),
+    message_id: message.id,
+    from: message.from,
+    to: message.to,
+    state: acknowledged !== null ? 'acknowledged' :
+      offered !== null && message.offeredViaRevival ? 'browser_accepted' :
+      offered !== null ? 'offered' : 'queued',
+    queued_at: timestamp(message.time),
+    offered_at: offered,
+    acknowledged_at: acknowledged,
+    offers: message.offers
+  } as const;
+}
+
 export function pendingCount(id: string, runId?: string): number {
   const run = scopedRun(runId);
   return run?.agents.get(id)?.info.pending ?? 0;

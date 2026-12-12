@@ -134,6 +134,7 @@ import {
   requestWorkerBootstraps,
   requestWorkerRevivals,
   statusForCaller,
+  agentMessageReceipt,
   stageFinishAgent,
   stageMessages,
   stagePrimeMessage,
@@ -1286,9 +1287,10 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
       description:
         'Runs workers as separate ChatGPT chats, not ChatGPT’s own in-conversation subagents. Without model/reasoning_effort, saved app defaults apply; they are set only for a user’s explicit request. A suitable sleeping worker is reused with message, not respawned. ' +
         'message: prime↔worker. Reports arrive with tool results, not by restarting an idle prime. ' +
-        'status: your active, sleeping/revivable and terminal workers, incl. parked families, and pending reports; one call before a final answer collects them. Repeated polling adds nothing. finish: records the report, then normally sleeps.',
+        'status: your active, sleeping/revivable and terminal workers, incl. parked families, and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: inspect a retained same-family message ID without resending it. finish: records the report, then normally sleeps.',
       inputSchema: z.object({
-        action: z.enum(['spawn', 'message', 'status', 'finish']).describe('What to do.'),
+        action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt']).describe('What to do.'),
+        receipt_id: z.string().regex(/^[0-9a-f]{8}$/).optional().describe('receipt: the retained same-family message ID returned by message.'),
         run_id: z.string().uuid().optional().describe('Select your returned worker family when status lists several; never grants another caller’s workers.'),
         context: z
           .string()
@@ -1366,7 +1368,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           )
       })
       .superRefine((input, ctx) => {
-        const reject = (field: 'context' | 'workers' | 'messages' | 'to' | 'target_run_id' | 'text' | 'result', message: string): void => {
+        const reject = (field: 'context' | 'workers' | 'messages' | 'to' | 'target_run_id' | 'text' | 'result' | 'receipt_id', message: string): void => {
           if (input[field] !== undefined) ctx.addIssue({ code: 'custom', path: [field], message });
         };
         if (input.action !== 'spawn') {
@@ -1380,6 +1382,8 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           reject('text', 'text is only valid with action=message');
         }
         if (input.action !== 'finish') reject('result', 'result is only valid with action=finish');
+        if (input.action !== 'receipt') reject('receipt_id', 'receipt_id is only valid with action=receipt');
+        else if (!input.receipt_id) ctx.addIssue({ code: 'custom', path: ['receipt_id'], message: 'receipt requires receipt_id' });
       })
       .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
@@ -1548,6 +1552,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
               action: 'message',
               run_id: runId,
               queued: sent.map((message) => ({ to: message.to })),
+              receipts: sent.map(message => ({ message_id: message.id, to: message.to, state: 'queued' as const })),
               waking: woken
             }
           };
@@ -1585,6 +1590,18 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
               }
             ],
             structuredContent: { action: 'finish', self: info.id, state: info.state, repeat }
+          };
+        }
+
+        if (input.action === 'receipt') {
+          if (!input.receipt_id) return fail('agents action=receipt requires receipt_id.');
+          const caller = await callerNow(startedAt, { runId: input.run_id });
+          const receipt = agentMessageReceipt(caller, input.receipt_id);
+          return {
+            content: [{ type: 'text' as const, text: receipt
+              ? `Message ${receipt.message_id}: ${receipt.state}. Acknowledgment is delivery evidence, not task completion.`
+              : 'Receipt unknown: no unique retained same-family message is visible to this caller. This does not establish a delivery failure.' }],
+            structuredContent: { action: 'receipt', receipt }
           };
         }
 
@@ -1694,6 +1711,8 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
               state: info.state,
               revivable: info.revivable,
               waiting: info.pending,
+              awaiting_ack: info.awaitingAck,
+              acknowledged: info.delivered,
               needs_user_approval: needsApproval(info),
               result: info.result ?? null
             }))

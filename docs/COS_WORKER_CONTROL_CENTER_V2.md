@@ -50,3 +50,6 @@ Keep existing agents.spawn/message/status/finish compatible. Planned explicit ac
 - [ ] Phase 7: end-to-end Windows qualification and verified release.
 
 Every milestone records exact source, tests, limitations and completion evidence. Source implementation alone does not mark a milestone qualified.
+
+### Phase 1a source increment
+The broker now projects retained same-family receipt evidence through `agents action=receipt` with `receipt_id`; the existing `message` result includes additive `receipts` entries and `status` includes `awaiting_ack` and `acknowledged`. The lookup uses exact family and participant scope; staged/unpublished, cross-family, ambiguous or absent/pruned rows are unknown. A normal tool-result offer may revert to queued on restore because its receipt is uncertain; browser-proven acceptance and acknowledged rows retain their stronger evidence. No new send path, permission or scheduler is introduced. Regression coverage is added; qualification remains pending.
