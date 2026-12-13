@@ -4,7 +4,7 @@ import { startBridge } from '../bridge.js';
 import { wakeBrowserUrl, resetBrowserStartupForTests } from '../browser-startup.js';
 import { getConfig } from '../config.js';
 import { logInfo } from '../logger.js';
-import { enqueueInput, cancelInput, listInputs, noteInputStartupError, retireRemovedOpening, type InputArgs, type InputEntry } from './input.js';
+import { enqueueInput, cancelInput, listInputs, noteInputStartupError, retireRemovedOpening, type InputArgs, type InputEntry, type InputCancellationGuard } from './input.js';
 
 function wakeBrowser(entry: InputEntry, signal: AbortSignal, retry = false): Promise<void> {
   const marker = `cos-input=${encodeURIComponent(entry.id)}`;
@@ -64,8 +64,14 @@ async function deliver(entry: InputEntry, signal: AbortSignal, retry = false): P
 // Only transient startup work lives here; the outbox owns accepted messages.
 const starting = new Map<string, AbortController>();
 let stopped = false;
-export async function cancelDesktopInput(id: string): Promise<boolean> {
+export async function cancelDesktopInput(id: string, guard?: InputCancellationGuard): Promise<boolean> {
   const start = starting.get(id);
+  if (guard) {
+    // Never abort startup on a rejected or stale model cancellation.
+    const cancelled = await cancelInput(id, guard);
+    if (cancelled) start?.abort(new Error('Input cancelled'));
+    return cancelled;
+  }
   start?.abort(new Error('Input cancelled'));
   return await cancelInput(id) || !!start;
 }

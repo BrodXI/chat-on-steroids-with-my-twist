@@ -19,6 +19,12 @@ An opted-in ordinary chat can inspect the recorded live state of an allowed chat
 
 `cos_inspect action=models` reads the account's observed model catalog without opening a picker. `chat_create` and `chat_send` accept an optional `selection: { model, reasoningEffort }` pair. The existing durable input admission validates the pair against the observed catalog and uses its original idempotency and interruption gates. Omitting it preserves provider selection.
 
+## Health, managed skill review and pending input cancellation
+
+`cos_inspect action=health` reads the existing connection, paired browser and updater status owners without disclosing endpoint addresses, credentials, raw errors or other chats. `skill_read` returns an enabled managed skill's redacted body in bounded pages, with a body revision required for subsequent pages; it never runs the skill. `skill_check` checks only the requested GitHub-managed package's update status, discarding sibling and raw error details.
+
+`cos_manage action=chat_cancel` requires an exact session and input UUID, the ordinary-chat project scope and both Local control action switches. Cancellation rechecks ownership and pending delivery inside the existing serialized outbox before changing durable state. Opening, paired, automatic and authorized sends cannot be withdrawn by this action; human cancellation behavior is unchanged.
+
 ## Expansion roadmap
 
 1. Finish project/account identity: enumerate selectable projects and chats, expand verified CLI-based GitHub-only project creation to explicit account selection, project metadata, move/rename/archive, explicit cross-project and cross-account selection; no credential extraction or unverified account rebinding. Provide native ChatGPT project creation without requiring a local folder where supported.

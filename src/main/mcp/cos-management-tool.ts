@@ -1,4 +1,5 @@
 import { dialog, shell } from 'electron';
+import { createHash } from 'node:crypto';
 import { currentCaller } from './call-context.js';
 import { fail, guard, ok, type SurfaceRegistrar } from './kernel.js';
 import { toolDeclaration } from './tool-declarations.js';
@@ -9,8 +10,8 @@ import { APP_VERSION } from '../version.js';
 import { pluginManager } from '../plugins/manager.js';
 import { rearmPluginRefresh } from '../plugin-refresh.js';
 import { requestWorkspacePluginRefresh, workspacePluginRefreshSteps } from '../workspace-plugin-refresh.js';
-import { listManagedSkills, removeSkill, setManagedSkillEnabled } from '../skills.js';
-import { importGitHubSkill, updateGitHubSkill } from '../skill-github.js';
+import { listManagedSkills, readSkill, removeSkill, setManagedSkillEnabled } from '../skills.js';
+import { checkGitHubSkillUpdates, importGitHubSkill, updateGitHubSkill } from '../skill-github.js';
 import { parseGitHubSkillUrl } from '../../shared/skills.js';
 import { addProject, addGitHubProject, createChatgptProjectFor, getProject } from '../projects.js';
 import { githubCli } from '../github-cli.js';
@@ -21,7 +22,11 @@ import { readSession, readSessionList } from '../session/read-model.js';
 import { conversationAccessRefusal } from '../session/conversation-access.js';
 import { actionsAllowed, sendControlInput } from '../control-actions.js';
 import { projectInput, projectSession, selectInputs, serveRead } from '../control-reads.js';
-import { listInputs } from '../session/input.js';
+import { automaticSendKind, deliveryProof, listInputs } from '../session/input.js';
+import { cancelDesktopInput } from '../session/start-input.js';
+import { getStatus } from '../connection.js';
+import { bridgeStatus } from '../bridge.js';
+import { updateStatus } from '../update.js';
 import { redactSecretText } from '../redaction.js';
 
 const normal = (origin?: { kind: string } | null) => origin?.kind !== 'worker' && origin?.kind !== 'helper';
@@ -96,6 +101,18 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
     switch (input.action) {
       case 'status': result = { version: APP_VERSION, sessionId: source.id, projectId: source.projectId ?? null,
         readOnly: getConfig().readOnly, chatActions: actionsAllowed(), refresh: await workspacePluginRefreshSteps() }; break;
+      case 'health': {
+        const connection = getStatus(), bridge = await bridgeStatus(), update = updateStatus();
+        result = {
+          version: APP_VERSION,
+          connection: { state: connection.state, lastRequestAt: connection.lastRequestAt, lastToolCallAt: connection.lastToolCallAt,
+            surfaces: connection.surfaces.map(s => ({ id: s.id, state: s.state, available: s.available, toolCount: s.tools.length })) },
+          browser: { running: bridge.running, paired: bridge.paired, present: bridge.present, lastSeenAt: bridge.lastSeenAt,
+            extensionVersion: bridge.extensionVersion, hasError: !!bridge.error },
+          update: { current: update.current, latest: update.latest, stage: update.stage, checkedAt: update.checkedAt, hasError: !!update.error }
+        };
+        break;
+      }
       case 'plugins': result = pluginInventory(pluginManager.snapshot()); break;
       case 'plugin': {
         const p = pluginManager.snapshot().plugins.find(row => row.id === input.id);
@@ -105,6 +122,27 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
           total: p.tools.length, nextOffset: input.offset + tools.length < p.tools.length ? input.offset + tools.length : null }; break;
       }
       case 'skills': result = skillInventory(await listManagedSkills(), input.offset); break;
+      case 'skill_read': {
+        const document = await readSkill(input.id);
+        const revision = createHash('sha256').update(document.text).digest('hex');
+        if ((input.offset > 0 && !input.revision) || (input.revision && input.revision !== revision))
+          return fail('Skill changed or revision is missing. Read from offset zero.');
+        const safe = redactSecretText(document.text);
+        const offset = input.offset;
+        if (offset > safe.length || (offset > 0 && /[\uDC00-\uDFFF]/.test(safe[offset] ?? '')))
+          return fail('Invalid skill page offset.');
+        let end = Math.min(offset + 8000, safe.length);
+        if (end < safe.length && /[\uD800-\uDBFF]/.test(safe[end - 1] ?? '')) end--;
+        result = { id: input.id, name: document.summary.name, revision, text: safe.slice(offset, end),
+          nextOffset: end < safe.length ? end : null };
+        break;
+      }
+      case 'skill_check': {
+        const rows = await checkGitHubSkillUpdates(input.id);
+        const row = rows.find(row => row.id === input.id);
+        result = row ? { id: row.id, revision: row.originRevision, state: row.state, checkedAt: row.checkedAt } : { id: input.id, state: 'unknown' };
+        break;
+      }
       case 'projects': {
         const project = source.projectId ? await getProject(source.projectId) : null;
         result = { current: project ? projectView(project) : null }; break;
@@ -166,7 +204,7 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
   }));
 
   reg.register('cos_manage', toolDeclaration('cos_manage', () => ({
-    description: 'Manage CoS through its existing owners: catalog plugin install, restart/update/remove/enable, connector refresh, managed skill refresh/enable/import/update/remove, create chat or send to a same-project chat, add project from approved folder or verified GitHub repository, request native project for current project. Supply a fresh lowercase UUID for a new chat/message, reuse it only to reconcile that exact input. Chat sends require Local control API actions; optional selection uses an observed model and reasoning effort. Native confirmation protects installations, removals and updates. No raw commands, credentials, root grants, or permission changes.',
+    description: 'Manage CoS through its existing owners: catalog plugin install, restart/update/remove/enable, connector refresh, managed skill refresh/enable/import/update/remove, create chat or send to a same-project chat, add project from approved folder or verified GitHub repository, request native project for current project. Supply a fresh lowercase UUID for a new chat/message, reuse it only to reconcile that exact input. Chat sends/cancellation require Local control API actions; optional selection uses observed models and effort. Native confirmation protects installations, removals and updates. No raw commands, credentials, root grants, or permission changes.',
     inputSchema: cosManageSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   })), input => guard('cos_manage', () => serial(async () => {
@@ -268,6 +306,20 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
           : { id: input.id, text: input.text, ...input.selection, ...(source.projectId ? { projectId: source.projectId } : {}) };
         const reply = await sendControlInput(body, authorize);
         return response({ status: reply.status, result: reply.body, note: 'Accepted is not delivered. Inspect receipt with the same id.' });
+      }
+      case 'chat_cancel': {
+        if (!actionsAllowed()) return fail('Enable Local control API and Allow actions to cancel messages.');
+        const before = await target(reg, input.sessionId, true);
+        const cancelled = await cancelDesktopInput(input.id, async (row, paired) => {
+          if (paired || row.opening || row.sessionId !== before.id || row.conversationId !== before.conversationId ||
+              row.finishOwner || row.purpose === 'decision' || automaticSendKind(row) !== null ||
+              deliveryProof(row) !== 'pending') return false;
+          await stillOwner();
+          const after = await target(reg, input.sessionId, true);
+          return actionsAllowed() && after.conversationId === before.conversationId && after.projectId === before.projectId;
+        });
+        if (!cancelled) return fail('No matching cancellable input. Opening, paired, automatic and already-authorized sends are protected.');
+        return response({ id: input.id, sessionId: before.id, state: 'cancelled', delivery: 'not_sent' });
       }
       case 'project_add': {
         const resolved = await resolvePath(getConfig().roots, input.folder);

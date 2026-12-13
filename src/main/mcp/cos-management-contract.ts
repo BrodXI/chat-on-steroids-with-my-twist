@@ -16,9 +16,12 @@ const selection = z.object({ model: z.string().min(1).max(80), reasoningEffort: 
 
 export const cosInspectSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('status') }).strict(),
+  z.object({ action: z.literal('health') }).strict(),
   z.object({ action: z.literal('plugins') }).strict(),
   z.object({ action: z.literal('plugin'), id, offset }).strict(),
   z.object({ action: z.literal('skills'), offset }).strict(),
+  z.object({ action: z.literal('skill_read'), id: skillId, offset: z.number().int().min(0).max(500000).default(0), revision: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
+  z.object({ action: z.literal('skill_check'), id: skillId }).strict(),
   z.object({ action: z.literal('projects') }).strict(),
   z.object({ action: z.literal('chats'), cursor: z.object({ updatedAt: z.number().int().nonnegative(), id: sessionId }).strict().optional(), limit: count }).strict(),
   z.object({ action: z.literal('chat'), sessionId, before: z.number().int().positive().max(10000000).optional(), limit: count }).strict(),
@@ -43,6 +46,7 @@ export const cosManageSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('skill_remove'), id: skillId }).strict(),
   z.object({ action: z.literal('chat_create'), id: uuid, text, selection }).strict(),
   z.object({ action: z.literal('chat_send'), id: uuid, sessionId, text, selection, interrupt: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('chat_cancel'), sessionId, id: uuid }).strict(),
   z.object({ action: z.literal('project_add'), folder: z.string().min(1).max(4096) }).strict(),
   z.object({ action: z.literal('project_github_add'), url: z.string().url().max(300) }).strict(),
   z.object({ action: z.literal('project_native_create') }).strict()

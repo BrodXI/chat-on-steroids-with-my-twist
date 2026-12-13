@@ -32,6 +32,16 @@ describe('CoS management contract', () => {
     expect(cosManageSchema.safeParse({ ...send, selection: { model: 'gpt-6-2', reasoningEffort: 'invented' } }).success).toBe(false);
   });
 
+  it('accepts bounded skill pages and exact scoped cancellation without override fields', () => {
+    const sessionId = 'session-123', id = '12345678-1234-4234-8234-123456789abc';
+    expect(cosInspectSchema.safeParse({ action: 'health' }).success).toBe(true);
+    expect(cosInspectSchema.safeParse({ action: 'health', includeCredentials: true }).success).toBe(false);
+    expect(cosInspectSchema.safeParse({ action: 'skill_read', id: 'test-skill', offset: 500001 }).success).toBe(false);
+    expect(cosInspectSchema.safeParse({ action: 'skill_read', id: '../test' }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'chat_cancel', sessionId, id }).success).toBe(true);
+    expect(cosManageSchema.safeParse({ action: 'chat_cancel', sessionId, id, force: true }).success).toBe(false);
+  });
+
   it('projects allowlisted metadata instead of exposing plugin configuration or errors', () => {
     const snapshot = {
       schemaRevision: 2, catalog: [], plugins: [{
