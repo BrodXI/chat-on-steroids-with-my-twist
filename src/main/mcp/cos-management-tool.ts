@@ -12,19 +12,22 @@ import { requestWorkspacePluginRefresh, workspacePluginRefreshSteps } from '../w
 import { listManagedSkills, readSkill, removeSkill, setManagedSkillEnabled } from '../skills.js';
 import { checkGitHubSkillUpdates, importGitHubSkill, updateGitHubSkill } from '../skill-github.js';
 import { parseGitHubSkillUrl } from '../../shared/skills.js';
-import { addProject, addGitHubProject, createChatgptProjectFor, getProject } from '../projects.js';
+import { addProject, addGitHubProject, createChatgptProjectFor, getProject, renameGitHubProject, setProjectColor } from '../projects.js';
 import { githubCli } from '../github-cli.js';
 import { parseGitHubRepository } from '../github-project.js';
 import { resolvePath } from '../sandbox.js';
-import { conversationAttachment } from '../session/store.js';
+import { conversationAttachment, renameSession } from '../session/store.js';
+import { notifyChanged } from '../session/recorder.js';
+import { foldCase, queryTerms, snippetFor } from '../session/search.js';
+import type { ControlApiEvents } from '../../shared/control-api.js';
 import { readSession, readSessionList } from '../session/read-model.js';
 import { conversationAccessRefusal } from '../session/conversation-access.js';
 import { actionsAllowed, sendControlInput } from '../control-actions.js';
-import { projectInput, projectSession, selectInputs, serveRead } from '../control-reads.js';
+import { projectInput, projectSession, projectLive, selectInputs, serveRead } from '../control-reads.js';
 import { automaticSendKind, deliveryProof, listInputs } from '../session/input.js';
 import { cancelDesktopInput } from '../session/start-input.js';
 import { getStatus } from '../connection.js';
-import { bridgeStatus } from '../bridge.js';
+import { bridgeStatus, stopSessionTurn } from '../bridge.js';
 import { updateStatus } from '../update.js';
 import { redactSecretText } from '../redaction.js';
 
@@ -138,13 +141,19 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         result = { current: project ? projectView(project) : null }; break;
       }
       case 'chats': {
-        if (!source.projectId) { result = { sessions: [projectSession(source)], nextCursor: null }; break; }
+        const terms = input.query ? queryTerms(input.query) : [];
+        const matches = (title: string) => terms.every(term => foldCase(title).includes(term));
+        if (!source.projectId) {
+          const item = projectSession(source);
+          result = { sessions: matches(item.title) ? [item] : [], nextCursor: null }; break;
+        }
         const page = await readSessionList({ projectId: source.projectId, cursor: input.cursor, limit: input.limit });
         const sessions = [];
         for (const chat of page.sessions) {
           if (chat.projectId !== source.projectId || !chat.conversationId || !normal(chat.origin) ||
-              await conversationAccessRefusal(chat.conversationId)) continue;
-          sessions.push(projectSession(chat));
+              await conversationAccessRefusal(chat.conversationId) || await conversationAttachment(chat.conversationId, chat.id) !== 'current') continue;
+          const item = projectSession(chat);
+          if (matches(item.title)) sessions.push(item);
         }
         result = { sessions, nextCursor: page.nextCursor }; break;
       }
@@ -156,6 +165,34 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         const after = await target(reg, input.sessionId);
         if (after.conversationId !== before.conversationId || after.projectId !== before.projectId)
           return fail('The target chat changed. Inspect again.');
+        break;
+      }
+      case 'chat_find': {
+        const before = await target(reg, input.sessionId);
+        const scan = 100;
+        const page = await serveRead('/v1/sessions/' + input.sessionId + '/events',
+          new URLSearchParams({ from: String(input.from), limit: String(scan), kinds: 'user_message,assistant_message' })) as ControlApiEvents;
+        const terms = queryTerms(input.query);
+        const matches = [];
+        let nextFrom = input.from, scanned = 0, clipped = false;
+        // The read owner pages by sequence before applying presentation chronology.
+        // Advance only through examined rows if the match cap stops us early.
+        for (const event of [...page.events].sort((a, b) => a.seq - b.seq)) {
+          scanned++; nextFrom = Math.max(nextFrom, event.seq + 1);
+          const body = event.message;
+          if (!body) { clipped ||= event.unreadable === true; continue; }
+          clipped ||= body.truncated;
+          const lower = foldCase(body.text);
+          if (!terms.every(term => lower.includes(term))) continue;
+          matches.push({ seq: event.seq, position: event.position, kind: event.kind, messageId: event.messageId ?? null,
+            snippet: snippetFor(body.text, lower, terms)?.text ?? '', truncated: body.truncated });
+          if (matches.length >= input.limit) break;
+        }
+        const after = await target(reg, input.sessionId);
+        if (after.conversationId !== before.conversationId || after.projectId !== before.projectId)
+          return fail('The target chat changed. Inspect again.');
+        result = { sessionId: before.id, matches, scanned, clipped,
+          nextFrom: scanned < page.events.length || page.events.length === scan ? nextFrom : null };
         break;
       }
       case 'chat_live': {
@@ -310,6 +347,47 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         });
         if (!cancelled) return fail('No matching cancellable input. Opening, paired, automatic and already-authorized sends are protected.');
         return response({ id: input.id, sessionId: before.id, state: 'cancelled', delivery: 'not_sent' });
+      }
+      case 'chat_rename': {
+        if (!actionsAllowed()) return fail('Enable Local control API and Allow actions to rename chats.');
+        const before = await target(reg, input.sessionId, true);
+        if (before.conversationId !== input.conversationId) return fail('The target chat changed. Inspect again.');
+        await renameSession(input.sessionId, input.title, 'manual', input.conversationId, async summary => {
+          await stillOwner();
+          const live = await target(reg, input.sessionId, true);
+          if (!actionsAllowed() || summary.conversationId !== before.conversationId || summary.projectId !== before.projectId ||
+              live.conversationId !== before.conversationId || live.projectId !== before.projectId || summary.title !== before.title)
+            throw new Error('The chat or its title changed before rename. Inspect again.');
+        });
+        notifyChanged(input.sessionId);
+        return response({ sessionId: input.sessionId, title: input.title, scope: 'local', state: 'saved' });
+      }
+      case 'chat_stop': {
+        if (!actionsAllowed()) return fail('Enable Local control API and Allow actions to stop chats.');
+        const before = await target(reg, input.sessionId, true);
+        if (source.id === before.id) return fail('Use the current chat normally; Stop is for another permitted chat.');
+        if (before.conversationId !== input.conversationId) return fail('The target chat changed. Inspect again.');
+        const authorize = async () => {
+          await stillOwner();
+          const live = await target(reg, input.sessionId, true);
+          if (!actionsAllowed() || live.conversationId !== before.conversationId || live.projectId !== before.projectId)
+            throw new Error('The chat or its authority changed. Inspect again.');
+        };
+        const controls = await stopSessionTurn(input.sessionId, input.turnId,
+          { from: 'CoS management', expectedConversationId: input.conversationId, authorize });
+        return response({ sessionId: input.sessionId, turnId: input.turnId, live: projectLive(controls),
+          note: 'Stop was requested; inspect the recorded turn for its outcome.' });
+      }
+      case 'project_rename':
+      case 'project_color': {
+        if (!source.projectId || input.projectId !== source.projectId)
+          return fail('Only the current project can be changed.');
+        const authorize = async () => { await stillOwner(); };
+        const updated = input.action === 'project_rename'
+          ? await renameGitHubProject(input.projectId, input.name, authorize)
+          : await setProjectColor(input.projectId, input.color, authorize);
+        notifyChanged(source.id);
+        return response(projectView(updated));
       }
       case 'project_add': {
         const resolved = await resolvePath(getConfig().roots, input.folder);

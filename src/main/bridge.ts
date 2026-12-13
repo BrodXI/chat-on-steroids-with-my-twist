@@ -2951,9 +2951,12 @@ async function turnNoPageHolds(sessionId: string, conversationId: string, turnId
 }
 export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
   /** `from` names who sent a person's Stop (the app or the control API), for the log (#1882). */
-  options: { rotation?: boolean; from?: string; expectedConversationId?: string } = {}): Promise<SessionControlsView> {
+  options: { rotation?: boolean; from?: string; expectedConversationId?: string; authorize?: () => Promise<void> } = {}): Promise<SessionControlsView> {
+  await options.authorize?.();
   const id = await controlledConversation(sessionId);
+  if (options.expectedConversationId !== undefined && options.expectedConversationId !== id) throw new Error('conversation_changed');
   const assertCurrent = async () => {
+    await options.authorize?.();
     const latest = await getSession(sessionId);
     if (latest?.conversationId !== id || latest.activeTurnId !== expectedTurnId || !expectedTurnId ||
         await conversationWasSuperseded(id) || await stoppableTurn(sessionId) !== expectedTurnId) throw new Error('active_turn_changed');
@@ -2964,6 +2967,7 @@ export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
     // The record holds a turn open that no page runs or holds, and none reports this chat: ChatGPT cannot be
     // asked to stop anything, and nothing else would ever end it (#2284). The person's Stop ends it in the record.
     const before = await sessionControlsFor(sessionId);
+    await options.authorize?.();
     if (await endUnreachableTurn(sessionId, id, expectedTurnId, 'the person stopped this turn; no browser page held the chat',
         () => chatHolders(id).length === 0 && runningToolCalls(id) === 0)) {
       await endOwnWorkAfterStop(sessionId, expectedTurnId, before, options.from ?? 'the app');
@@ -3006,6 +3010,7 @@ export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
     entry.spec.turnId === expectedTurnId && entry.spec.held === true);
   const held = pendingHeld || (!atQueue.activeTurnId && atQueue.heldTurnId === expectedTurnId);
   const alreadyQueued = commands.some(entry => entry.spec.type === 'stop' && entry.spec.sessionId === sessionId && entry.spec.turnId === expectedTurnId);
+  await assertCurrent();
   const command = queue({ type: 'stop', sessionId, conversationId: id, turnId: expectedTurnId, ...(userMessageId ? { userMessageId } : {}),
     ...(held ? { held: true as const } : {}), ...(options.rotation ? { rotation: true as const } : {}) });
   try {

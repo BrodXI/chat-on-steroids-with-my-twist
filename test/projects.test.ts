@@ -55,6 +55,9 @@ it('renames a GitHub-only project locally, retaining its identity, repository an
   const project = await addGitHubProject(url);
   const session = await createSession({ title: 'Existing project chat' });
   await assignSessionProject(session.id, project.id);
+  await expect(renameGitHubProject(project.id, 'Revoked rename', async () => { throw new Error('authority changed'); })).rejects.toThrow('authority changed');
+  await expect(setProjectColor(project.id, 'blue', async () => { throw new Error('authority changed'); })).rejects.toThrow('authority changed');
+  expect(await getProject(project.id)).toEqual(project);
   const renamed = await renameGitHubProject(project.id, '  My project  ');
   expect(renamed).toEqual({ ...project, name: 'My project' });
   expect((await getSession(session.id))?.projectId).toBe(project.id);

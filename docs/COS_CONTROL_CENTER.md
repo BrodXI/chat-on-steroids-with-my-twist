@@ -25,6 +25,12 @@ An opted-in ordinary chat can inspect the recorded live state of an allowed chat
 
 `cos_manage action=chat_cancel` requires an exact session and input UUID, the ordinary-chat project scope and both Local control action switches. Cancellation rechecks ownership and pending delivery inside the existing serialized outbox before changing durable state. Opening, paired, automatic and authorized sends cannot be withdrawn by this action; human cancellation behavior is unchanged.
 
+## Scoped search and metadata controls
+
+The `chats` read accepts an optional title query on its current project page. `chat_find` searches a bounded page of the existing redacted user/assistant message projection, returns exact message positions and a continuation cursor, and explicitly identifies clipped content. It does not search hidden instructions, other projects or unredacted credential values. A null cursor ends the current recorded page sequence, not a guarantee that truncated text was searched.
+
+`chat_rename` changes only the local title and preserves the original automatic title. `chat_stop` uses the exact conversation and turn with the existing durable Stop owner and refuses self-Stop. Both require Local control actions and live same-project authority. `project_rename` changes the current GitHub-only project's display label, and `project_color` changes its presentation color through the existing durable catalog. Neither changes repository binding, permissions, workspace paths or native ChatGPT project identity.
+
 ## Expansion roadmap
 
 1. Finish project/account identity: enumerate selectable projects and chats, expand verified CLI-based GitHub-only project creation to explicit account selection, project metadata, move/rename/archive, explicit cross-project and cross-account selection; no credential extraction or unverified account rebinding. Provide native ChatGPT project creation without requiring a local folder where supported.

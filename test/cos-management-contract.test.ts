@@ -42,6 +42,18 @@ describe('CoS management contract', () => {
     expect(cosManageSchema.safeParse({ action: 'chat_cancel', sessionId, id, force: true }).success).toBe(false);
   });
 
+  it('requires exact bounded targets for search, metadata changes and Stop', () => {
+    const sessionId = 'session-123', conversationId = 'chat-123';
+    expect(cosInspectSchema.safeParse({ action: 'chat_find', sessionId, query: 'test' }).success).toBe(true);
+    expect(cosInspectSchema.safeParse({ action: 'chat_find', sessionId, query: ' ' }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'chat_rename', sessionId, conversationId, title: 'Review' }).success).toBe(true);
+    expect(cosManageSchema.safeParse({ action: 'chat_rename', sessionId, title: 'Review' }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'chat_stop', sessionId, conversationId, turnId: 'turn-1' }).success).toBe(true);
+    expect(cosManageSchema.safeParse({ action: 'chat_stop', sessionId, conversationId }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ action: 'project_color', projectId: '12345678-1234-4234-8234-123456789abc', color: 'blue' }).success).toBe(true);
+    expect(cosManageSchema.safeParse({ action: 'project_color', projectId: '12345678-1234-4234-8234-123456789abc', color: 'red' }).success).toBe(false);
+  });
+
   it('pins redacted skill pages to a revision without splitting Unicode or exposing tokens', () => {
     const body = 'x'.repeat(7999) + '😀\nAuthorization: Bearer ghp_' + 'a'.repeat(36);
     const first = skillBodyPage(body, 0);

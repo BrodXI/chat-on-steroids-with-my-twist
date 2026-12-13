@@ -1118,6 +1118,54 @@ describe('surface boundaries', () => {
     }
   });
 
+  it('searches redacted authored history and changes only the exact local chat title through management MCP', async () => {
+    everything();
+    const config = getConfig(), oldOptIn = config.mcp.manageCos, oldRecord = config.sessions.record;
+    const oldReadOnly = config.readOnly, oldControl = config.controlApi;
+    const { appendEvent, getSession } = await import('../src/main/session/store.js');
+    const source = await createSession({ title: 'Release review', conversationId: 'cos-metadata-own' });
+    const other = await createSession({ title: 'Outside review', conversationId: 'cos-metadata-other' });
+    const body = 'Release evidence Authorization: Bearer ghp_' + 'a'.repeat(36);
+    await appendEvent(source.id, { kind: 'user_message', time: Date.now(), source: 'extension',
+      messageId: 'metadata-question', message: { text: body, chars: body.length, truncated: false } });
+    let sequence = 0;
+    const call = async (tool: string, arguments_: Record<string, unknown>) => {
+      const requestId = 'cos-metadata-request-' + (++sequence);
+      observeRequestCorrelation({ requestId, conversationId: source.conversationId!, sessionId: source.id,
+        messageId: 'message-' + requestId, tool, observedAt: Date.now() });
+      return { body: decode(await rawPost(endpoint.urls.core, JSON.stringify({
+        jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: tool, arguments: arguments_ }
+      }), { 'x-request-id': requestId })) };
+    };
+    try {
+      config.mcp.manageCos = true; config.sessions.record = true; config.readOnly = false;
+      config.controlApi = { enabled: true, allowActions: true };
+      const find = await call('cos_inspect', { action: 'chat_find', sessionId: source.id, query: 'release evidence' });
+      expect(failed(find), textOf(find)).toBe(false);
+      expect(JSON.parse(textOf(find))).toMatchObject({ matches: [{ kind: 'user_message', messageId: 'metadata-question' }], nextFrom: null });
+      expect(textOf(find)).not.toContain('ghp_' + 'a'.repeat(36));
+      const hidden = await call('cos_inspect', { action: 'chat_find', sessionId: source.id, query: 'ghp_' + 'a'.repeat(36) });
+      expect(JSON.parse(textOf(hidden)).matches).toEqual([]);
+      const titles = await call('cos_inspect', { action: 'chats', query: 'release' });
+      expect(JSON.parse(textOf(titles)).sessions.map((row: { id: string }) => row.id)).toEqual([source.id]);
+      expect(failed(await call('cos_inspect', { action: 'chat_find', sessionId: other.id, query: 'review' }))).toBe(true);
+      const rename = { action: 'chat_rename', sessionId: source.id, conversationId: source.conversationId, title: 'Verified release review' };
+      expect(failed(await call('cos_manage', { ...rename, conversationId: 'old-conversation' }))).toBe(true);
+      expect(failed(await call('cos_manage', { ...rename, sessionId: other.id, conversationId: other.conversationId }))).toBe(true);
+      config.controlApi.allowActions = false;
+      expect(failed(await call('cos_manage', rename))).toBe(true);
+      config.controlApi.allowActions = true;
+      const changed = await call('cos_manage', rename);
+      expect(failed(changed), textOf(changed)).toBe(false);
+      expect(await getSession(source.id)).toMatchObject({ title: rename.title, titleSource: 'manual' });
+      expect(await getSession(other.id)).toMatchObject({ title: 'Outside review' });
+      expect(failed(await call('cos_manage', { action: 'chat_stop', sessionId: source.id, conversationId: source.conversationId, turnId: 'other-turn' }))).toBe(true);
+    } finally {
+      config.mcp.manageCos = oldOptIn; config.sessions.record = oldRecord;
+      config.readOnly = oldReadOnly; config.controlApi = oldControl;
+    }
+  });
+
   it('cancels only an exact scoped and provably unsent input through management MCP', async () => {
     everything();
     const config = getConfig(), oldOptIn = config.mcp.manageCos, oldRecord = config.sessions.record;
