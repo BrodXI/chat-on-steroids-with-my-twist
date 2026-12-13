@@ -1076,6 +1076,44 @@ describe('surface boundaries', () => {
     for (const name of surfaceDefinition('desktop').tools.filter(name => name !== 'exec')) expect(names, name).not.toContain(name);
   });
 
+  it('scopes CoS live chat, input metadata and model reads to the opted-in ordinary caller', async () => {
+    everything();
+    const config = getConfig();
+    const oldOptIn = config.mcp.manageCos, oldRecord = config.sessions.record;
+    const source = await createSession({ conversationId: 'cos-inspect-live-own' });
+    const other = await createSession({ conversationId: 'cos-inspect-live-other' });
+    let sequence = 0;
+    const inspect = async (arguments_: Record<string, unknown>) => {
+      const requestId = 'cos-inspect-live-request-' + (++sequence);
+      observeRequestCorrelation({ requestId, conversationId: source.conversationId!, sessionId: source.id,
+        messageId: 'message-' + requestId, tool: 'cos_inspect', observedAt: Date.now() });
+      return { body: decode(await rawPost(endpoint.urls.core, JSON.stringify({
+        jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'cos_inspect', arguments: arguments_ }
+      }), { 'x-request-id': requestId })) };
+    };
+    try {
+      config.sessions.record = true;
+      config.mcp.manageCos = true;
+      const live = await inspect({ action: 'chat_live', sessionId: source.id });
+      expect(failed(live)).toBe(false);
+      expect(JSON.parse(textOf(live))).toMatchObject({ session: { id: source.id, conversationId: source.conversationId } });
+      const inputs = await inspect({ action: 'chat_inputs', sessionId: source.id });
+      expect(failed(inputs)).toBe(false);
+      expect(JSON.parse(textOf(inputs))).toEqual({ total: 0, inputs: [] });
+      const models = await inspect({ action: 'models' });
+      expect(failed(models)).toBe(false);
+      expect(JSON.parse(textOf(models))).toMatchObject({ models: expect.any(Array) });
+      // An ungrouped chat is self-only, even when another ordinary recording exists.
+      expect(failed(await inspect({ action: 'chat_live', sessionId: other.id }))).toBe(true);
+      expect(failed(await inspect({ action: 'chat_inputs', sessionId: other.id }))).toBe(true);
+      config.mcp.manageCos = false;
+      expect(failed(await inspect({ action: 'models' }))).toBe(true);
+    } finally {
+      config.mcp.manageCos = oldOptIn;
+      config.sessions.record = oldRecord;
+    }
+  });
+
   it('rejects the removed file-saving tool even when every permission is enabled', async () => {
     everything();
     const reply = await core('tools/call', { name: 'download_artifact', arguments: {} });
