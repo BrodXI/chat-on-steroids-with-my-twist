@@ -16,6 +16,7 @@ import { goalErrorKey, goalErrorMessage } from '../shared/goal-errors.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt.js';
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
+import { runningExecProcesses } from './codex/ownership.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
 import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
@@ -208,6 +209,8 @@ import { ownCoreHint,
   primeConversationGone,
   primeConversation,
   workerBootstrapWorktreeIdentity,
+  workerReplacementProject,
+  terminalReplacementSourceInfo,
   requestWorkerRevivals,
   rollbackWorkerRevivalClaim,
   releaseQuiescentRun,
@@ -6133,6 +6136,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         return json(res, 503, { error: 'continuation_claim_not_durable', retryable: true }, origin);
       }
     }
+    if (command.spec.type === 'worker' && !await replacementBootstrapScopeCurrent(command.spec.runId, command.spec.agent))
+      return json(res, 409, { error: 'replacement_scope_changed' }, origin);
     const described = describe(command, client, claimedSummary);
     if (described.text && (command.spec.type === 'worker' || command.spec.type === 'revive')) {
       // The broker knows whether this *exact* worker was allocated an isolated checkout.
@@ -6200,6 +6205,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const liveResume = command.spec.type === 'resume' ? continuationByToken(command.spec.token) : null;
     if (command.spec.type === 'resume' && (!liveResume || !sendUnattempted(liveResume.destinationSend)))
       return json(res, 409, { error: 'command_already_sent', final: true }, origin);
+    if (command.spec.type === 'worker' && !await replacementBootstrapScopeCurrent(command.spec.runId, command.spec.agent))
+      return json(res, 409, { error: 'replacement_scope_changed' }, origin);
+    if (!commands.includes(command) || command.owner !== client) return json(res, 409, { error: 'command_taken' }, origin);
     if (described.text.length > MAX_CHATGPT_MESSAGE_CHARS) return json(res, 409, { error: 'command_text_too_large', message: 'The complete prompt and task exceed the browser message limit.' }, origin);
     return json(res, 200, { command: described }, origin);
   }
@@ -6855,6 +6863,48 @@ async function durableQuiescence(conversationId: string, now: number): Promise<D
   if (!latest || latest.kind !== 'turn_end') return { quiescent: false, ended: false, lastOutcome };
   lastOutcome = latest.outcome;
   return { quiescent: true, ended: false, lastOutcome };
+}
+
+/** Replacement is strictly narrower than ordinary sleep/revival: a settled completed
+ * source, no live tool/process/command custody or pending authored delivery. It never
+ * stops the source, discards a draft, or infers authority from a failed wake. */
+export async function terminalWorkerReplacementQuiescent(conversationId: string, sessionId: string): Promise<boolean> {
+  const holds = () => {
+    const owner = terminalReplacementSourceInfo(conversationId);
+    return !owner ||
+      observationWritesInFlight !== 0 || inFlightToolCalls(conversationId) > 0 ||
+      runningExecProcesses(sessionId).length > 0 || approvalCardWaiting(conversationId) ||
+      isChatBlocked(conversationId) || stopRequestedFor(conversationId) || chatIsWorkingNow(conversationId) ||
+      Boolean(continuationForSession(sessionId)) ||
+      commands.some(command => (command.spec.type === 'worker' || command.spec.type === 'revive') &&
+        command.spec.runId === owner.runId && command.spec.agent === owner.id);
+  };
+  if (holds()) return false;
+  const session = await findSessionByConversation(conversationId, { requireUnique: true });
+  if (!session || session.id !== sessionId || session.activeTurnId) return false;
+  const proof = await durableQuiescence(conversationId, Date.now());
+  if (!proof.quiescent || proof.lastOutcome !== 'completed') return false;
+  const inputs = await listInputs();
+  if (inputs.some(row => row.sessionId === sessionId &&
+      (['queued', 'browser', 'tool'].includes(row.state) ||
+        (row.sendAuthorizedAt !== undefined && row.deliveredAt === undefined && row.state !== 'cancelled' && row.state !== 'failed')))) return false;
+  return !holds();
+}
+
+async function replacementBootstrapScopeCurrent(runId: string, workerId: string): Promise<boolean> {
+  try {
+    const pinned = workerReplacementProject(runId, workerId);
+    if (!pinned) return true;
+    if (getConfig().readOnly || !getConfig().multiAgent.enabled) return false;
+    const prime = primeConversation(runId);
+    const session = prime ? await findSessionByConversation(prime, { requireUnique: true }) : null;
+    if (!session || session.projectId !== pinned.projectId) return false;
+    const project = await getProject(pinned.projectId);
+    const binding = project?.githubCli ?? project?.githubNative;
+    return !!project?.githubOnly && !project.ungrouped && project.github === pinned.url &&
+      binding?.accountId === pinned.accountId && binding.repositoryId === pinned.repositoryId &&
+      primeConversation(runId) === prime && !getConfig().readOnly;
+  } catch { return false; }
 }
 
 /**

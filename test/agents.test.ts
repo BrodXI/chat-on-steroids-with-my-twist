@@ -116,6 +116,8 @@ const {
   agentMessageReceipt,
   stageWorkerReport,
   workerReportStatus,
+  planWorkerReplacement,
+  workerReplacementProjectForCaller,
   workerReportAcceptancePending,
   workerReportWakeKeys,
   workerReportWakeScope,
@@ -2706,6 +2708,92 @@ describe('a worker that is sleeping', () => {
    * forgets a worker that is over; the Goal and compaction fences must not, or a chat that
    * crossed the ceiling is compacted like a plain chat over the line (2026-09-03, twice).
    */
+  it('keeps a bounded checkpoint successor with exact source provenance through rollback and durable restart', async () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const assignment = workerReportStatus(worker.caller)[0]!.assignment_id;
+    const checkpointId = assignment + ':1';
+    stageWorkerReport(worker.caller, 'checkpoint', checkpointId, 'exact checkpoint; inspected source A').commit();
+    const project = { projectId: '11111111-1111-4111-8111-111111111111',
+      url: 'https://github.com/owner/repo', accountId: 1, repositoryId: 2 };
+    const replacement = { workerId: 'worker-1', checkpointId, project };
+    const input = { caller: prime, workers: [{ task: 'finish only the remaining audit' }], replacement };
+    expect(() => stageSpawn(input)).toThrow(/REPLACEMENT_SOURCE_UNAVAILABLE/);
+    expect(() => planWorkerReplacement(worker.caller, replacement, 'task')).toThrow(/REPLACEMENT_PRIME_REQUIRED/);
+    fillContext('c-worker-1');
+    finishAgent(worker.caller, 'context exhausted; remaining audit');
+    expect(() => stageSpawn({ ...input, replacement: { ...replacement, checkpointId: assignment + ':2' } })).toThrow(/REPLACEMENT_SOURCE_UNAVAILABLE/);
+    const refused = stageSpawn(input);
+    expect(refused.newlyStagedWorkerIds).toEqual(['worker-2']);
+    expect(workerReportStatus(prime).map(row => row.worker_id)).toEqual(['worker-1']);
+    refused.rollback();
+    const staged = stageSpawn(input);
+    staged.prepareDurability();
+    const snapshots: Array<ReturnType<typeof snapshotSwarm>> = [];
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const critical = snapshots.at(-1)!;
+    resetAgentsForTests();
+    restoreSwarm(critical);
+    const rows = workerReportStatus(prime);
+    const successor = rows.find(row => row.worker_id === 'worker-2')!;
+    expect(successor.assignment_id).not.toBe(assignment);
+    expect(successor.checkpoint?.id).toBe(checkpointId);
+    expect(successor.replacement).toMatchObject({ source_worker_id: 'worker-1', source_assignment_id: assignment,
+      checkpoint_id: checkpointId, depth: 1, project_id: project.projectId });
+    expect(swarmState().agents.find(row => row.id === 'worker-2')?.task).toContain('exact checkpoint; inspected source A');
+    expect(stageSpawn(input)).toMatchObject({ newlyStaged: false, created: [expect.objectContaining({ id: 'worker-2' })] });
+    expect(() => stageSpawn({ ...input, workers: [{ task: 'different task' }] })).toThrow(/REPLACEMENT_ALREADY_ASSIGNED/);
+    expect(() => stageSpawn({ ...input, replacement: { ...replacement, project: { ...project, repositoryId: 3 } } })).toThrow(/REPLACEMENT_ALREADY_ASSIGNED/);
+    const next = startWorker('worker-2');
+    expect(workerReplacementProjectForCaller(next.caller)).toEqual(project);
+    expect(workerReplacementProjectForCaller(worker.caller)).toBeNull();
+    expect(noteAgentAlive('c-worker-1', 'call')?.revived).toBe(false);
+    expect(swarmState().agents.find(row => row.id === 'worker-1')?.state).toBe('finished');
+  });
+
+  it('refuses revivable failure and a previous-assignment checkpoint as replacement evidence', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const assignment = workerReportStatus(worker.caller)[0]!.assignment_id;
+    const checkpointId = assignment + ':1';
+    stageWorkerReport(worker.caller, 'checkpoint', checkpointId, 'old task').commit();
+    finishAgent(worker.caller, 'done');
+    const replacement = { workerId: 'worker-1', checkpointId, project: {
+      projectId: '11111111-1111-4111-8111-111111111111', url: 'https://github.com/owner/repo', accountId: 1, repositoryId: 2
+    } };
+    const input = { caller: prime, workers: [{ task: 'new work' }], replacement };
+    expect(() => stageSpawn(input)).toThrow(/REPLACEMENT_SOURCE_UNAVAILABLE/);
+    stageMessages(prime, [{ to: 'worker-1', text: 'new assignment' }]).commit();
+    failWorkerRevival('worker-1', 'first failure');
+    stageMessages(prime, [{ to: 'worker-1', text: 'retry' }]).commit();
+    failWorkerRevival('worker-1', 'second failure');
+    expect(() => stageSpawn(input)).toThrow(/REPLACEMENT_SOURCE_UNAVAILABLE/);
+  });
+
+  it('clamps restored cooldown after a backward clock change without forgetting command evidence', () => {
+    vi.useFakeTimers();
+    try {
+      startSwarm(1);
+      const worker = startWorker('worker-1');
+      finishAgent(worker.caller, 'done');
+      stageMessages(prime, [{ to: 'worker-1', text: 'continue' }]).commit();
+      const wake = pendingWorkerRevivals()[0]!;
+      failWorkerRevival(wake.id, 'composer missing', wake.runId, {
+        commandId: 'clock-test', conversationId: wake.conversationId, assignmentId: wake.assignmentId, transient: true
+      });
+      const saved = snapshotSwarm();
+      resetAgentsForTests();
+      vi.setSystemTime(Date.now() - 60_000);
+      restoreSwarm(saved);
+      const restored = pendingWorkerRevivals()[0]!;
+      expect(workerReportStatus(prime)[0]?.revival_recovery).toMatchObject({
+        strikes: 0, transient_retries: 1, retry_at: Date.now() + TRANSIENT_WAKE_RETRY_MS
+      });
+      expect(workerRevivalFailureRecorded(restored.id, restored.conversationId, restored.runId, 'clock-test', restored.assignmentId)).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('still counts a finished worker chat as a worker chat', () => {
     startSwarm(1);
     const worker = startWorker('worker-1');
@@ -4015,7 +4103,7 @@ describe('through the MCP endpoint', () => {
     const schema = (reply.result.tools as Array<{ name: string; inputSchema: any }>).find(
       (tool) => tool.name === 'agents'
     )!.inputSchema;
-    expect(schema.properties.action.enum.slice().sort()).toEqual(['blocker', 'checkpoint', 'finish', 'message', 'receipt', 'report', 'spawn', 'status']);
+    expect(schema.properties.action.enum.slice().sort()).toEqual(['blocker', 'checkpoint', 'finish', 'message', 'receipt', 'replace', 'report', 'spawn', 'status']);
     expect(schema.properties.target_run_id).toBeDefined();
     expect(schema.properties.receipt_id).toMatchObject({ type: 'string', pattern: '^[0-9a-f]{8}$' });
     // Revive is gone from the wire as well as from the broker: no field survives for it.

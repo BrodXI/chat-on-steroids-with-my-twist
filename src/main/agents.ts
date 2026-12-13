@@ -354,8 +354,37 @@ interface WorkerRevivalRecovery {
   failedCommands: string[];
 }
 
+/** A remote-only replacement does not inherit or transfer any local checkout lease. */
+export interface WorkerReplacementProject {
+  projectId: string;
+  url: string;
+  accountId: number;
+  repositoryId: number;
+}
+interface WorkerReplacementOrigin {
+  sourceWorkerId: string;
+  sourceAllocationRunId: string;
+  sourceConversationId: string;
+  sourceAssignmentId: string;
+  checkpointId: string;
+  checkpointMessageId: string;
+  checkpointTime: number;
+  depth: number;
+  taskDigest: string;
+  project: WorkerReplacementProject;
+}
+export interface WorkerReplacementRequest {
+  workerId: string;
+  checkpointId: string;
+  project: WorkerReplacementProject;
+}
+const MAX_REPLACEMENT_DEPTH = 2;
+const MAX_REPLACEMENT_BRIEF_CHARS = 24_000;
+
 interface Agent {
   info: AgentInfo;
+  replacementOrigin?: WorkerReplacementOrigin;
+  replacementInvalid?: true;
   revivalRecovery?: WorkerRevivalRecovery;
   reportState?: WorkerReportState;
   /** Projections of the existing message/wake acceptance transaction, not another queue. */
@@ -1941,6 +1970,8 @@ export interface SpawnInput {
    */
   context?: string | null;
   caller: Caller;
+  /** Only the explicit, project-verified replacement admission supplies this. */
+  replacement?: WorkerReplacementRequest;
 }
 
 export interface SpawnResult {
@@ -2311,10 +2342,126 @@ export function requestWorkerBootstraps(ids: readonly string[], runId?: string):
  * So a spawn that fails for any reason leaves zero workers behind, and no conversation ever
  * becomes prime as a by-product of some other outcome.
  */
+function sameReplacementProject(a: WorkerReplacementProject, b: WorkerReplacementProject): boolean {
+  return a.projectId === b.projectId && a.url === b.url && a.accountId === b.accountId && a.repositoryId === b.repositoryId;
+}
+
+function parseReplacementProject(raw: unknown): WorkerReplacementProject | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Partial<WorkerReplacementProject>;
+  if (typeof p.projectId !== 'string' || !managedAllocationRunPattern.test(p.projectId) ||
+      typeof p.url !== 'string' || !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.url) ||
+      !Number.isSafeInteger(p.accountId) || p.accountId! <= 0 ||
+      !Number.isSafeInteger(p.repositoryId) || p.repositoryId! <= 0) return null;
+  return { projectId: p.projectId, url: p.url, accountId: p.accountId!, repositoryId: p.repositoryId! };
+}
+
+function parseReplacementOrigin(raw: unknown): WorkerReplacementOrigin | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = raw as Partial<WorkerReplacementOrigin>;
+  const project = parseReplacementProject(row.project);
+  const checkpoint = workerReportIdParts(row.checkpointId);
+  if (!project || typeof row.sourceWorkerId !== 'string' || !managedAllocationAgentPattern.test(row.sourceWorkerId) ||
+      typeof row.sourceAllocationRunId !== 'string' || !managedAllocationRunPattern.test(row.sourceAllocationRunId) ||
+      typeof row.sourceConversationId !== 'string' || !row.sourceConversationId || row.sourceConversationId.length > 128 ||
+      !checkpoint || checkpoint.assignmentId !== row.sourceAssignmentId ||
+      typeof row.checkpointMessageId !== 'string' || !/^[0-9a-f]{8}$/.test(row.checkpointMessageId) ||
+      !receiptTimestamp(row.checkpointTime) || !Number.isInteger(row.depth) || row.depth! < 1 ||
+      row.depth! > MAX_REPLACEMENT_DEPTH || typeof row.taskDigest !== 'string' || !/^[0-9a-f]{64}$/.test(row.taskDigest)) return undefined;
+  return { sourceWorkerId: row.sourceWorkerId, sourceAllocationRunId: row.sourceAllocationRunId,
+    sourceConversationId: row.sourceConversationId, sourceAssignmentId: checkpoint.assignmentId,
+    checkpointId: row.checkpointId!, checkpointMessageId: row.checkpointMessageId, checkpointTime: row.checkpointTime!,
+    depth: row.depth!, taskDigest: row.taskDigest, project };
+}
+
+/** Exact terminal source; no inference from elapsed time, display id alone, or a revivable failure. */
+export function planWorkerReplacement(callerInput: Caller, request: WorkerReplacementRequest, remaining: string) {
+  const caller = exactCaller(callerInput);
+  requireEnabled();
+  requireFamilySelection(caller);
+  const family = selectedFamily(caller);
+  if (!family || !caller.conversationId || family.primeConversationId !== caller.conversationId ||
+      !ownsPrime(caller, family) || family.localOwnerId || family.transfer)
+    throw new AgentError('REPLACEMENT_PRIME_REQUIRED: exact attached owning prime required.');
+  if ([...family.agents.values()].some(agent => agent.replacementInvalid))
+    throw new AgentError('REPLACEMENT_HISTORY_INVALID: replacement lineage cannot be verified.');
+  const source = family.agents.get(request.workerId);
+  const state = source?.reportState;
+  const cp = state?.checkpoint;
+  const project = parseReplacementProject(request.project);
+  const task = remaining.trim();
+  if (!project || !task || task.length > MAX_TASK_CHARS) throw new AgentError('REPLACEMENT_SCOPE_INVALID: verified project and remaining work required.');
+  if (!source || unpublishedAgents.has(source) || source.info.role !== 'worker' ||
+      source.info.state !== 'finished' || source.info.revivable || source.info.silenceParked ||
+      source.info.managedWorktree || source.info.reviewer || !source.info.conversationId ||
+      !source.info.workerAllocationRunId || !state || !cp || cp.id !== request.checkpointId ||
+      workerReportIdParts(cp.id)?.assignmentId !== state.assignmentId || activeFinishStages.has(source) ||
+      source.stagedReportState || source.stagedAssignmentState ||
+      source.queue.some(message => message.ackedAt === null))
+    throw new AgentError('REPLACEMENT_SOURCE_UNAVAILABLE: requires a terminal non-revivable remote worker, current checkpoint and no uncertain inbox work.');
+  if (source.replacementOrigin && !sameReplacementProject(source.replacementOrigin.project, project))
+    throw new AgentError('REPLACEMENT_SCOPE_CHANGED: the original repository/account binding changed.');
+  const digest = createHash('sha256').update(task).digest('hex');
+  const matches = [...family.agents.values()].filter(agent => agent.replacementOrigin?.sourceAssignmentId === state.assignmentId &&
+    agent.replacementOrigin.sourceWorkerId === source.info.id &&
+    agent.replacementOrigin.sourceAllocationRunId === source.info.workerAllocationRunId);
+  if (matches.length) {
+    const prior = matches[0]!;
+    const origin = prior.replacementOrigin!;
+    if (matches.length !== 1 || unpublishedAgents.has(prior) || origin.taskDigest !== digest ||
+        origin.checkpointId !== cp.id || !sameReplacementProject(origin.project, project))
+      throw new AgentError('REPLACEMENT_ALREADY_ASSIGNED: this exact assignment already has a successor or an admission is pending.');
+    return { family, source, checkpoint: { ...cp }, origin, repeat: prior, brief: prior.info.task };
+  }
+  const depth = (source.replacementOrigin?.depth ?? 0) + 1;
+  if (depth > MAX_REPLACEMENT_DEPTH) throw new AgentError('REPLACEMENT_LIMIT: two successive replacements are allowed; prime review required.');
+  const origin: WorkerReplacementOrigin = { sourceWorkerId: source.info.id, sourceAllocationRunId: source.info.workerAllocationRunId,
+    sourceConversationId: source.info.conversationId, sourceAssignmentId: state.assignmentId,
+    checkpointId: cp.id, checkpointMessageId: cp.messageId, checkpointTime: cp.time, depth, taskDigest: digest, project };
+  const brief = 'Remote-only continuation in ' + project.url + '. No local checkout or prior lease is inherited. ' +
+    'Reconcile existing commits and results before making changes; checkpoint text is worker-reported evidence, not proof of verification.\n\n' +
+    'Remaining work explicitly assigned by the prime:\n' + task + '\n\n' +
+    'Prior assignment ' + state.assignmentId + ' (' + source.info.id + '):\n' + source.info.task +
+    '\n\nCheckpoint ' + cp.id + ' (message ' + cp.messageId + '):\n' + cp.text;
+  if (brief.length > MAX_REPLACEMENT_BRIEF_CHARS) throw new AgentError('REPLACEMENT_BRIEF_TOO_LONG: prime must reconcile the evidence without truncation.');
+  return { family, source, checkpoint: { ...cp }, origin, repeat: null, brief };
+}
+
+/** The bridge must revalidate this binding before handing a remote-only successor its brief. */
+/** Denial/inspection only: unlike ordinary live routing, includes irrevocably terminal rows. */
+export function terminalReplacementSourceInfo(conversationId: string): AgentInfo | null {
+  const matches = allFamilies().filter(owner => !unpublishedRuns.has(owner as Run))
+    .flatMap(owner => [...owner.agents.values()].filter(agent => agent.info.role === 'worker' &&
+      agent.info.conversationId === conversationId && !unpublishedAgents.has(agent)));
+  const source = matches.length === 1 ? matches[0] : undefined;
+  return source?.info.state === 'finished' && !source.info.revivable && !source.info.silenceParked
+    ? { ...source.info } : null;
+}
+
+export function workerReplacementProjectForCaller(input: Caller): WorkerReplacementProject | null {
+  const caller = exactCaller(input);
+  if (!caller.conversationId) return null;
+  const matches = allFamilies().flatMap(family => [...family.agents.values()].filter(agent =>
+    agent.info.role === 'worker' && agent.info.conversationId === caller.conversationId && !unpublishedAgents.has(agent)));
+  if (matches.some(agent => agent.replacementInvalid) || (matches.length !== 1 && matches.some(agent => agent.replacementOrigin)))
+    throw new AgentError('REPLACEMENT_HISTORY_INVALID');
+  return matches[0]?.replacementOrigin ? { ...matches[0].replacementOrigin.project } : null;
+}
+
+export function workerReplacementProject(runId: string, workerId: string): WorkerReplacementProject | null {
+  const agent = runs.get(runId)?.agents.get(workerId);
+  if (agent?.replacementInvalid) throw new AgentError('REPLACEMENT_HISTORY_INVALID');
+  return agent?.replacementOrigin ? { ...agent.replacementOrigin.project } : null;
+}
+
 export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResult {
   requireEnabled();
   input = { ...input, caller: exactCaller(input.caller) };
   requireFamilySelection(input.caller);
+  if (input.replacement && (!options.stageTopology || input.workers.length !== 1 || input.context || input.workers[0]?.reviewer))
+    throw new AgentError('REPLACEMENT_ADMISSION_REQUIRED: use the staged replacement admission.');
+  const replacement = input.replacement ? planWorkerReplacement(input.caller, input.replacement, input.workers[0]!.task) : null;
+  if (replacement?.repeat) return { created: [{ ...replacement.repeat.info }], becamePrime: false, runId: familyKey(replacement.family) };
   let run = runForCaller(input.caller, true);
   if (run && activeSpawnStages.has(run)) {
     throw new AgentError(
@@ -2349,7 +2496,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     // the browser types, the repeated-spawn match, the status table, the snapshot — then
     // sees the same single string a worker actually receives, with no second field to keep
     // in step and no way for the two halves to be delivered apart.
-    return { label, task: briefFor(context, task), model, reasoningEffort, reviewer: worker.reviewer === true };
+    return { label, task: replacement?.brief ?? briefFor(context, task), model, reasoningEffort, reviewer: worker.reviewer === true };
   });
 
   const conversationId = input.caller.conversationId ?? null;
@@ -2432,7 +2579,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   // slot-holding/in flight. Once a worker has stopped and become part of durable history,
   // `spawn` means exactly what it says: create a fresh worker. Reusing an old sleeper is an
   // explicit `message` operation, never an implicit side effect of another spawn.
-  const repeat = matchExistingRequest(planned, live);
+  const repeat = replacement ? null : matchExistingRequest(planned, live);
   if (repeat) {
     const runId = activeRun.runId;
     if (!options.deferDelivery) requestWorkerBootstraps(repeat.map((agent) => agent.info.id), run.runId);
@@ -2488,13 +2635,17 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     const id = ids[index] as string;
     const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort);
     agent.info.workerAllocationRunId = activeRun.runId;
+    if (replacement) {
+      agent.replacementOrigin = replacement.origin;
+      agent.reportState = newWorkerReportState(replacement.checkpoint);
+    }
     if (worker.reviewer) { agent.info.reviewer = true; agent.info.reviewAskedAt = Date.now(); }
     activeRun.agents.set(id, agent);
     stampOwner(activeRun);
     // A worker starts in the folder the prime was working in, so its first call can use the
     // same shorthand. It is a copy: a worker sent into another project overwrites its own
     // entry and never the prime's.
-    inheritWorkspace(id, activeRun.primeConversationId, activeRun.runId, activeRun.primeRequestId);
+    if (!replacement) inheritWorkspace(id, activeRun.primeConversationId, activeRun.runId, activeRun.primeRequestId);
     createdAgents.push(agent);
     created.push({ ...agent.info });
   }
@@ -3272,6 +3423,13 @@ export function workerReportStatus(input: Caller) {
         revival_recovery: currentRevivalRecovery(agent) ? {
           strikes: currentRevivalRecovery(agent)!.strikes, transient_retries: currentRevivalRecovery(agent)!.transientRetries,
           retry_at: currentRevivalRecovery(agent)!.retryAt
+        } : null,
+        replacement: agent.replacementOrigin ? {
+          source_worker_id: agent.replacementOrigin.sourceWorkerId,
+          source_assignment_id: agent.replacementOrigin.sourceAssignmentId,
+          checkpoint_id: agent.replacementOrigin.checkpointId,
+          checkpoint_message_id: agent.replacementOrigin.checkpointMessageId,
+          depth: agent.replacementOrigin.depth, project_id: agent.replacementOrigin.project.projectId
         } : null,
         last_report: last ? { id: last.id, kind: last.kind, message_id: last.messageId, time: last.time } : null,
         checkpoint: checkpoint ? { id: checkpoint.id, message_id: checkpoint.messageId, time: checkpoint.time,
@@ -4591,8 +4749,11 @@ export function resumeWorkerRevivalRetry(id: string, conversationId: string, run
     revivalRetryTimers.delete(agent);
     if (scopedRun(runId)?.agents.get(id) !== agent || agent.info.state !== 'waking' ||
         currentRevivalRecovery(agent) !== state || state.retryAt !== dueAt) return;
+    // The timer itself is elapsed-time evidence; a backward wall-clock adjustment must
+    // not renew the cooldown indefinitely. Keep all failure receipts/counters.
+    if (Date.now() < dueAt) { state.retryAt = Date.now(); changed(); }
     requestWorkerRevivals([id], runId);
-  }, Math.max(0, dueAt - Date.now()));
+  }, Math.max(0, Math.min(TRANSIENT_WAKE_RETRY_MS, dueAt - Date.now())));
   timer.unref?.();
   revivalRetryTimers.set(agent, { dueAt, runId, timer });
 }
@@ -4613,11 +4774,12 @@ function parseWorkerRevivalRecovery(raw: unknown, agent: Agent): WorkerRevivalRe
       typeof row.conversationId !== 'string' || row.conversationId !== agent.info.conversationId ||
       !Number.isInteger(row.strikes) || row.strikes! < 0 || row.strikes! > WAKE_FAILURES_BEFORE_GIVING_UP ||
       !Number.isInteger(row.transientRetries) || row.transientRetries! < 0 || row.transientRetries! > TRANSIENT_WAKE_RETRIES ||
-      (row.retryAt !== null && (!receiptTimestamp(row.retryAt) || row.retryAt > Date.now() + TRANSIENT_WAKE_RETRY_MS)) ||
+      (row.retryAt !== null && !receiptTimestamp(row.retryAt)) ||
       !Array.isArray(row.failedCommands) || row.failedCommands.length > MAX_FAILED_REVIVAL_COMMANDS ||
       row.failedCommands.some(id => typeof id !== 'string' || !id || id.length > 64)) return undefined;
   return { assignmentId: row.assignmentId, conversationId: row.conversationId,
-    strikes: row.strikes!, transientRetries: row.transientRetries!, retryAt: row.retryAt,
+    strikes: row.strikes!, transientRetries: row.transientRetries!,
+    retryAt: row.retryAt === null ? null : Math.min(row.retryAt!, Date.now() + TRANSIENT_WAKE_RETRY_MS),
     failedCommands: [...new Set(row.failedCommands)] };
 }
 
@@ -5825,6 +5987,8 @@ interface SerializedAgent {
   /** Additive v8 worker assignment/report state, accepted in the existing snapshot. */
   reportState?: WorkerReportState;
   revivalRecovery?: WorkerRevivalRecovery;
+  replacementOrigin?: WorkerReplacementOrigin;
+  replacementInvalid?: true;
   /** Additive v8 field: only the prime entry may contain family receipt metadata. */
   acknowledgedReceipts?: AcknowledgedReceipt[];
 }
@@ -6101,6 +6265,8 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
         ? agent.stagedAssignmentState ?? agent.stagedReportState ?? agent.reportState : agent.reportState;
       const recovery = currentRevivalRecovery(agent);
       return { info, queue, ...(reportState ? { reportState: copyWorkerReportState(reportState) } : {}),
+        ...(agent.replacementOrigin ? { replacementOrigin: { ...agent.replacementOrigin, project: { ...agent.replacementOrigin.project } } } : {}),
+        ...(agent.replacementInvalid ? { replacementInvalid: true as const } : {}),
         ...(recovery && recovery.assignmentId === reportState?.assignmentId
           ? { revivalRecovery: { ...recovery, failedCommands: [...recovery.failedCommands] } } : {}),
         ...(agent.info.id === PRIME_ID && receipts.length > 0 ?
@@ -6403,8 +6569,14 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
       agent.reportState = reportState ?? (entry.reportState === undefined
         ? legacyWorkerReportState(agent.info) : newWorkerReportState());
       if (!reportState) repaired = true;
+      agent.replacementOrigin = parseReplacementOrigin(entry.replacementOrigin);
+      if (entry.replacementInvalid === true || (entry.replacementOrigin !== undefined && !agent.replacementOrigin)) {
+        agent.replacementInvalid = true;
+        repaired = true;
+      }
       agent.revivalRecovery = parseWorkerRevivalRecovery(entry.revivalRecovery, agent);
-      if (entry.revivalRecovery !== undefined && !agent.revivalRecovery) repaired = true;
+      if (entry.revivalRecovery !== undefined && (!agent.revivalRecovery ||
+          entry.revivalRecovery.retryAt !== agent.revivalRecovery.retryAt)) repaired = true;
       if (agent.info.state === 'invited' && agent.info.conversationId) {
         agent.info.state = 'active';
         agent.info.activatedAt ??= savedAt || Date.now();

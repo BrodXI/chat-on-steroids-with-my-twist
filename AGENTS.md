@@ -4543,7 +4543,8 @@ identities. New commands carry the assignment fence; legacy identical leases rem
 The existing broker-first command barrier accounts a failure only once; an already-accounted
 restored command is retired, not reissued. Transient retry scheduling follows the terminal
 receipt, using the persisted absolute cooldown and existing revival callback. Page attachment
-does not reset the budget; accepted work does. Replacement/lease transfer is a separate step.
+does not reset the budget; accepted work does. Clock rollback clamps the saved cooldown without dropping counters.
+Explicit replacement starts only from a terminal non-revivable remote worker with a current checkpoint, exact project/account, no uncertain inbox or active work, and explicit remaining objective. It reuses staged spawn admission, stores source assignment/checkpoint provenance and caps lineage at two successors. Exact retries reuse the successor; no old checkout or credentials are transferred. Other recovery/replacement remains fail-closed.
 If late proof identifies a provisional prime as an existing worker, its accepted fleet is
 attached to that worker's real root prime; the worker cannot control descendants or spawn more.
 Spawn acceptance remains atomic when proof arrives during its disk barrier: the unpublished

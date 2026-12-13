@@ -1160,13 +1160,13 @@ describe('surface boundaries', () => {
     expect(agentsTool.description).toBe(
       'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
       'message: prime↔worker. Reports accompany tool results; default: no prime wake. ' +
-      'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. finish: records a report, normally sleeps.'
+      'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. finish: normally sleeps.'
     );
     expect(agentsTool.inputSchema.properties.run_id.description).toBe(
       'Select your returned worker family when status lists several; never grants another caller’s workers.'
     );
     expect(agentsTool.inputSchema.properties.context.description).toBe(
-      'spawn: shared instructions prepended to every task, e.g. repo, conventions, edit limits and validation.'
+      'spawn: shared repo, edit scope and validation instructions.'
     );
     expect(agentsTool.inputSchema.properties.workers.description).toBe(
       'spawn: fresh workers; status lists sleeping workers that message can revive instead.'
@@ -1175,7 +1175,7 @@ describe('surface boundaries', () => {
       'message: atomic batch for several recipients in one call.'
     );
     expect(agentsTool.inputSchema.properties.to.description).toBe(
-      'message: one recipient; messaging a sleeping worker wakes it.'
+      'message: recipient (wakes sleepers); replace: source worker.'
     );
     expect(agentsTool.inputSchema.properties.result.description).toBe(
       'finish: factual handoff under RESULT / CHANGES / VALIDATION / BLOCKERS.'
@@ -1191,7 +1191,7 @@ describe('surface boundaries', () => {
     // The prime is asked to name every worker: the Sub-agents list shows that name, or a generic "Worker 2".
     expect(worker.properties.label.description).toBe('Name its job in 1-3 words, e.g. "Tests"; shown to the user.');
     expect(worker.properties.task.description).toBe(
-      'This worker\'s job: objective, relevant files, constraints and expected handoff.'
+      'Task objective, files, scope and handoff.'
     );
     expect(worker.properties.model.description).toBe(
       'User-requested model; app settings default. Observed id/alias; invalid choices list observed ids. Availability checked before Send.'
