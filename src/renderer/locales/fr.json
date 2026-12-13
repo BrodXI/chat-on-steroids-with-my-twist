@@ -2736,6 +2736,7 @@
   "Project catalog limit reached": "Nombre maximal de projets atteint",
   "Folder limit reached": "Nombre maximal de dossiers atteint",
   "Project folder changed or is unavailable": "Le dossier du projet a changé ou n’est pas disponible",
+  "PROJECT_BINDING_UNAVAILABLE": "Le projet de cette session n’est pas disponible",
   "The session project is unavailable": "Le projet de cette session n’est pas disponible",
   "The pet library is not ready.": "La bibliothèque de mascottes n’est pas encore prête.",
   "Pet metadata is invalid.": "Les métadonnées de la mascotte ne sont pas valides.",

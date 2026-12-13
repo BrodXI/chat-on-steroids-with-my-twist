@@ -2662,6 +2662,7 @@
   "Project catalog limit reached": "已達專案數量上限",
   "Folder limit reached": "已達資料夾數量上限",
   "Project folder changed or is unavailable": "專案資料夾已變更或無法使用",
+  "PROJECT_BINDING_UNAVAILABLE": "此工作階段的專案無法使用",
   "The session project is unavailable": "此工作階段的專案無法使用",
   "The pet library is not ready.": "寵物庫尚未就緒。",
   "Pet metadata is invalid.": "寵物中繼資料無效。",

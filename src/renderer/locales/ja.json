@@ -2662,6 +2662,7 @@
   "Project catalog limit reached": "プロジェクト数の上限に達しました",
   "Folder limit reached": "フォルダー数の上限に達しました",
   "Project folder changed or is unavailable": "プロジェクトフォルダーが変更されたか、利用できません",
+  "PROJECT_BINDING_UNAVAILABLE": "このセッションのプロジェクトは利用できません",
   "The session project is unavailable": "このセッションのプロジェクトは利用できません",
   "The pet library is not ready.": "ペットライブラリの準備がまだできていません。",
   "Pet metadata is invalid.": "ペットのメタデータが無効です。",

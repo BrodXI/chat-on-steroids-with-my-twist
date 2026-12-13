@@ -2699,6 +2699,7 @@
   "Project catalog limit reached": "Proje sınırına ulaşıldı",
   "Folder limit reached": "Klasör sınırına ulaşıldı",
   "Project folder changed or is unavailable": "Proje klasörü değişti veya kullanılamıyor",
+  "PROJECT_BINDING_UNAVAILABLE": "Bu oturumun projesi kullanılamıyor",
   "The session project is unavailable": "Bu oturumun projesi kullanılamıyor",
   "The pet library is not ready.": "Maskot kitaplığı henüz hazır değil.",
   "Pet metadata is invalid.": "Maskot meta verileri geçersiz.",

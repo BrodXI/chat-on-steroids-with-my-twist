@@ -2662,6 +2662,7 @@
   "Project catalog limit reached": "프로젝트 수 한도에 도달했습니다",
   "Folder limit reached": "폴더 수 한도에 도달했습니다",
   "Project folder changed or is unavailable": "프로젝트 폴더가 변경되었거나 사용할 수 없습니다",
+  "PROJECT_BINDING_UNAVAILABLE": "이 세션의 프로젝트를 사용할 수 없습니다",
   "The session project is unavailable": "이 세션의 프로젝트를 사용할 수 없습니다",
   "The pet library is not ready.": "펫 라이브러리가 아직 준비되지 않았습니다.",
   "Pet metadata is invalid.": "펫 메타데이터가 잘못되었습니다.",

@@ -2776,6 +2776,7 @@
   "Project catalog limit reached": "Достигнут предел числа проектов",
   "Folder limit reached": "Достигнут предел числа папок",
   "Project folder changed or is unavailable": "Папка проекта изменилась или недоступна",
+  "PROJECT_BINDING_UNAVAILABLE": "Проект этого сеанса недоступен",
   "The session project is unavailable": "Проект этого сеанса недоступен",
   "The pet library is not ready.": "Библиотека питомцев ещё не готова.",
   "Pet metadata is invalid.": "Метаданные питомца недействительны.",

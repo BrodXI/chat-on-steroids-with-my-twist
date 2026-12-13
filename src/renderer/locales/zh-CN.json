@@ -2662,6 +2662,7 @@
   "Project catalog limit reached": "已达到项目数量上限",
   "Folder limit reached": "已达到文件夹数量上限",
   "Project folder changed or is unavailable": "项目文件夹已更改或不可用",
+  "PROJECT_BINDING_UNAVAILABLE": "此会话的项目不可用",
   "The session project is unavailable": "此会话的项目不可用",
   "The pet library is not ready.": "宠物库尚未就绪。",
   "Pet metadata is invalid.": "宠物元数据无效。",

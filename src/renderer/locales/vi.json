@@ -2662,6 +2662,7 @@
   "Project catalog limit reached": "Đã đạt giới hạn số dự án",
   "Folder limit reached": "Đã đạt giới hạn số thư mục",
   "Project folder changed or is unavailable": "Thư mục dự án đã thay đổi hoặc không khả dụng",
+  "PROJECT_BINDING_UNAVAILABLE": "Dự án của phiên này không khả dụng",
   "The session project is unavailable": "Dự án của phiên này không khả dụng",
   "The pet library is not ready.": "Thư viện thú cưng chưa sẵn sàng.",
   "Pet metadata is invalid.": "Siêu dữ liệu thú cưng không hợp lệ.",
