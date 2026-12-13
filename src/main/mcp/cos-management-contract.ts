@@ -3,6 +3,7 @@ import type { PluginSnapshot } from '../../shared/plugins.js';
 import type { ManagedSkill } from '../../shared/skills.js';
 import type { LocalProject } from '../../shared/projects.js';
 import { SKILL_ID_PATTERN } from '../../shared/skills.js';
+import { REASONING_EFFORTS } from '../../shared/session.js';
 
 const id = z.string().min(1).max(80);
 const sessionId = z.string().regex(/^[0-9a-z-]{8,64}$/);
@@ -11,6 +12,7 @@ const skillId = z.string().regex(SKILL_ID_PATTERN);
 const offset = z.number().int().min(0).max(10000).default(0);
 const count = z.number().int().min(1).max(20).default(10);
 const text = z.string().trim().min(1).max(64000);
+const selection = z.object({ model: z.string().min(1).max(80), reasoningEffort: z.enum(REASONING_EFFORTS) }).strict().optional();
 
 export const cosInspectSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('status') }).strict(),
@@ -20,6 +22,9 @@ export const cosInspectSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('projects') }).strict(),
   z.object({ action: z.literal('chats'), cursor: z.object({ updatedAt: z.number().int().nonnegative(), id: sessionId }).strict().optional(), limit: count }).strict(),
   z.object({ action: z.literal('chat'), sessionId, before: z.number().int().positive().max(10000000).optional(), limit: count }).strict(),
+  z.object({ action: z.literal('chat_live'), sessionId }).strict(),
+  z.object({ action: z.literal('chat_inputs'), sessionId, limit: count }).strict(),
+  z.object({ action: z.literal('models') }).strict(),
   z.object({ action: z.literal('receipt'), id: uuid }).strict()
 ]);
 
@@ -36,8 +41,8 @@ export const cosManageSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('skill_import'), url: z.string().url().max(2048) }).strict(),
   z.object({ action: z.literal('skill_update'), id: skillId }).strict(),
   z.object({ action: z.literal('skill_remove'), id: skillId }).strict(),
-  z.object({ action: z.literal('chat_create'), id: uuid, text }).strict(),
-  z.object({ action: z.literal('chat_send'), id: uuid, sessionId, text, interrupt: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('chat_create'), id: uuid, text, selection }).strict(),
+  z.object({ action: z.literal('chat_send'), id: uuid, sessionId, text, selection, interrupt: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('project_add'), folder: z.string().min(1).max(4096) }).strict(),
   z.object({ action: z.literal('project_github_add'), url: z.string().url().max(300) }).strict(),
   z.object({ action: z.literal('project_native_create') }).strict()

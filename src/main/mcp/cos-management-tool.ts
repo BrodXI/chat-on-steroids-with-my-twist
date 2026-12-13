@@ -20,7 +20,7 @@ import { conversationAttachment } from '../session/store.js';
 import { readSession, readSessionList } from '../session/read-model.js';
 import { conversationAccessRefusal } from '../session/conversation-access.js';
 import { actionsAllowed, sendControlInput } from '../control-actions.js';
-import { projectInput, projectSession, serveRead } from '../control-reads.js';
+import { projectInput, projectSession, selectInputs, serveRead } from '../control-reads.js';
 import { listInputs } from '../session/input.js';
 import { redactSecretText } from '../redaction.js';
 
@@ -65,7 +65,11 @@ async function target(reg: SurfaceRegistrar, id: string, write = false) {
   const current = await owner(reg, write);
   if (source.id !== current.id || source.projectId !== current.projectId)
     throw new Error('The source project changed.');
-  return chat;
+  const live = await readSession(id);
+  if (!live || live.conversationId !== chat.conversationId || live.projectId !== chat.projectId || !normal(live.origin) ||
+      await conversationAttachment(chat.conversationId, id) !== 'current' || await conversationAccessRefusal(chat.conversationId))
+    throw new Error('The target chat changed. Inspect again.');
+  return live;
 }
 
 async function confirmation(title: string, detail: string) {
@@ -83,7 +87,7 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
 
 export function registerCosManagement(reg: SurfaceRegistrar): void {
   reg.register('cos_inspect', toolDeclaration('cos_inspect', () => ({
-    description: 'Inspect CoS: status, plugins and catalog, plugin tool metadata, managed skills, current project, same-project chats and redacted transcript pages, and input receipt. Requires user-enabled CoS management and an exact ordinary chat. No credentials or other-project history.',
+    description: 'Inspect CoS: status, plugins and catalog, plugin tool metadata, managed skills, current project, same-project chats, redacted transcript pages, live turn state, input receipts, and observed models. Requires user-enabled CoS management and an exact ordinary chat. No credentials or other-project history.',
     inputSchema: cosInspectSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   })), input => guard('cos_inspect', async () => {
@@ -117,12 +121,36 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         result = { sessions, nextCursor: page.nextCursor }; break;
       }
       case 'chat': {
-        await target(reg, input.sessionId);
+        const before = await target(reg, input.sessionId);
         const params = new URLSearchParams({ limit: String(input.limit), kinds: 'user_message,assistant_message' });
         if (input.before !== undefined) params.set('before', String(input.before));
         result = await serveRead('/v1/sessions/' + input.sessionId + '/events', params);
-        await target(reg, input.sessionId); break;
+        const after = await target(reg, input.sessionId);
+        if (after.conversationId !== before.conversationId || after.projectId !== before.projectId)
+          return fail('The target chat changed. Inspect again.');
+        break;
       }
+      case 'chat_live': {
+        const before = await target(reg, input.sessionId);
+        result = await serveRead('/v1/sessions/' + input.sessionId, new URLSearchParams({ live: '1' }));
+        const after = await target(reg, input.sessionId);
+        if (after.conversationId !== before.conversationId || after.projectId !== before.projectId)
+          return fail('The target chat changed. Inspect again.');
+        break;
+      }
+      case 'chat_inputs': {
+        const before = await target(reg, input.sessionId);
+        const selected = selectInputs((await listInputs()).filter(row => row.sessionId === before.id), { limit: input.limit });
+        const after = await target(reg, input.sessionId);
+        if (after.conversationId !== before.conversationId || after.projectId !== before.projectId)
+          return fail('The target chat changed. Inspect again.');
+        result = { total: selected.total, inputs: selected.rows.map(row => {
+          const p = projectInput(row);
+          return { id: p.id, sessionId: p.sessionId, state: p.state, delivery: p.delivery, dueAt: p.dueAt };
+        }) };
+        break;
+      }
+      case 'models': result = await serveRead('/v1/models', new URLSearchParams()); break;
       case 'receipt': {
         const row = (await listInputs()).find(r => r.id === input.id && r.purpose !== 'decision');
         if (!row?.sessionId) return fail('Receipt not found or chat is not yet recorded.');
@@ -138,7 +166,7 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
   }));
 
   reg.register('cos_manage', toolDeclaration('cos_manage', () => ({
-    description: 'Manage CoS through its existing owners: catalog plugin install, restart/update/remove/enable, connector refresh, managed skill refresh/enable/import/update/remove, create chat or send to a same-project chat, add project from approved folder or verified GitHub repository, request native project for current project. Supply a fresh lowercase UUID for a new chat/message, reuse it only to reconcile that exact input. Chat sends require Local control API actions. Native confirmation protects installations, removals and updates. No raw commands, credentials, root grants, or permission changes.',
+    description: 'Manage CoS through its existing owners: catalog plugin install, restart/update/remove/enable, connector refresh, managed skill refresh/enable/import/update/remove, create chat or send to a same-project chat, add project from approved folder or verified GitHub repository, request native project for current project. Supply a fresh lowercase UUID for a new chat/message, reuse it only to reconcile that exact input. Chat sends require Local control API actions; optional selection uses an observed model and reasoning effort. Native confirmation protects installations, removals and updates. No raw commands, credentials, root grants, or permission changes.',
     inputSchema: cosManageSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   })), input => guard('cos_manage', () => serial(async () => {
@@ -236,8 +264,8 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
           }
         };
         const body = input.action === 'chat_send'
-          ? { id: input.id, sessionId: input.sessionId, text: input.text, interrupt: input.interrupt }
-          : { id: input.id, text: input.text, ...(source.projectId ? { projectId: source.projectId } : {}) };
+          ? { id: input.id, sessionId: input.sessionId, text: input.text, interrupt: input.interrupt, ...input.selection }
+          : { id: input.id, text: input.text, ...input.selection, ...(source.projectId ? { projectId: source.projectId } : {}) };
         const reply = await sendControlInput(body, authorize);
         return response({ status: reply.status, result: reply.body, note: 'Accepted is not delivered. Inspect receipt with the same id.' });
       }

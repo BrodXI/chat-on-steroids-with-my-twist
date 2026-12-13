@@ -17,6 +17,21 @@ describe('CoS management contract', () => {
     expect(cosInspectSchema.safeParse({ action: 'chat', sessionId: 'session-123', limit: 1000 }).success).toBe(false);
   });
 
+  it('accepts only scoped chat inspection and an explicit complete model selection', () => {
+    const sessionId = 'session-123';
+    const id = '12345678-1234-4234-8234-123456789abc';
+    expect(cosInspectSchema.safeParse({ action: 'chat_live', sessionId }).success).toBe(true);
+    expect(cosInspectSchema.safeParse({ action: 'chat_inputs', sessionId, limit: 20 }).success).toBe(true);
+    expect(cosInspectSchema.safeParse({ action: 'chat_inputs', sessionId, limit: 21 }).success).toBe(false);
+    expect(cosInspectSchema.safeParse({ action: 'chat_inputs', sessionId, projectId: id }).success).toBe(false);
+    expect(cosInspectSchema.safeParse({ action: 'models', refresh: true }).success).toBe(false);
+    const send = { action: 'chat_send', id, sessionId, text: 'test' };
+    expect(cosManageSchema.safeParse(send).success).toBe(true);
+    expect(cosManageSchema.safeParse({ ...send, selection: { model: 'gpt-6-2', reasoningEffort: 'high' } }).success).toBe(true);
+    expect(cosManageSchema.safeParse({ ...send, selection: { model: 'gpt-6-2' } }).success).toBe(false);
+    expect(cosManageSchema.safeParse({ ...send, selection: { model: 'gpt-6-2', reasoningEffort: 'invented' } }).success).toBe(false);
+  });
+
   it('projects allowlisted metadata instead of exposing plugin configuration or errors', () => {
     const snapshot = {
       schemaRevision: 2, catalog: [], plugins: [{
