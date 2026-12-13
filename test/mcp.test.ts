@@ -1140,7 +1140,7 @@ describe('surface boundaries', () => {
       }), { 'x-request-id': requestId })) };
     };
     const enqueue = (sessionId: string, id: string) => inputs.enqueueInput({
-      id, sessionId, text: 'Pending message', mode: 'auto', dueAt: Date.now(), model: null, reasoningEffort: null
+      id, sessionId, text: 'Pending message', mode: 'auto', dueAt: Date.now() + 60_000, model: null, reasoningEffort: null
     }, undefined, { notify: false });
     try {
       config.sessions.record = true; config.mcp.manageCos = true; config.readOnly = false;
@@ -1154,8 +1154,12 @@ describe('surface boundaries', () => {
       config.readOnly = true;
       expect(failed(await cancel(source.id, own.id))).toBe(true);
       config.readOnly = false;
+      // Ordinary MCP responses can themselves deliver a due-now correction. Keep the
+      // fixture in future custody while testing rejection and subsequent authorization.
+      // Never expect the cancellation to withdraw a correction already offered to GPT.
+      expect((await inputs.listInputs()).find(row => row.id === own.id)).toMatchObject({ state: 'queued', conversationId: source.conversationId });
       const result = await cancel(source.id, own.id);
-      expect(failed(result)).toBe(false);
+      expect(failed(result), textOf(result)).toBe(false);
       expect(JSON.parse(textOf(result))).toMatchObject({ id: own.id, state: 'cancelled', delivery: 'not_sent' });
       const rows = await inputs.listInputs();
       expect(rows.find(row => row.id === foreign.id)?.state).toBe('queued');
