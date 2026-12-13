@@ -2299,6 +2299,7 @@
   "Opening a new chat with the saved summary": "Ouverture d'un nouveau chat avec le résumé enregistré",
   "This summary can no longer be used. Start Compact & Resume again.": "Ce résumé n'est plus utilisable. Relancez Compacter et reprendre.",
   "Automatic Continue cancelled by new activity.": "Reprise automatique annulée par une nouvelle activité.",
+  "Worker report wake retired: watch cancelled or reports already acknowledged.": "Notification des rapports des agents écartée : suivi annulé ou rapports déjà acquittés.",
   "Automatic follow-up cancelled because its active turn or setting changed.": "Message de suivi automatique annulé, car son tour actif ou un réglage a changé.",
   "Automatic follow-up cancelled by settings. Already offered input may have reached ChatGPT.": "Message de suivi automatique annulé par les réglages. Une entrée déjà proposée a pu atteindre ChatGPT.",
   "Cancelled locally; delivery was later confirmed in ChatGPT.": "Annulé localement ; la remise a été confirmée plus tard dans ChatGPT.",

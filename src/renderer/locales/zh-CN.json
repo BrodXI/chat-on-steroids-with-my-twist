@@ -2229,6 +2229,7 @@
   "Opening a new chat with the saved summary": "正在用已保存的摘要打开新聊天",
   "This summary can no longer be used. Start Compact & Resume again.": "这份摘要已无法使用。请重新开始压缩并继续。",
   "Automatic Continue cancelled by new activity.": "因有新活动，已取消自动继续。",
+  "Worker report wake retired: watch cancelled or reports already acknowledged.": "已撤销工作代理的报告通知：监视已取消或报告已确认。",
   "Automatic follow-up cancelled because its active turn or setting changed.": "由于正在进行的轮次或设置已更改，已取消自动后续消息。",
   "Automatic follow-up cancelled by settings. Already offered input may have reached ChatGPT.": "已根据设置取消自动后续消息。已经提交的输入可能已到达 ChatGPT。",
   "Cancelled locally; delivery was later confirmed in ChatGPT.": "已在本地取消；之后在 ChatGPT 中确认已送达。",

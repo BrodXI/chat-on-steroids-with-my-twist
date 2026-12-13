@@ -2484,6 +2484,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     try {
       return await stopSessionTurn(id, expectedTurnId, expectedConversationId ? { expectedConversationId } : {});
     } catch (error) {
+      // The exact-conversation bridge guard also serves model-facing Stop, which needs
+      // its stable error code. For the human IPC, explain a stale Stop without touching
+      // the replacement chat's automation, even if the earlier controls read failed.
+      if (error instanceof Error && error.message === 'conversation_changed' && expectedConversationId) {
+        const current = await getSession(id);
+        if (current?.conversationId && current.conversationId !== expectedConversationId) {
+          throw new Error('That answer had already ended, so ChatGPT was not asked to stop. Compact & Resume was already moving this chat and goes on.');
+        }
+      }
       if (!(error instanceof Error) || error.message !== 'active_turn_changed') throw error;
       // The answer Stop showed for is no longer running: the app's own work still stops (Haz on #1883),
       // and the person reads what happened, not an error code.

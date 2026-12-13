@@ -2229,6 +2229,7 @@
   "Opening a new chat with the saved summary": "Đang mở cuộc trò chuyện mới với bản tóm tắt đã lưu",
   "This summary can no longer be used. Start Compact & Resume again.": "Không thể dùng bản tóm tắt này nữa. Hãy chạy lại Compact & Resume.",
   "Automatic Continue cancelled by new activity.": "Đã hủy tự động tiếp tục do có hoạt động mới.",
+  "Worker report wake retired: watch cancelled or reports already acknowledged.": "Thông báo báo cáo của tác nhân đã bị hủy: theo dõi đã bị hủy hoặc báo cáo đã được xác nhận.",
   "Automatic follow-up cancelled because its active turn or setting changed.": "Đã hủy tin nhắn tiếp nối tự động vì lượt đang chạy hoặc một cài đặt đã thay đổi.",
   "Automatic follow-up cancelled by settings. Already offered input may have reached ChatGPT.": "Đã hủy tin nhắn tiếp nối tự động theo cài đặt. Nội dung đã được chuyển có thể đã đến ChatGPT.",
   "Cancelled locally; delivery was later confirmed in ChatGPT.": "Đã hủy cục bộ; việc gửi sau đó đã được xác nhận trong ChatGPT.",

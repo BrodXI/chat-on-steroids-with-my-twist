@@ -3200,6 +3200,8 @@ describe('Stop IPC exact session and turn authority', () => {
       ok: false, error: 'That answer had already ended, so ChatGPT was not asked to stop. Compact & Resume was already moving this chat and goes on.' });
     expect(read).toHaveBeenCalled();
     read.mockRestore();
+    expect((await getSession(session.id))?.conversationId).toBe(conversationId);
+    expect((await getSession(session.id))?.activeTurnId).toBe('ipc-stop-one');
     await rebindSession(session.id, conversationId, 'f2222222-aaaa-4bbb-8ccc-111111111111');
     expect((await invoke({ id: session.id, expectedTurnId: 'ipc-stop-one' })).ok).toBe(false);
     const missing = await createSession({ title: 'No browser ownership', conversationId: null });

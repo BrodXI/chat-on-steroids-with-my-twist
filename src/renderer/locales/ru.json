@@ -2336,6 +2336,7 @@
   "Opening a new chat with the saved summary": "Открывается новый чат с сохранённым резюме",
   "This summary can no longer be used. Start Compact & Resume again.": "Это резюме больше нельзя использовать. Запустите «Сжать и продолжить» заново.",
   "Automatic Continue cancelled by new activity.": "Автоматическое продолжение отменено из-за новой активности.",
+  "Worker report wake retired: watch cancelled or reports already acknowledged.": "Уведомление об отчётах рабочих агентов отменено: наблюдение отменено или отчёты уже подтверждены.",
   "Automatic follow-up cancelled because its active turn or setting changed.": "Автоматическое продолжение отменено: изменился активный ход или настройка.",
   "Automatic follow-up cancelled by settings. Already offered input may have reached ChatGPT.": "Автоматическое продолжение отменено настройками. Уже переданный ввод мог дойти до ChatGPT.",
   "Cancelled locally; delivery was later confirmed in ChatGPT.": "Отменено локально; доставка позже подтвердилась в ChatGPT.",
