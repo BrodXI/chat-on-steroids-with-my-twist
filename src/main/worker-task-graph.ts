@@ -15,6 +15,7 @@ export interface TaskAssignment {
   conversationId: string;
   assignmentId: string;
   messageId: string;
+  messageTime: number;
 }
 export interface WorkerTask {
   id: string;
@@ -119,11 +120,12 @@ export function parseTaskCommand(text: string | undefined): TaskCommand {
 
 function parseAssignment(raw: unknown): TaskAssignment | null {
   const row = object(raw);
-  if (!row || !exactKeys(row, ['workerId','allocationRunId','conversationId','assignmentId','messageId']) ||
+  if (!row || !exactKeys(row, ['workerId','allocationRunId','conversationId','assignmentId','messageId','messageTime']) ||
       !matches(row.workerId, /^worker-[1-9][0-9]*$/) || !matches(row.allocationRunId, UUID) ||
-      !boundedText(row.conversationId, 512) || !matches(row.assignmentId, UUID) || !matches(row.messageId, RECEIPT)) return null;
+      !boundedText(row.conversationId, 512) || !matches(row.assignmentId, UUID) || !matches(row.messageId, RECEIPT) ||
+      typeof row.messageTime !== 'number' || !Number.isFinite(row.messageTime) || row.messageTime < 0) return null;
   return { workerId: row.workerId, allocationRunId: row.allocationRunId, conversationId: row.conversationId,
-    assignmentId: row.assignmentId, messageId: row.messageId };
+    assignmentId: row.assignmentId, messageId: row.messageId, messageTime: row.messageTime };
 }
 /** All-or-nothing restore: malformed graph data cannot turn a cancelled task into runnable work. */
 export function parseTaskGraph(raw: unknown): WorkerTaskGraph | null {
@@ -136,7 +138,7 @@ export function parseTaskGraph(raw: unknown): WorkerTaskGraph | null {
     if (!t || !exactKeys(t, ['id','objective','criteria','priority','prerequisites','state','assignment','completion','evidence']) ||
         !matches(t.id, TASK_ID) || !boundedText(t.objective, 2000) || !boundedText(t.criteria, 500) ||
         !priority(t.priority) || !prerequisites(t.prerequisites) ||
-        !['pending','paused','assigned','reviewing','verified','failed','cancelled'].includes(String(t.state))) return null;
+        typeof t.state !== 'string' || !['pending','paused','assigned','reviewing','verified','failed','cancelled'].includes(t.state)) return null;
     const state = t.state as WorkerTaskState;
     const assignment = t.assignment === null ? null : parseAssignment(t.assignment);
     const c = object(t.completion);
@@ -200,12 +202,12 @@ export function bindTaskAssignment(graph: WorkerTaskGraph, id: string, assignmen
     return error('task or worker already assigned.');
   return replaceTask(graph, { ...task, state: 'assigned', assignment });
 }
-export function finishTaskAssignment(graph: WorkerTaskGraph, identity: Omit<TaskAssignment, 'messageId'>,
-  proof: (messageId: string) => boolean, completion: NonNullable<WorkerTask['completion']>): WorkerTaskGraph {
+export function finishTaskAssignment(graph: WorkerTaskGraph, identity: TaskAssignment,
+  completion: NonNullable<WorkerTask['completion']>): WorkerTaskGraph {
   const task = graph.tasks.find(t => t.state === 'assigned' && t.assignment &&
     t.assignment.workerId === identity.workerId && t.assignment.allocationRunId === identity.allocationRunId &&
     t.assignment.conversationId === identity.conversationId && t.assignment.assignmentId === identity.assignmentId &&
-    proof(t.assignment.messageId));
+    t.assignment.messageId === identity.messageId && t.assignment.messageTime === identity.messageTime);
   if (!task || !boundedText(completion.text, 4000)) return graph;
   return replaceTask(graph, { ...task, state: 'reviewing', completion });
 }

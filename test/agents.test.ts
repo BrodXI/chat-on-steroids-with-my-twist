@@ -337,6 +337,9 @@ describe('durable logical worker task graph', () => {
     expect(finishSnapshot.agents.find(row => row.info.id === PRIME_ID)?.taskGraph?.tasks[0]).toMatchObject({
       state:'reviewing', completion:{ reportId:finish.report!.id, text:'build completed; exact tests attached' }
     });
+    expect(finishSnapshot.agents.find(row => row.info.id === 'worker-1')?.queue).toEqual([]);
+    expect(finishSnapshot.agents.find(row => row.info.id === PRIME_ID)?.acknowledgedReceipts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id:assignment.messageId, time:assignment.messageTime })]));
     finish.rollback();
     expect(taskGraphView(prime, 'build')).toMatchObject({ task:{ state:'assigned' } });
     const retry = stageFinishAgent(worker.caller, 'build completed; exact tests attached');
@@ -347,6 +350,59 @@ describe('durable logical worker task graph', () => {
     expect(taskGraphView(prime)).toMatchObject({ revision:5, ready:['review'] });
     expect(taskGraphView(prime, 'build')).toMatchObject({ task:{ state:'verified',
       assignment, completion:{ reportId:retry.report!.id }, evidence:'prime checked the exact commit and run' } });
+  });
+
+  it('does not grant an older finish authority from a newer delivery or a receipt acquired during persistence', async () => {
+    startSwarm(2);
+    const worker = startWorker('worker-1');
+    startWorker('worker-2');
+    finishAgent(worker.caller, 'prior task');
+    add(0,'a');
+    const dispatched = stageTaskCommand(prime, command({ op:'assign', revision:1, worker:'worker-1' }));
+    expect(dispatched.commit()).toBe(true);
+    const message = dispatched.messages[0]!;
+    const wake = pendingWorkerRevivals().find(row => row.id === 'worker-1')!;
+    expect(noteWorkerRevived('worker-1','c-worker-1',wake.messageIds)).toBe(true);
+    noteAgentAlive('c-worker-1','call');
+    const old = stageFinishAgent(worker.caller, 'stale result', message.time);
+    const snapshots: Array<ReturnType<typeof snapshotSwarm>> = [];
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    expect(snapshots.at(-1)?.agents.find(row => row.info.id === PRIME_ID)?.taskGraph?.tasks[0]).toMatchObject({
+      state:'assigned', completion:null
+    });
+    // An unrelated later acknowledgement can arrive during the finish write, but it
+    // cannot change the projection of that already-staged old finish.
+    acknowledgeOffers('worker-1', false, Number.POSITIVE_INFINITY);
+    old.commit();
+    expect(taskGraphView(prime,'a')).toMatchObject({ revision:2, task:{ state:'assigned', completion:null } });
+  });
+
+  it('refuses an old retained receipt that happens to share the new task message ID', async () => {
+    startSwarm(2);
+    const worker = startWorker('worker-1');
+    startWorker('worker-2');
+    finishAgent(worker.caller, 'prior task');
+    add(0,'a');
+    const dispatched = stageTaskCommand(prime, command({ op:'assign', revision:1, worker:'worker-1' }));
+    expect(dispatched.commit()).toBe(true);
+    const msg = dispatched.messages[0]!;
+    const wake = pendingWorkerRevivals().find(row => row.id === 'worker-1')!;
+    expect(noteWorkerRevived('worker-1','c-worker-1',wake.messageIds)).toBe(true);
+    noteAgentAlive('c-worker-1','call');
+    const saved = snapshotSwarm()!;
+    const p = saved.activeRuns![0]!.agents.find(row => row.info.id === PRIME_ID)!;
+    const w = saved.activeRuns![0]!.agents.find(row => row.info.id === 'worker-1')!;
+    // Original delivery evidence is gone; a collision from an older assignment must
+    // not masquerade as its receipt after restart.
+    w.queue = [];
+    p.acknowledgedReceipts = [{ id:msg.id, from:PRIME_ID, to:'worker-1', time:msg.time - 100,
+      offeredAt:msg.time - 90, offers:1, ackedAt:msg.time - 80 }];
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    const finish = stageFinishAgent(worker.caller, 'unproven result');
+    finish.commit();
+    expect(taskGraphView(prime,'a')).toMatchObject({ task:{ state:'assigned', completion:null } });
   });
 
   it('does not certify an unoffered assignment or rotate it into unrelated work', () => {

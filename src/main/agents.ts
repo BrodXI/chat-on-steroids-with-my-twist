@@ -29,7 +29,7 @@ import { getSession, findSessionByConversation, recordWorkerAssignment } from '.
 import { continuationForSession, continuationForSourceConversation } from './session/continuation.js';
 import { bindTaskAssignment, editTaskGraph, emptyTaskGraph, finishTaskAssignment, parseTaskGraph, readyTasks,
   selectReadyTask, taskBrief, taskById, taskIsReady, TASK_COMMAND_HELP,
-  type TaskCommand, type WorkerTaskGraph, type WorkerTask } from './worker-task-graph.js';
+  type TaskAssignment, type TaskCommand, type WorkerTaskGraph, type WorkerTask } from './worker-task-graph.js';
 
 export const PRIME_ID = 'prime';
 
@@ -672,6 +672,7 @@ interface FinishStageState {
    */
   acknowledgedMessageIds: string[];
   acknowledgedAt: number;
+  taskCompletion?: TaskAssignment;
   settled: boolean;
 }
 const activeFinishStages = new Map<Agent, FinishStageState>();
@@ -3160,7 +3161,7 @@ function stageMessagesActive(
     taskProjection = bindTaskAssignment(taskDispatch.graph, taskDispatch.taskId, {
       workerId: worker.info.id, allocationRunId: worker.info.workerAllocationRunId,
       conversationId: worker.info.conversationId, assignmentId: taskAssignmentState.assignmentId,
-      messageId: planned[0]!.message.id
+      messageId: planned[0]!.message.id, messageTime: planned[0]!.message.time
     });
   }
   for (const { to, message } of planned) {
@@ -3485,23 +3486,33 @@ function exactTaskWorker(family: Family, task: WorkerTask): Agent | undefined {
     worker.info.workerAllocationRunId === a.allocationRunId && worker.info.conversationId === a.conversationId &&
     worker.reportState?.assignmentId === a.assignmentId ? worker : undefined;
 }
-function taskCompletionProjection(graph: WorkerTaskGraph, prime: Agent, worker: Agent, info: AgentInfo, report: AgentMessage): WorkerTaskGraph {
-  const assignment = worker.reportState;
-  if (!assignment || !worker.info.workerAllocationRunId || !worker.info.conversationId ||
-      !report.workerCompletion || !info.result) return graph;
-  // An exact later finish acknowledges a prior ordinary offer. A never-offered row
-  // or an offer from an earlier finish proves nothing about this task's execution.
-  const proof = (messageId: string): boolean => {
-    const rows = worker.queue.filter(row => row.id === messageId && row.from === PRIME_ID &&
-      row.to === worker.info.id && row.ackedAt === null && !unpublishedMessages.has(row));
-    const retained = (prime.acknowledgedReceipts ?? []).filter(row => row.id === messageId &&
-      row.from === PRIME_ID && row.to === worker.info.id);
-    if (rows.length + retained.length !== 1) return false;
-    return retained.length === 1 || (rows[0]!.offeredAt !== null && !rows[0]!.offeredOnFinish);
-  };
-  return finishTaskAssignment(graph, { workerId: worker.info.id, allocationRunId: worker.info.workerAllocationRunId,
-    conversationId: worker.info.conversationId, assignmentId: assignment.assignmentId }, proof,
-    { reportId: report.id, text: info.result });
+/** Freeze receipt evidence when the finish is staged. An older in-flight MCP call
+ * cannot acquire completion authority from a later browser ACK or receipt.
+ */
+function taskCompletionEvidence(prime: Agent | null, worker: Agent, before: number): TaskAssignment | undefined {
+  const assignment = prime?.taskGraph?.tasks.find(t => t.state === 'assigned' &&
+    t.assignment?.workerId === worker.info.id)?.assignment;
+  if (!assignment || assignment.allocationRunId !== worker.info.workerAllocationRunId ||
+      assignment.conversationId !== worker.info.conversationId || assignment.assignmentId !== worker.reportState?.assignmentId ||
+      assignment.messageTime >= before) return undefined;
+  // The existing finish acknowledgement overlay keys rows by short message ID. Refuse
+  // collisions even when the competing row has another timestamp or is still unpublished.
+  const rows = worker.queue.filter(row => row.id === assignment.messageId && row.ackedAt === null);
+  const retained = (prime?.acknowledgedReceipts ?? []).filter(row => row.id === assignment.messageId &&
+    row.from === PRIME_ID && row.to === worker.info.id);
+  if (rows.length + retained.length !== 1) return undefined;
+  const candidate = retained[0] ?? rows[0]!;
+  if (candidate.time !== assignment.messageTime || candidate.from !== PRIME_ID ||
+      candidate.to !== worker.info.id || (rows[0] && unpublishedMessages.has(rows[0]))) return undefined;
+  const receipt = retained[0];
+  if (receipt ? receipt.offeredAt >= before || receipt.ackedAt >= before
+    : rows[0]!.offeredAt === null || rows[0]!.offeredAt! >= before || rows[0]!.offeredOnFinish) return undefined;
+  return { ...assignment };
+}
+function taskCompletionProjection(graph: WorkerTaskGraph, evidence: TaskAssignment | undefined,
+  info: AgentInfo, report: AgentMessage): WorkerTaskGraph {
+  if (!evidence || !report.workerCompletion || !info.result) return graph;
+  return finishTaskAssignment(graph, evidence, { reportId: report.id, text: info.result });
 }
 export function taskGraphView(input: Caller, id?: string) {
   const { family, prime } = taskGraphOwner(input);
@@ -4039,7 +4050,8 @@ function upgradeStagedFinishAtCeiling(agent: Agent): boolean {
   return true;
 }
 
-function publishFinish(agent: Agent, info: AgentInfo, report: AgentMessage, durability: SwarmMutationDurability): void {
+function publishFinish(agent: Agent, info: AgentInfo, report: AgentMessage, durability: SwarmMutationDurability,
+  taskCompletion?: TaskAssignment): void {
   // Only the authority fields are committed from the plan. Liveness/detach telemetry may
   // legitimately have advanced while an immediate disk write was awaiting I/O and must not be
   // rewound to the copy captured before that await.
@@ -4060,7 +4072,7 @@ function publishFinish(agent: Agent, info: AgentInfo, report: AgentMessage, dura
   // Over the queue limit on purpose: the worker is about to stop calling tools and has no way
   // to retry its own report.
   prime.queue.push(report);
-  if (prime.taskGraph) prime.taskGraph = taskCompletionProjection(prime.taskGraph, prime, agent, info, report);
+  if (prime.taskGraph) prime.taskGraph = taskCompletionProjection(prime.taskGraph, taskCompletion, info, report);
   recount(prime);
   logInfo(`multi-agent: ${agent.info.id} ${info.state === 'finished' ? 'finished for good' : 'is sleeping'}`);
   changed(durability);
@@ -4074,7 +4086,8 @@ function runProjectionStillOwned(owner: Run): boolean {
   return [...dormantRuns.values()].some((history) => history.agents === owner.agents);
 }
 
-function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: readonly string[] = []): StagedFinish {
+function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: readonly string[] = [],
+  before = Number.POSITIVE_INFINITY): StagedFinish {
   if (agent.stagedReportState || agent.stagedAssignmentState || primeForOwnedAgent(agent)?.stagedTaskGraph) {
     throw new AgentError('REPORT_IN_PROGRESS: finish must wait for report or assignment acceptance.');
   }
@@ -4096,11 +4109,15 @@ function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: reado
   }
   if (!run) throw new AgentError('No sub-agent run is active.');
   const planned = planFinish(agent, result);
+  const taskCompletion = taskCompletionEvidence(primeForOwnedAgent(agent), agent, before);
   const stage: FinishStageState = {
     run,
     agent,
     ...planned,
-    acknowledgedMessageIds: [...new Set(acknowledgedMessageIds)],
+    // Retire the exact task receipt in the same critical finish generation. A crash
+    // after the graph changes cannot resurrect an ordinary unacknowledged offer.
+    acknowledgedMessageIds: [...new Set([...acknowledgedMessageIds, ...(taskCompletion ? [taskCompletion.messageId] : [])])],
+    taskCompletion,
     acknowledgedAt: planned.info.sleptAt ?? Date.now(),
     settled: false
   };
@@ -4133,7 +4150,7 @@ function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: reado
       // finish is still the accepted authority projection and carries the worker's real result
       // plus its prime report, so publish it into the same parked owner map rather than dropping
       // it merely because the active incarnation was released while the fsync was in flight.
-      publishFinish(agent, stage.info, stage.report, 'telemetry');
+      publishFinish(agent, stage.info, stage.report, 'telemetry', stage.taskCompletion);
       return;
     }
     // A failed write generation can remain queued for durable.ts retry. Emit a newer safe
@@ -4154,8 +4171,8 @@ function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: reado
 }
 
 /** Plans an explicit worker finish behind its durable acceptance barrier. */
-export function stageFinishAgent(caller: Caller, result: string): StagedFinish {
-  return stageFinish(finishTarget(caller), result);
+export function stageFinishAgent(caller: Caller, result: string, callStartedAt = Number.POSITIVE_INFINITY): StagedFinish {
+  return stageFinish(finishTarget(caller), result, [], callStartedAt);
 }
 
 /**
@@ -4176,7 +4193,9 @@ export function finishAgent(caller: Caller, result: string): FinishResult {
     return { info: { ...agent.info }, report: null, repeat: true };
   }
   const planned = planFinish(agent, result);
-  publishFinish(agent, planned.info, planned.report, 'critical');
+  const taskCompletion = taskCompletionEvidence(primeForOwnedAgent(agent), agent, Number.POSITIVE_INFINITY);
+  if (taskCompletion) acknowledgeAgentOffers(agent, true, Number.POSITIVE_INFINITY, new Set([taskCompletion.messageId]));
+  publishFinish(agent, planned.info, planned.report, 'critical', taskCompletion);
   return { info: { ...agent.info }, report: { ...planned.report }, repeat: false };
 }
 
@@ -6445,7 +6464,7 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
       let taskGraph = agent.info.id === PRIME_ID
         ? (includeUnpublished ? agent.stagedTaskGraph ?? agent.taskGraph : agent.taskGraph) : undefined;
       if (taskGraph) for (const pendingFinish of stagedFinishes) {
-        taskGraph = taskCompletionProjection(taskGraph, agent, pendingFinish.agent, pendingFinish.info, pendingFinish.report);
+        taskGraph = taskCompletionProjection(taskGraph, pendingFinish.taskCompletion, pendingFinish.info, pendingFinish.report);
       }
       return { info, queue,
         ...(taskGraph ? { taskGraph: structuredClone(taskGraph) } : {}),

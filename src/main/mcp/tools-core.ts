@@ -1679,7 +1679,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
               'agents action=finish requires result: the report the prime reads in your place — what you changed, what you verified and what is left. Send it as result and call finish again.'
             );
           }
-          const staged = stageFinishAgent(await callerNow(startedAt, { runId: input.run_id, member: true }), input.result);
+          const staged = stageFinishAgent(await callerNow(startedAt, { runId: input.run_id, member: true }), input.result, startedAt);
           if (!staged.repeat) {
             await acceptAgentMutation(staged,
               'The worker finish could not cross its durable acceptance barrier. Nothing was published; retry the same finish result.');

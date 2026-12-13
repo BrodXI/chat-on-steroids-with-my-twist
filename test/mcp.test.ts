@@ -1159,8 +1159,8 @@ describe('surface boundaries', () => {
     const agentsTool = toolList(await core('tools/list')).find((tool) => tool.name === 'agents')!;
     expect(agentsTool.description).toBe(
       'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
-      'message: prime↔worker. Reports accompany tool results; default: no prime wake. ' +
-      'status: owned workers, parked families, pending reports; check once before finalizing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. task: JSON text command (omit text to list/help). finish: normally sleeps.'
+      'message: prime↔worker. Reports accompany tool results; one call before a final answer collects them. ' +
+      'status: owned workers and parked families. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. task: JSON text command (omit text to list/help). finish: normally sleeps.'
     );
     expect(agentsTool.inputSchema.properties.run_id.description).toBe(
       'Select your returned worker family when status lists several; never grants another caller’s workers.'
