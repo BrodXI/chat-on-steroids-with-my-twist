@@ -9,6 +9,17 @@ The app and the browser extension in `extension/` are versioned together. **Relo
 extension after updating the app**. If their bridge protocols are incompatible,
 the app refuses the extension and asks you to reload the matching copy.
 
+## [2.2.59] — Integration candidate
+
+This entry describes the integration branch, not a published or qualified release. Final release notes will be reconciled against the exact qualified source and artifacts.
+
+### Integrated work
+- Upstream fixes and CoS delivery recovery, including bounded Project route recovery and emergency opening safeguards.
+- Matching application, lockfile and extension version metadata.
+
+### Qualification
+Worker and management feature branches, combined regression checks, Windows runtime and installer acceptance, and browser extension packaging/signing remain release gates. No release assets have been published from this candidate.
+
 ## [2.1.59] — A steadier Compact & Resume, sends that no longer block the chat, a menu in the built-in browser, and renames that reach ChatGPT
 Compact & Resume no longer stalls on a restored handoff or a repeated journal entry, a message whose delivery was never confirmed stops blocking the chat, pages of the built-in browser get a right-click menu, and an opt-in setting renames the open ChatGPT chat with yours.
 ### 👉 After updating
