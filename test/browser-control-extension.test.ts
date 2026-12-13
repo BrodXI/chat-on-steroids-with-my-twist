@@ -51,7 +51,7 @@ describe('browser extension release custody',()=>{
     await expect(control.execute({...command('list','session:A'),args:{action:'list',ownedOnly:true}})).rejects.toThrow(/PERMISSION_REVOKED/);
   });
   it('excludes a lease released while the owned-only list awaits reauthorization',async()=>{
-    const {chrome,control,command,transport}=await fixture('session:A',false);
+    const {control,command,transport}=await fixture('session:A',false);
     let armed=true;
     transport.mockImplementation(async()=>{
       if (armed) { armed=false; await control.detached({tabId:17}); }
