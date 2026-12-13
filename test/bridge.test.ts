@@ -169,6 +169,9 @@ const {
   bindConversation,
   cancelPrimeTransfer,
   finishAgent,
+  failWorkerRevival,
+  workerReportStatus,
+  TRANSIENT_WAKE_RETRY_MS,
   currentRunId,
   markStagedWorkerWorktree,
   managedWorkerRecoveryIdentities,
@@ -7971,6 +7974,67 @@ describe('delivering a bootstrap', () => {
     // Liveness already committed before this retry, so the receipt now closes the command.
     expect(storedAfterRetry?.receipts?.some((entry: any) => entry?.id === id)).toBe(true);
     expect(storedAfterRetry?.commands?.some((entry: any) => entry?.id === id)).toBe(false);
+  });
+
+  it('retires a transient failure receipt before retrying the exact assignment after cooldown', async () => {
+    vi.useFakeTimers();
+    try {
+      await pair();
+      spawn({ workers: [{ task: 'write the audit' }], caller: { conversationId: PRIME_CHAT } });
+      const bootstrap = await redeem();
+      const conversationId = 'a1a1a1a1-7654-4210-8edc-ba9876543210';
+      await request('POST', '/commands/ack', { body: { id: bootstrap.id, status: 'sent', conversationId } });
+      finishAgent({ conversationId }, 'first part');
+      wake([{ to: 'worker-1', text: 'finish the audit' }]);
+      const { id } = await waitForRevival();
+      const client = 'transient-failure-owner';
+      expect((await request('POST', '/commands/redeem', { body: { id, client, conversationId } })).status).toBe(200);
+      const body = { id, client, conversationId, status: 'failed', error: 'composer missing', detail: 'transient' };
+      const failed = await request('POST', '/commands/ack', { body });
+      expect(failed.status).toBe(200);
+      expect(failed.body).toMatchObject({ committed: false, outcome: 'terminal-failure' });
+      expect((await request('POST', '/commands/ack', { body })).body).toEqual(failed.body);
+      expect(pendingCommands().some(entry => entry.id === id)).toBe(false);
+      expect(workerReportStatus({ conversationId: PRIME_CHAT })[0]?.revival_recovery?.transient_retries).toBe(1);
+      expect((await request('GET', '/status')).body.revivals ?? []).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(TRANSIENT_WAKE_RETRY_MS);
+      const retried = await waitForRevival();
+      expect(retried.id).not.toBe(id);
+      expect(retried.conversationId).toBe(conversationId);
+      expect(opened).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not restore a revival already accounted for by the durable broker before its receipt', async () => {
+    await pair();
+    spawn({ workers: [{ task: 'write the audit' }], caller: { conversationId: PRIME_CHAT } });
+    const bootstrap = await redeem();
+    const conversationId = 'a2a2a2a2-7654-4210-8edc-ba9876543210';
+    await request('POST', '/commands/ack', { body: { id: bootstrap.id, status: 'sent', conversationId } });
+    finishAgent({ conversationId }, 'first part');
+    wake([{ to: 'worker-1', text: 'finish the audit' }]);
+    const { id } = await waitForRevival();
+    const client = 'transient-crash-owner';
+    expect((await request('POST', '/commands/redeem', { body: { id, client, conversationId } })).status).toBe(200);
+    const revival = pendingWorkerRevivals()[0]!;
+    failWorkerRevival(revival.id, 'composer missing', revival.runId, {
+      transient: true, commandId: id, conversationId, assignmentId: revival.assignmentId
+    });
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    await flushDurable();
+    const durableSwarm = await readDurable<SwarmSnapshot>('swarm');
+    const oldCommands = await readDurable<any>('bridge-commands');
+    expect(oldCommands?.commands?.some((entry: any) => entry.id === id)).toBe(true);
+    resetSwarm();
+    resetBridgeForTests();
+    restoreSwarm(durableSwarm);
+    await restoreCommands();
+    expect(pendingCommands().some(entry => entry.id === id)).toBe(false);
+    expect(workerReportStatus({ conversationId: PRIME_CHAT })[0]?.revival_recovery).toMatchObject({
+      strikes: 0, transient_retries: 1
+    });
+    expect((await request('POST', '/commands/redeem', { body: { id, client, conversationId } })).status).toBe(404);
+    expect(snapshotSwarm()!.agents.find(entry => entry.info.id === revival.id)?.queue).toHaveLength(1);
   });
 
   it('hands the browser every pending wake, not only the oldest (#882)', async () => {

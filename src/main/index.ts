@@ -88,7 +88,8 @@ import {
   snapshotRetiredWorkers,
   snapshotSwarm,
   type RetiredWorkersSnapshot,
-  type SwarmSnapshot
+  type SwarmSnapshot,
+  workerReportWakeKeys
 } from './agents.js';
 import { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } from './durable.js';
 import { performance } from 'node:perf_hooks';
@@ -720,6 +721,7 @@ void app.whenReady().then(async () => {
   // Agent-created watches use exactly the same browser-only outbox and Send guards as
   // Scheduled Messages. A GitHub watch checks the run quietly; only completion wakes GPT.
   const watchDeps: WatchDeps = { ...scheduleDeps, inspectGithub: inspectGithubRun, promoteCompletion: promoteCompletionWatchInput,
+    workerReports: workerReportWakeKeys,
     inspectExecProcess: (id, incarnation) => unifiedExecManager.inspectProcess(id, incarnation) };
   const checkWatches = () => void runDuePromptWatches(Date.now(), watchDeps)
     .catch(error => logWarn(`prompt watches: check failed (${safeFailureReason(error)})`));

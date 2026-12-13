@@ -7,6 +7,7 @@ import { githubCli } from '../github-cli.js';
 import type { GitHubCliBinding } from '../../shared/github-cli.js';
 import type { GitHubNativeBinding } from '../../shared/github-native.js';
 import { currentCaller } from './call-context.js';
+import { workerReplacementProjectForCaller } from '../agents.js';
 
 export const sha = z.string().regex(/^[0-9a-f]{40}$/);
 export const positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -47,6 +48,11 @@ export async function githubScope(sessionToolsLive: boolean, readOnly: boolean, 
   if (permission !== 'read' && (readOnly || getConfig().readOnly))
     throw new Error('CoS Read-only mode blocks GitHub mutations.');
   const native = project.githubNative, cli = project.githubCli;
+  const replacement = workerReplacementProjectForCaller(caller);
+  const pinned = cli ?? native;
+  if (replacement && (replacement.projectId !== project.id || replacement.url !== project.github ||
+      !pinned || !sameBinding(pinned, replacement)))
+    throw new Error('REPLACEMENT_SCOPE_CHANGED: the successor cannot act in a different repository/account.');
   const matchingNative = native && (!cli || sameBinding(native, cli)) ? native : undefined;
   if (permission !== 'read' && matchingNative && !matchingNative[permission])
     throw new Error('This repository has a legacy restricted grant. Re-link it in the CoS repository picker to enable all supported GitHub operations.');

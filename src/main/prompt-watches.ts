@@ -50,7 +50,12 @@ const signalSchema = z.object({ ...common,
   kind: z.literal('signal'), label: z.string().trim().min(1).max(120), nextDueAt: time,
   outcome: completionOutcome.optional()
 }).strict();
-const watchSchema = z.discriminatedUnion('kind', [intervalSchema, githubSchema, localProcessSchema, signalSchema]);
+const reportKeys = z.array(z.string().regex(/^[0-9a-f]{32}$/)).max(512);
+const workerReportsSchema = z.object({ ...common,
+  kind: z.literal('worker_reports'), familyId: identifier, nextDueAt: time,
+  seen: reportKeys, pendingKeys: reportKeys.optional(), lastKeys: reportKeys.optional()
+}).strict();
+const watchSchema = z.discriminatedUnion('kind', [intervalSchema, githubSchema, localProcessSchema, signalSchema, workerReportsSchema]);
 const storeSchema = z.object({ version: z.literal(1), watches: z.array(watchSchema).max(MAX_WATCHES) }).strict();
 export type PromptWatch = z.infer<typeof watchSchema>;
 
@@ -60,7 +65,7 @@ export interface WatchInputSnapshot {
   deliveryProof?: 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
   deliveredAt?: number;
   sendAuthorizedAt?: number;
-  scheduled?: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true };
+  scheduled?: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true; workerReports?: true };
 }
 
 export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null; runAttempt?: number };
@@ -68,11 +73,12 @@ export type GitHubWatchStatus = { status: 'queued' | 'in_progress' | 'completed'
 export interface WatchDeps {
   session(id: string): Promise<{ id: string; conversationId: string | null; activeTurnId: string | null } | null>;
   enqueue(input: { id: string; sessionId: string; text: string; mode: 'auto' | 'after-turn'; dueAt: number;
-    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
+    model: null; reasoningEffort: null; scheduled: { scheduleId: string; dueAt: number; late: boolean; completionWatch?: true; workerReports?: true; githubWatch?: { url: string; scope: NativeGitHubWatchScope; runAttempt?: number } } },
     options?: { notify?: boolean }): Promise<unknown>;
   inputs(): Promise<WatchInputSnapshot[]>;
   promoteCompletion?(inputId: string, sessionId: string, watchId: string): Promise<boolean>;
   inspectGithub(url: string, sessionId?: string, native?: NativeGitHubWatchScope, runAttempt?: number): Promise<GitHubWatchStatus>;
+  workerReports?(conversationId: string, familyId: string): string[] | null;
   inspectExecProcess?(processId: number, incarnation: number):
     { state: 'running' } | { state: 'completed'; exitCode: number | null } | { state: 'lost' };
   log(line: string): void;
@@ -246,12 +252,30 @@ function inputId(watch: PromptWatch, dueAt: number): string {
 export async function pendingCompletionOccurrences(): Promise<Map<string, { sessionId: string; watchId: string }>> {
   const result = new Map<string, { sessionId: string; watchId: string }>();
   for (const watch of await load()) {
-    if (watch.kind === 'interval') continue;
+    if (watch.kind === 'interval' || watch.kind === 'worker_reports') continue;
     const id = watch.lastInputId ?? (watch.pendingDueAt !== undefined ? inputId(watch, watch.pendingDueAt) : undefined);
     if (id) result.set(id, { sessionId: watch.sessionId, watchId: watch.id });
   }
   return result;
 }
+/** Atomic read, never the watch lock: the outbox may be enqueued while the watch
+ * runner owns its serial transaction. Missing/cancelled occurrences and consumed
+ * reports cannot authorize Send; unavailable ownership holds rather than guesses. */
+export async function workerReportOccurrenceState(sessionId: string, conversationId: string, watchId: string, id: string,
+  readKeys?: (conversationId: string, familyId: string) => string[] | null): Promise<'eligible' | 'stale' | 'hold'> {
+  try {
+    const watch = (await load()).find(row => row.id === watchId && row.sessionId === sessionId);
+    if (!watch || watch.kind !== 'worker_reports' || !watch.active) return 'stale';
+    const keys = watch.pendingDueAt !== undefined && inputId(watch, watch.pendingDueAt) === id
+      ? watch.pendingKeys : watch.lastInputId === id ? watch.lastKeys : undefined;
+    if (!keys?.length) return 'stale';
+    const read = readKeys ?? (await import('./agents.js')).workerReportWakeKeys;
+    const pending = read(conversationId, watch.familyId);
+    if (pending === null) return 'hold';
+    return keys.some(key => pending.includes(key)) ? 'eligible' : 'stale';
+  } catch { return 'hold'; }
+}
+
 function blocking(input: WatchInputSnapshot | undefined): boolean {
   if (!input) return false;
   return ['queued', 'browser', 'tool'].includes(input.state) || input.deliveryProof === 'unconfirmed' ||
@@ -262,7 +286,8 @@ function blocking(input: WatchInputSnapshot | undefined): boolean {
 export type PromptWatchSpec = { kind: 'interval'; prompt: string; everyMinutes: number } |
   { kind: 'github_run'; prompt: string; url: string; pollMinutes: number; native?: NativeGitHubWatchScope; runAttempt?: number } |
   { kind: 'exec_process'; prompt: string; processId: number; incarnation: number } |
-  { kind: 'signal'; prompt: string; label: string };
+  { kind: 'signal'; prompt: string; label: string } |
+  { kind: 'worker_reports'; prompt: string; familyId: string };
 
 export function createPromptWatch(sessionId: string, spec: PromptWatchSpec, now = Date.now()): Promise<PromptWatch> {
   return serial(async () => {
@@ -275,6 +300,8 @@ export function createPromptWatch(sessionId: string, spec: PromptWatchSpec, now 
       spec.kind === 'github_run' ? { ...basic, kind: 'github_run' as const, ...target!, pollMinutes: spec.pollMinutes, nextDueAt: now, ...(spec.native ? { native: spec.native } : {}), ...(spec.runAttempt !== undefined ? { runAttempt: spec.runAttempt } : {}) } :
       spec.kind === 'exec_process' ? { ...basic, kind: 'exec_process' as const,
         processId: spec.processId, incarnation: spec.incarnation, nextDueAt: now } :
+        spec.kind === 'worker_reports' ? { ...basic, kind: 'worker_reports' as const,
+          familyId: spec.familyId, seen: [], nextDueAt: now } :
         { ...basic, kind: 'signal' as const, label: spec.label, nextDueAt: now };
     const watch = watchSchema.parse(input);
     const duplicate = watches.find(row => {
@@ -292,6 +319,8 @@ export function createPromptWatch(sessionId: string, spec: PromptWatchSpec, now 
         const sameScope = !row.native && !watch.native || sameIdentity && row.native?.provider === watch.native?.provider;
         return sameScope && row.url.toLowerCase() === watch.url.toLowerCase() && row.active && row.prompt === watch.prompt;
       }
+      if (row.kind === 'worker_reports' && watch.kind === 'worker_reports')
+        return row.active && row.familyId === watch.familyId;
       if (!row.active || row.prompt !== watch.prompt) return false;
       return row.kind === 'interval' && watch.kind === 'interval' ? row.everyMinutes === watch.everyMinutes :
         row.kind === 'exec_process' && watch.kind === 'exec_process' ? row.processId === watch.processId && row.incarnation === watch.incarnation :
@@ -422,7 +451,7 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
       const existing = inputs.find(input => input.id === original.lastInputId);
       // Upgrade only pending, provably unsent old watch occurrences. Never replay
       // completed, cancelled or ambiguous historical deliveries on upgrade.
-      if (original.kind !== 'interval' && existing?.state === 'queued' && !existing.scheduled?.completionWatch)
+      if (original.kind !== 'interval' && original.kind !== 'worker_reports' && existing?.state === 'queued' && !existing.scheduled?.completionWatch)
         await deps.promoteCompletion?.(existing.id, original.sessionId, original.id);
       continue;
     }
@@ -441,6 +470,49 @@ async function runWatchPass(now: number, deps: WatchDeps): Promise<void> {
       if (!session) { await replace(null); return; }
       if (!session.conversationId) return;
       if (row.lastInputId && blocking(inputs.find(input => input.id === row!.lastInputId))) return;
+      if (row.kind === 'worker_reports') {
+        // One durable occurrence per new unread batch. No content is copied from worker
+        // reports, and this is an ordinary idle-only scheduled send, not a completion interrupt.
+        if (!deps.workerReports || row.nextDueAt > now) return;
+        const pending = deps.workerReports(session.conversationId, row.familyId);
+        if (pending === null) return;
+        const present = new Set(pending);
+        const seen = row.seen.filter(key => present.has(key));
+        if (row.pendingDueAt === undefined) {
+          if (session.activeTurnId) return;
+          const fresh = pending.filter(key => !seen.includes(key));
+          if (!fresh.length) {
+            if (seen.length !== row.seen.length) await replace({ ...row, seen });
+            return;
+          }
+          row = { ...row, seen, pendingKeys: fresh, pendingDueAt: now };
+          await replace(row);
+        }
+        const dueAt = row.pendingDueAt!;
+        const keys = row.pendingKeys ?? [];
+        const id = inputId(row, dueAt);
+        const known = inputs.find(input => input.id === id);
+        if (!known) {
+          if (!keys.some(key => present.has(key))) {
+            await replace({ ...row, seen, pendingDueAt: undefined, pendingKeys: undefined, nextDueAt: now + minute });
+            return;
+          }
+          if (session.activeTurnId) return;
+          try {
+            await deps.enqueue({ id, sessionId: row.sessionId, text: row.prompt, mode: 'auto',
+              dueAt, model: null, reasoningEffort: null, scheduled: {
+                scheduleId: row.id, dueAt, late: now - dueAt > 120_000, workerReports: true
+              } });
+          } catch {
+            deps.log('worker report wake: enqueue uncertain; retrying identical occurrence');
+            return;
+          }
+          inputs.push({ id, state: 'queued' });
+        }
+        await replace({ ...row, seen: [...new Set([...seen, ...keys.filter(key => present.has(key))])],
+          pendingDueAt: undefined, pendingKeys: undefined, lastInputId: id, lastKeys: keys, nextDueAt: now + minute });
+        return;
+      }
       if (row.kind === 'exec_process' && row.pendingDueAt === undefined && deps.inspectExecProcess) {
         const state = deps.inspectExecProcess(row.processId, row.incarnation);
         if (state.state === 'running') return;

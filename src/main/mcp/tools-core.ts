@@ -6,7 +6,8 @@ import { registerCosManagement } from './cos-management-tool.js';
 import { registerNativeGitHubRead } from './github-read-tool.js';
 import { registerNativeGitHubWrite } from './github-write-tool.js';
 import { registerUserRequestTools } from './user-request-tools.js';
-import { goalWorkerChat, imageExportCapable } from '../bridge.js';
+import { goalWorkerChat, imageExportCapable, terminalWorkerReplacementQuiescent } from '../bridge.js';
+import { githubScope, recheckGitHubScope, githubReadRepository } from './github-scope.js';
 import { exportImage, ImageExportError } from '../image-export.js';
 import { awaitRequestCorrelation } from '../session/correlation.js';
 import { announceSessionFinish, sessionFinishDeadline } from '../session/finish.js';
@@ -134,6 +135,10 @@ import {
   requestWorkerBootstraps,
   requestWorkerRevivals,
   statusForCaller,
+  agentMessageReceipt,
+  stageWorkerReport,
+  planWorkerReplacement,
+  workerReportStatus,
   stageFinishAgent,
   stageMessages,
   stagePrimeMessage,
@@ -1266,7 +1271,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
 // ---------------------------------------------------------------------------
 
 /**
- * One tool, four actions, registered only while multi-agent mode is on. Fresh installs enable
+ * One tool, eight actions, registered only while multi-agent mode is on. Fresh installs enable
  * it; existing configs keep their stored choice, so a user who has it off never sees this schema.
  *
  * Caller identity comes from transport/page evidence, never model arguments. When permitted,
@@ -1284,18 +1289,20 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
     toolDeclaration('agents', () => ({
       title: 'Multi-agent run',
       description:
-        'Runs workers as separate ChatGPT chats, not ChatGPT’s own in-conversation subagents. Without model/reasoning_effort, saved app defaults apply; they are set only for a user’s explicit request. A suitable sleeping worker is reused with message, not respawned. ' +
-        'message: prime↔worker. Reports arrive with tool results, not by restarting an idle prime. ' +
-        'status: your active, sleeping/revivable and terminal workers, incl. parked families, and pending reports; one call before a final answer collects them. Repeated polling adds nothing. finish: records the report, then normally sleeps.',
+        'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
+        'message: prime↔worker. Reports accompany tool results; default: no prime wake. ' +
+        'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. finish: normally sleeps.',
       inputSchema: z.object({
-        action: z.enum(['spawn', 'message', 'status', 'finish']).describe('What to do.'),
+        action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt', 'report', 'checkpoint', 'blocker', 'replace']).describe('Action.'),
+        receipt_id: z.string().regex(/^[0-9a-f]{8}$/).optional().describe('receipt: same-family message ID.'),
+        report_id: z.string().max(46).optional().describe('Report ID; replace: exact checkpoint ID.'),
         run_id: z.string().uuid().optional().describe('Select your returned worker family when status lists several; never grants another caller’s workers.'),
         context: z
           .string()
           .max(4000)
           .optional()
           .describe(
-            'spawn: shared instructions prepended to every task, e.g. repo, conventions, edit limits and validation.'
+            'spawn: shared repo, edit scope and validation instructions.'
           ),
         workers: z
           .array(
@@ -1306,20 +1313,20 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
                 .min(1)
                 .max(4000)
                 .describe(
-                  'This worker\'s job: objective, relevant files, constraints and expected handoff.'
+                  'Task objective, files, scope and handoff.'
                 ),
               model: z
                 .string()
                 .max(80)
                 .optional()
                 .describe(
-                  'Only for a model the user asked for; app settings supply the default. An exact account-observed model id or provider alias. Invalid overrides return observed ids before opening; the browser checks availability before Send.'
+                  'User-requested model; app settings default. Observed id/alias; invalid choices list observed ids. Availability checked before Send.'
                 ),
               reasoning_effort: z
                 .enum(REASONING_EFFORTS)
                 .optional()
                 .describe(
-                  'Only for an effort the user asked for; app settings supply the default. Selects reasoning only, never a model.'
+                  'User-requested reasoning only; app settings default. No model change.'
                 )
             }).strict()
           )
@@ -1348,14 +1355,14 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           .min(1)
           .max(40)
           .optional()
-          .describe('message: one recipient; messaging a sleeping worker wakes it.'),
+          .describe('message: recipient (wakes sleepers); replace: source worker.'),
         target_run_id: z
           .string()
           .min(1)
           .max(36)
           .optional()
           .describe('message: existing prime run id; prime-only, no worker/status access.'),
-        text: z.string().min(1).max(4000).optional().describe('message: what to say.'),
+        text: z.string().min(1).max(4000).optional().describe('message/report text; replace: remaining work.'),
         result: z
           .string()
           .min(1)
@@ -1366,20 +1373,26 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           )
       })
       .superRefine((input, ctx) => {
-        const reject = (field: 'context' | 'workers' | 'messages' | 'to' | 'target_run_id' | 'text' | 'result', message: string): void => {
+        const reject = (field: 'context' | 'workers' | 'messages' | 'to' | 'target_run_id' | 'text' | 'result' | 'receipt_id' | 'report_id', message: string): void => {
           if (input[field] !== undefined) ctx.addIssue({ code: 'custom', path: [field], message });
         };
         if (input.action !== 'spawn') {
           reject('context', 'context is only valid with action=spawn');
           reject('workers', 'workers is only valid with action=spawn');
         }
+        const reporting = input.action === 'report' || input.action === 'checkpoint' || input.action === 'blocker';
+        const replacing = input.action === 'replace';
         if (input.action !== 'message') {
           reject('messages', 'messages is only valid with action=message');
-          reject('to', 'to is only valid with action=message');
+          if (!replacing) reject('to', 'to is only valid with action=message or replace');
           reject('target_run_id', 'target_run_id is only valid with action=message');
-          reject('text', 'text is only valid with action=message');
+          if (!reporting && !replacing) reject('text', 'text is only valid with message/report/checkpoint/blocker/replace');
         }
+        if (!reporting && !replacing) reject('report_id', 'report_id is only valid with report/checkpoint/blocker/replace');
+        else if (!input.report_id || !input.text || (replacing && !input.to)) ctx.addIssue({ code: 'custom', path: ['report_id'], message: 'report/checkpoint/blocker requires report_id and text; replace also requires to' });
         if (input.action !== 'finish') reject('result', 'result is only valid with action=finish');
+        if (input.action !== 'receipt') reject('receipt_id', 'receipt_id is only valid with action=receipt');
+        else if (!input.receipt_id) ctx.addIssue({ code: 'custom', path: ['receipt_id'], message: 'receipt requires receipt_id' });
       })
       .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
@@ -1393,6 +1406,50 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
       const startedAt = currentCall()?.startedAt ?? Date.now();
       return guard('agents', async () => {
         if (!reg.agentToolsLive) return reg.featureDisabled('Multi-agent mode', 'Multi-agent mode (experimental)');
+
+        if (input.action === 'replace') {
+          if (reg.ctx.readOnly || getConfig().readOnly) return fail('READ_ONLY: replacement requires write permission.');
+          const caller = await callerNow(startedAt, { exact: true, runId: input.run_id, member: true });
+          const scope = await githubScope(reg.sessionToolsLive, reg.ctx.readOnly);
+          if (!scope || (scope.provider === 'cli' && scope.legacyReadOnly))
+            return fail('REPLACEMENT_SCOPE_REQUIRED: an exact verified GitHub-only project is required.');
+          const project = { projectId: scope.projectId, url: scope.url,
+            accountId: scope.binding.accountId, repositoryId: scope.binding.repositoryId };
+          const replacement = { workerId: input.to!, checkpointId: input.report_id!, project };
+          const initial = planWorkerReplacement(caller, replacement, input.text!);
+          const sourceId = initial.origin.sourceConversationId;
+          const sourceSession = await findSessionByConversation(sourceId, { requireUnique: true });
+          if (!sourceSession || sourceSession.projectId !== project.projectId)
+            return fail('REPLACEMENT_SOURCE_SCOPE_CHANGED: source worker and prime must belong to the same verified project.');
+          // Verify the account/repository through its existing read owner. This creates no branch,
+          // transfers no credential, and cannot grant additional GitHub write permission.
+          await githubReadRepository(reg.sessionToolsLive, reg.ctx.readOnly, scope);
+          const assertCurrent = () => {
+            if (reg.ctx.readOnly || getConfig().readOnly || !getConfig().multiAgent.enabled)
+              throw new Error('REPLACEMENT_POLICY_CHANGED');
+          };
+          const validate = async () => {
+            assertCurrent();
+            await recheckGitHubScope(reg.sessionToolsLive, reg.ctx.readOnly, 'read', scope);
+            const currentSource = await findSessionByConversation(sourceId, { requireUnique: true });
+            if (!currentSource || currentSource.id !== sourceSession.id || currentSource.projectId !== project.projectId ||
+                !await terminalWorkerReplacementQuiescent(sourceId, currentSource.id))
+              throw new Error('REPLACEMENT_SOURCE_BUSY: no proven completed and quiescent source; no worker was opened.');
+            assertCurrent();
+          };
+          if (!initial.repeat) await validate();
+          const staged = await spawnAgentWorkers({
+            caller, workers: [{ task: input.text!, label: initial.source.info.label }], replacement
+          }, async () => null, () => false, { validate, assertCurrent });
+          const successor = staged.created[0]!;
+          if (currentCall()) currentCall()!.caller.runId = staged.runId;
+          requestWorkerBootstraps([successor.id], staged.runId);
+          return { content: [{ type: 'text' as const, text: initial.repeat
+            ? 'Existing replacement ' + successor.id + ' retained; no duplicate worker was created.'
+            : 'Replacement ' + successor.id + ' accepted with a new identity and the exact prior checkpoint. No local lease was transferred. Opening is not completion.' }],
+            structuredContent: { action: 'replace', run_id: staged.runId, worker_id: successor.id,
+              source_worker_id: initial.origin.sourceWorkerId, checkpoint_id: initial.origin.checkpointId, repeat: Boolean(initial.repeat) } };
+        }
 
         if (input.action === 'spawn') {
           if (!input.workers) return fail('agents action=spawn requires workers.');
@@ -1548,8 +1605,28 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
               action: 'message',
               run_id: runId,
               queued: sent.map((message) => ({ to: message.to })),
+              receipts: sent.map(message => ({ message_id: message.id, to: message.to, state: 'queued' as const })),
               waking: woken
             }
+          };
+        }
+
+        if (input.action === 'report' || input.action === 'checkpoint' || input.action === 'blocker') {
+          if (!input.report_id || !input.text) return fail('Report requires report_id and text.');
+          const caller = await callerNow(startedAt, { runId: input.run_id, member: true });
+          const kind = input.action === 'report' ? 'progress' : input.action;
+          const staged = stageWorkerReport(caller, kind, input.report_id, input.text);
+          if (!staged.repeat) {
+            await acceptAgentMutation(staged, 'The report acceptance failed. Retry the same report_id and text.',
+              'The worker assignment changed during report acceptance.');
+            if (staged.message) await recordAgentMessage(staged.message, 'sent', caller.conversationId);
+          }
+          if (currentCall()) currentCall()!.caller.runId = staged.runId;
+          return {
+            content: [{ type: 'text' as const, text: staged.repeat
+              ? 'This report was already accepted; nothing was requeued.'
+              : 'Report accepted in the prime inbox. This does not confirm delivery; the worker remains active.' }],
+            structuredContent: { action: input.action, report_id: input.report_id, message_id: staged.messageId, repeat: staged.repeat }
           };
         }
 
@@ -1588,6 +1665,18 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           };
         }
 
+        if (input.action === 'receipt') {
+          if (!input.receipt_id) return fail('agents action=receipt requires receipt_id.');
+          const caller = await callerNow(startedAt, { runId: input.run_id });
+          const receipt = agentMessageReceipt(caller, input.receipt_id);
+          return {
+            content: [{ type: 'text' as const, text: receipt
+              ? `Message ${receipt.message_id}: ${receipt.state}. Acknowledgment is delivery evidence, not task completion.`
+              : 'Receipt unknown: no unique retained same-family message is visible to this caller. This does not establish a delivery failure.' }],
+            structuredContent: { action: 'receipt', receipt }
+          };
+        }
+
         // Status describes only this exact caller's family. No family is a normal empty
         // result, independent of whether another prime has workers; discovery grants no role.
         const caller = await callerNow(startedAt, { runId: input.run_id });
@@ -1595,6 +1684,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
         const status = statusForCaller(caller);
         const me = status.self;
         const state = status.state;
+        const reports = workerReportStatus(caller);
         const providerSessionOwner = !caller.conversationId && validProviderSessionKey(caller.providerSessionKey);
         const providerSessionNotice = providerSessionOwner
           ? '\n\nIdentity: provider session. CoS can manage this worker family and return reports through MCP in this same session, but it has no ChatGPT conversation ID or transcript access.'
@@ -1642,6 +1732,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
               type: 'text' as const,
               text:
                 `You are ${me.id}.\n` +
+                (me.id !== PRIME_ID && reports[0] ? `Next report_id: ${reports[0].assignment_id}:${reports[0].next_sequence}\n` : '') +
                 state.agents
                   .map(
                     (info) =>
@@ -1684,6 +1775,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
             self: me.id,
             ...(providerSessionOwner ? { identity_mode: 'provider-session', conversation_id_available: false } : {}),
             free_worker_slots: slots,
+            reports,
             ...(families.length > 1 ? { available_runs: families } : {}),
             agents: state.agents.map((info) => ({
               id: info.id,
@@ -1694,6 +1786,8 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
               state: info.state,
               revivable: info.revivable,
               waiting: info.pending,
+              awaiting_ack: info.awaitingAck,
+              acknowledged: info.delivered,
               needs_user_approval: needsApproval(info),
               result: info.result ?? null
             }))

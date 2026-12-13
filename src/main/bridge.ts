@@ -16,6 +16,7 @@ import { goalErrorKey, goalErrorMessage } from '../shared/goal-errors.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt.js';
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
+import { runningExecProcesses } from './codex/ownership.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
 import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
@@ -208,6 +209,8 @@ import { ownCoreHint,
   primeConversationGone,
   primeConversation,
   workerBootstrapWorktreeIdentity,
+  workerReplacementProject,
+  terminalReplacementSourceInfo,
   requestWorkerRevivals,
   rollbackWorkerRevivalClaim,
   releaseQuiescentRun,
@@ -226,8 +229,13 @@ import { ownCoreHint,
   reactivateSilentCeilingRunForTerminal,
   persistCriticalSwarmNow,
   stageWorkerConversationFinish,
+  workerReportAcceptancePending,
   workerConversationGone,
   workerRevivalDeliveredSince,
+  workerRevivalAssignmentMatches,
+  workerRevivalFailureRecorded,
+  workerRevivalRetryPending,
+  resumeWorkerRevivalRetry,
   type WorkerRevival
 } from './agents.js';
 import { reviewWaitUntil } from './goal-reviewer.js';
@@ -472,6 +480,8 @@ type CommandSpec =
        * supersede test and the same-wake dedupe all at once.
        */
       wake: string;
+      /** Exact assignment for new commands; older leases keep their existing wake fence. */
+      assignmentId?: string;
     }
   /**
    * The replacement chat for a Compact & Resume.
@@ -2397,6 +2407,7 @@ async function reconcileWorkerFinish(id: string, sessionId: string, observations
   const current = agentInfoForOwnedConversation(id);
   if (!finalText || !current || current.runId !== worker.runId || current.state !== worker.state ||
       current.sleptAt !== worker.sleptAt || current.lastRevivalCommandId !== worker.lastRevivalCommandId) return true;
+  if (workerReportAcceptancePending(id)) return false;
   const staged = stageWorkerConversationFinish(id, finalText);
   if (!staged?.report) return true;
   try {
@@ -5987,7 +5998,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const command = commands.find((entry) => entry.id === wanted);
       if (!command || command.spec.type !== 'revive' || revivalDeliveryProven(command)) continue;
       if (command.spec.conversationId !== reportedConversation) continue;
-      const revival = revivalFor(command.spec.agent, command.spec.runId);
+      const revival = revivalFor(command.spec.agent, command.spec.runId, command.spec.assignmentId, command.id);
       if (!revival || revival.conversationId !== reportedConversation) continue;
       pending.push(wanted);
     }
@@ -6037,7 +6048,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (command.spec.type === 'resume' && !(resumeFence && sendUnattempted(resumeFence.destinationSend))) {
       return json(res, 409, { error: 'command_already_sent', final: true }, origin);
     }
-    if (command.spec.type === 'revive' && !revivalFor(command.spec.agent, command.spec.runId)) {
+    if (command.spec.type === 'revive' && !revivalFor(command.spec.agent, command.spec.runId, command.spec.assignmentId, command.id)) {
       // tidyCommands() above normally retires these. This is the fail-closed twin of that:
       // an empty revival has no message of the prime's to type, and a page must never be
       // handed a command that would put nothing, or scaffolding alone, into a real chat.
@@ -6125,6 +6136,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         return json(res, 503, { error: 'continuation_claim_not_durable', retryable: true }, origin);
       }
     }
+    if (command.spec.type === 'worker' && !await replacementBootstrapScopeCurrent(command.spec.runId, command.spec.agent))
+      return json(res, 409, { error: 'replacement_scope_changed' }, origin);
     const described = describe(command, client, claimedSummary);
     if (described.text && (command.spec.type === 'worker' || command.spec.type === 'revive')) {
       // The broker knows whether this *exact* worker was allocated an isolated checkout.
@@ -6192,6 +6205,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const liveResume = command.spec.type === 'resume' ? continuationByToken(command.spec.token) : null;
     if (command.spec.type === 'resume' && (!liveResume || !sendUnattempted(liveResume.destinationSend)))
       return json(res, 409, { error: 'command_already_sent', final: true }, origin);
+    if (command.spec.type === 'worker' && !await replacementBootstrapScopeCurrent(command.spec.runId, command.spec.agent))
+      return json(res, 409, { error: 'replacement_scope_changed' }, origin);
+    if (!commands.includes(command) || command.owner !== client) return json(res, 409, { error: 'command_taken' }, origin);
     if (described.text.length > MAX_CHATGPT_MESSAGE_CHARS) return json(res, 409, { error: 'command_text_too_large', message: 'The complete prompt and task exceed the browser message limit.' }, origin);
     return json(res, 200, { command: described }, origin);
   }
@@ -6413,7 +6429,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
 
     let receipt: CommandReceipt;
-    if (status === 'sent') {
+    if (command.spec.type === 'revive' && workerRevivalFailureRecorded(command.spec.agent,
+        command.spec.conversationId, command.spec.runId, command.id, command.spec.assignmentId)) {
+      // The broker's first durable semantic outcome wins over a retried or conflicting ACK.
+      // This also handles a failed receipt write without spending another recovery attempt.
+      receipt = { id, client: client || command.owner, conversationId: conversation,
+        outcome: 'terminal-failure', committed: false, error: 'This revival failure was already accounted for.',
+        completedAt: Date.now() };
+    } else if (status === 'sent') {
       if (!conversation && command.spec.type !== 'worker') {
         // A successful page send without a concrete chat id is ambiguous, not terminal. Keep
         // the one leased attempt alive so the browser can retry its ACK when identity appears.
@@ -6427,7 +6450,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         const revive = command.spec;
         const wrongChat = conversation !== revive.conversationId;
         const staleRun = !swarmRunning(revive.runId);
-        const revival = wrongChat || staleRun ? null : revivalFor(revive.agent, revive.runId);
+        const revival = wrongChat || staleRun ? null : revivalFor(revive.agent, revive.runId, revive.assignmentId, command.id);
         const alreadySent =
           !wrongChat &&
           !staleRun &&
@@ -6455,7 +6478,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           // Only the first two are this revival's to undo. A worker that stopped waking on its
           // own has already been put somewhere by whatever did that, and failWorkerRevival()
           // ignores anything that is not still `waking`, so this cannot invent a failure.
-          failWorkerRevival(revive.agent, why, revive.runId);
+          failWorkerRevival(revive.agent, why, revive.runId, {
+            commandId: command.id, conversationId: revive.conversationId, assignmentId: revive.assignmentId
+          });
           receipt = {
             id,
             client: client || command.owner,
@@ -6655,7 +6680,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const why = error
         ? `the worker's chat did not take the message — ${error}`
         : "the browser could not reopen the worker's chat";
-      failWorkerRevival(command.spec.agent, why, command.spec.runId, { transient: transientFailure && !!error });
+      failWorkerRevival(command.spec.agent, why, command.spec.runId, {
+        transient: transientFailure && !!error, commandId: command.id,
+        conversationId: command.spec.conversationId, assignmentId: command.spec.assignmentId
+      });
       receipt = {
         id,
         client: client || command.owner,
@@ -6835,6 +6863,48 @@ async function durableQuiescence(conversationId: string, now: number): Promise<D
   if (!latest || latest.kind !== 'turn_end') return { quiescent: false, ended: false, lastOutcome };
   lastOutcome = latest.outcome;
   return { quiescent: true, ended: false, lastOutcome };
+}
+
+/** Replacement is strictly narrower than ordinary sleep/revival: a settled completed
+ * source, no live tool/process/command custody or pending authored delivery. It never
+ * stops the source, discards a draft, or infers authority from a failed wake. */
+export async function terminalWorkerReplacementQuiescent(conversationId: string, sessionId: string): Promise<boolean> {
+  const holds = () => {
+    const owner = terminalReplacementSourceInfo(conversationId);
+    return !owner ||
+      observationWritesInFlight !== 0 || inFlightToolCalls(conversationId) > 0 ||
+      runningExecProcesses(sessionId).length > 0 || approvalCardWaiting(conversationId) ||
+      isChatBlocked(conversationId) || stopRequestedFor(conversationId) || chatIsWorkingNow(conversationId) ||
+      Boolean(continuationForSession(sessionId)) ||
+      commands.some(command => (command.spec.type === 'worker' || command.spec.type === 'revive') &&
+        command.spec.runId === owner.runId && command.spec.agent === owner.id);
+  };
+  if (holds()) return false;
+  const session = await findSessionByConversation(conversationId, { requireUnique: true });
+  if (!session || session.id !== sessionId || session.activeTurnId) return false;
+  const proof = await durableQuiescence(conversationId, Date.now());
+  if (!proof.quiescent || proof.lastOutcome !== 'completed') return false;
+  const inputs = await listInputs();
+  if (inputs.some(row => row.sessionId === sessionId &&
+      (['queued', 'browser', 'tool'].includes(row.state) ||
+        (row.sendAuthorizedAt !== undefined && row.deliveredAt === undefined && row.state !== 'cancelled' && row.state !== 'failed')))) return false;
+  return !holds();
+}
+
+async function replacementBootstrapScopeCurrent(runId: string, workerId: string): Promise<boolean> {
+  try {
+    const pinned = workerReplacementProject(runId, workerId);
+    if (!pinned) return true;
+    if (getConfig().readOnly || !getConfig().multiAgent.enabled) return false;
+    const prime = primeConversation(runId);
+    const session = prime ? await findSessionByConversation(prime, { requireUnique: true }) : null;
+    if (!session || session.projectId !== pinned.projectId) return false;
+    const project = await getProject(pinned.projectId);
+    const binding = project?.githubCli ?? project?.githubNative;
+    return !!project?.githubOnly && !project.ungrouped && project.github === pinned.url &&
+      binding?.accountId === pinned.accountId && binding.repositoryId === pinned.repositoryId &&
+      primeConversation(runId) === prime && !getConfig().readOnly;
+  } catch { return false; }
 }
 
 /**
@@ -7655,7 +7725,7 @@ async function persistRevivalRedeem(
 
     // Re-check after waiting for a prior redeemer. An MCP call is allowed to win only before
     // the browser-owned broker claim is installed.
-    const revival = revivalFor(command.spec.agent, command.spec.runId);
+    const revival = revivalFor(command.spec.agent, command.spec.runId, command.spec.assignmentId, command.id);
     if (!revival || revival.conversationId !== command.spec.conversationId) return 'stale';
     if (!claimWorkerRevival(command.spec.agent, command.spec.conversationId, command.spec.runId)) return 'stale';
 
@@ -7734,6 +7804,9 @@ async function finalizeCommand(command: Command, receipt: CommandReceipt): Promi
     // A fresh-turn Stop the page could not send protects nothing any more: no stop and no continue
     // follow, so its chat's calls run again at once (CodeRabbit on #1954). A Stop that went out keeps
     // the fence until its stopped end is processed, which files the continue.
+    if (receipt.outcome === 'terminal-failure' && command.spec.type === 'revive') {
+      resumeWorkerRevivalRetry(command.spec.agent, command.spec.conversationId, command.spec.runId);
+    }
     if (receipt.outcome === 'terminal-failure' && command.spec.type === 'stop' && command.spec.rotation &&
         rotationFenceTurn(command.spec.conversationId) === command.spec.turnId) {
       void clearRotationFence(command.spec.conversationId);
@@ -8092,13 +8165,20 @@ export function queueWorkerRevival(
   // send. Superseding the command it is already living under would restart the one absolute
   // deadline it has and open its tab a second time to type nothing.
   const carried = commands.find((entry) => entry.spec.type === 'revive' && entry.spec.agent === agent && entry.spec.runId === runId);
+  if (carried?.spec.type === 'revive' && workerRevivalFailureRecorded(agent, conversationId, runId,
+      carried.id, carried.spec.assignmentId)) return null;
+  if (workerRevivalRetryPending(agent, conversationId, runId)) return null;
   if (wake.length === 0 && carried) return describe(carried, null);
+  const assignmentId = revivalFor(agent, runId)?.assignmentId;
+  // A pre-upgrade lease for the identical wake must not be superseded by migration alone.
+  const keepLegacyLease = carried?.spec.type === 'revive' && !carried.spec.assignmentId && carried.spec.wake === wake.join(' ');
   const command = queue({
     type: 'revive',
     agent,
     conversationId,
     runId,
-    wake: wake.join(' ')
+    wake: wake.join(' '),
+    ...(assignmentId && !keepLegacyLease ? { assignmentId } : {})
   });
   // Start the waking clock at broker admission, not only after a browser accepts the command.
   armDeadline(command);
@@ -8115,7 +8195,7 @@ async function askForTheTabToWakeIn(command: Command, lifecycle: number): Promis
   const current = (): boolean => {
     if (bridgeLifecycleEpoch !== lifecycle || bridgeShutdownRequested || !commands.includes(command) ||
       command.owner !== null || revivalDeliveryProven(command)) return false;
-    const revival = revivalFor(spec.agent, spec.runId);
+    const revival = revivalFor(spec.agent, spec.runId, spec.assignmentId);
     return revival?.conversationId === spec.conversationId && revival.messageIds.length > 0 &&
       !liveConversations().some(entry => entry.conversationId === spec.conversationId);
   };
@@ -13265,7 +13345,7 @@ function expire(command: Command): void {
     retire(command, 'its worker is bound and running');
     return;
   }
-  if (spec.type === 'revive' && !revivalFor(spec.agent, spec.runId)) {
+  if (spec.type === 'revive' && !revivalFor(spec.agent, spec.runId, spec.assignmentId)) {
     retire(command, 'its worker is no longer waiting to be woken');
     return;
   }
@@ -13379,7 +13459,7 @@ function bootstrapText(spec: CommandSpec, summary: string): string {
     // Written by the broker, out of that worker's own inbox, at the moment the page asks.
     // Empty means the broker no longer considers this worker to be waking, and an empty
     // message is never typed: the redeem route turns that into a stale marker instead.
-    return revivalFor(spec.agent, spec.runId)?.text ?? '';
+    return revivalFor(spec.agent, spec.runId, spec.assignmentId)?.text ?? '';
   }
   if (spec.type === 'worker') {
     // The brief, then the shortest protocol that still routes: who you are, where reports go,
@@ -13409,8 +13489,11 @@ function bootstrapText(spec: CommandSpec, summary: string): string {
 }
 
 /** The broker's current plan for waking one worker, or null once it is no longer waking. */
-function revivalFor(agent: string, runId: string): WorkerRevival | null {
-  return pendingWorkerRevivals().find((revival) => revival.id === agent && revival.runId === runId) ?? null;
+function revivalFor(agent: string, runId: string, assignmentId?: string, commandId?: string): WorkerRevival | null {
+  const revival = pendingWorkerRevivals().find(row => row.id === agent && row.runId === runId &&
+    (!assignmentId || row.assignmentId === assignmentId)) ?? null;
+  return revival && commandId && workerRevivalFailureRecorded(agent, revival.conversationId, runId, commandId, assignmentId)
+    ? null : revival;
 }
 
 /**
@@ -13527,7 +13610,9 @@ function drop(command: Command, why: string, options: { startTimedOut?: boolean 
   // A revival that never happened is not a worker that failed. Nothing was typed into its
   // chat, so it goes back to sleeping with its inbox intact and its slot released, and the
   // prime is told the message it sent is still waiting to be delivered.
-  if (command.spec.type === 'revive') failWorkerRevival(command.spec.agent, why, command.spec.runId);
+  if (command.spec.type === 'revive') failWorkerRevival(command.spec.agent, why, command.spec.runId, {
+    commandId: command.id, conversationId: command.spec.conversationId, assignmentId: command.spec.assignmentId
+  });
   logWarn(`bridge: gave up on ${specKey(command.spec)} — ${why}`);
   // A Stop the person asked for that the app gives up on must still end its turn when nothing else can (#2284).
   if (command.spec.type === 'stop' && command.spec.rotation !== true) void endTurnOfGivenUpStop(command.spec);
@@ -13548,6 +13633,7 @@ function drop(command: Command, why: string, options: { startTimedOut?: boolean 
           return;
         }
         if (commandRetirementsAwaitingBroker.delete(command.id)) persistCommands();
+        if (command.spec.type === 'revive') resumeWorkerRevivalRetry(command.spec.agent, command.spec.conversationId, command.spec.runId);
       })
       .catch((err) => {
         logWarn(
@@ -13864,6 +13950,8 @@ function restoredCommandSpec(version: number, raw: Partial<CommandSpec>): Comman
     const revive = raw as Extract<CommandSpec, { type: 'revive' }>;
     if (!swarmRunning(revive.runId)) return null;
     if (agentConversation(revive.agent, revive.runId) !== revive.conversationId) return null;
+    if (revive.assignmentId !== undefined && (typeof revive.assignmentId !== 'string' ||
+        !workerRevivalAssignmentMatches(revive.agent, revive.conversationId, revive.runId, revive.assignmentId))) return null;
     const revivalState = swarmState(revive.runId).agents.find((entry) => entry.id === revive.agent && entry.role === 'worker')?.state;
     if (revivalState !== 'waking' && revivalState !== 'active') return null;
     return {
@@ -13873,7 +13961,8 @@ function restoredCommandSpec(version: number, raw: Partial<CommandSpec>): Comman
       runId: revive.runId,
       // A row written before wakes were named restores as the unnamed wake. The live broker
       // still holds the messages, so the next real wake for this worker supersedes it.
-      wake: typeof revive.wake === 'string' ? revive.wake : ''
+      wake: typeof revive.wake === 'string' ? revive.wake : '',
+      ...(revive.assignmentId ? { assignmentId: revive.assignmentId } : {})
     };
   }
   if (
@@ -13988,7 +14077,7 @@ function planCommandRestore(
     const stale = spec.type === 'revive'
       ? now - createdAt >= REVIVAL_ACTIVITY_MS
       : now - createdAt > COMMAND_TTL_MS;
-    if (stale) {
+    if (stale || (spec.type === 'revive' && workerRevivalFailureRecorded(spec.agent, spec.conversationId, spec.runId, raw.id!, spec.assignmentId))) {
       if (spec.type === 'revive') expiredRevivals.push({ id: raw.id!, spec });
       continue;
     }
@@ -14018,7 +14107,9 @@ function planCommandRestore(
   // for its key were discarded above before expiry was considered.
   const expiredRetainedRevivalIds = new Set<string>();
   for (const command of plannedCommands) {
-    if (command.spec.type !== 'revive' || now < revivalDeadlineAt(command)) continue;
+    if (command.spec.type !== 'revive' || (now < revivalDeadlineAt(command) &&
+        !workerRevivalFailureRecorded(command.spec.agent, command.spec.conversationId,
+          command.spec.runId, command.id, command.spec.assignmentId))) continue;
     expiredRevivals.push({ id: command.id, spec: command.spec });
     expiredRetainedRevivalIds.add(command.id);
   }
@@ -14071,7 +14162,9 @@ export async function restoreCommands(): Promise<void> {
         (entry) => entry.id === revive.agent && entry.conversationId === revive.conversationId && entry.runId === revive.runId
       );
       if (!owed) continue;
-      failWorkerRevival(revive.agent, 'its durable revival expired while the app was not running', revive.runId);
+      failWorkerRevival(revive.agent, 'its durable revival expired while the app was not running', revive.runId, {
+        commandId: expired.id, conversationId: revive.conversationId, assignmentId: revive.assignmentId
+      });
     }
 
     if (brokerRelevant) {

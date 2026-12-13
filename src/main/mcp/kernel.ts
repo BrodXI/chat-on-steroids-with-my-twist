@@ -75,6 +75,7 @@ import {
   agentForCaller,
   managedWorkerAllocationIdentity,
   managedWorkerIsolationRequired,
+  workerReplacementProjectForCaller,
   agentForOwnedConversation,
   agentForFinishCaller,
   hasRetiredWorkerLeases,
@@ -1375,6 +1376,8 @@ export async function validatedWorkspace() {
 async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: string } | null; missing: string | null }> {
   const call = currentCall();
   const sessionId = call?.caller.sessionId;
+  if (call && workerReplacementProjectForCaller(call.caller))
+    throw new Error('REMOTE_REPLACEMENT_NO_LOCAL_WORKSPACE: this successor is remote-only; use its verified GitHub project tools, not local paths or shell commands.');
   // Session project metadata is inherited by workers for grouping; the broker's exact
   // worktree allocation must take precedence, including after a restart or revival.
   // An evicted managed broker family is not permission to use the inherited Prime project.

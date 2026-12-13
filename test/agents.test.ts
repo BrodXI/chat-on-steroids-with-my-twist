@@ -70,6 +70,8 @@ const {
   noteAgentAlive,
   noteAgentContextTokens,
   failWorkerRevival,
+  workerRevivalFailureRecorded,
+  resumeWorkerRevivalRetry,
   isWorkerConversation,
   WAKE_FAILURES_BEFORE_GIVING_UP,
   TRANSIENT_WAKE_RETRIES,
@@ -111,6 +113,14 @@ const {
   swarmState,
   swarmStateForCaller,
   statusForCaller,
+  agentMessageReceipt,
+  stageWorkerReport,
+  workerReportStatus,
+  planWorkerReplacement,
+  workerReplacementProjectForCaller,
+  workerReportAcceptancePending,
+  workerReportWakeKeys,
+  workerReportWakeScope,
   waitingForSubAgents,
   REVIEW_MAX_MS,
   REVIEW_TEXT_CHARS,
@@ -798,6 +808,240 @@ describe('star topology', () => {
     fillContext('c-worker-1');
     expect(finishAgent(worker.caller, 'done').info.state).toBe('finished');
     expect(() => sendMessage(prime, 'worker-1', 'one more thing')).toThrow(/finished/);
+  });
+});
+
+describe('scoped worker message receipts', () => {
+  it('exposes committed same-family rows only and separates queue, offer and acknowledgment', () => {
+    startSwarm(2);
+    const one = startWorker('worker-1');
+    const two = startWorker('worker-2');
+    const staged = stageMessages(prime, [{ to: 'worker-1', text: 'private assignment' }]);
+    const id = staged.messages[0]!.id;
+    expect(agentMessageReceipt(prime, id)).toBeNull();
+    staged.commit();
+    expect(agentMessageReceipt(prime, id)).toMatchObject({ message_id: id, from: PRIME_ID, to: 'worker-1', state: 'queued', offered_at: null, acknowledged_at: null });
+    expect(agentMessageReceipt(one.caller, id)?.state).toBe('queued');
+    expect(agentMessageReceipt(two.caller, id)).toBeNull();
+    expect(agentMessageReceipt({ conversationId: 'unrelated-receipt-chat' }, id)).toBeNull();
+    expect(JSON.stringify(agentMessageReceipt(prime, id))).not.toContain('private assignment');
+    expect(offerMessages('worker-1')).toHaveLength(1);
+    expect(agentMessageReceipt(prime, id)).toMatchObject({ state: 'offered', offers: 1, acknowledged_at: null });
+    expect(acknowledgeOffers('worker-1')).toHaveLength(1);
+    expect(agentMessageReceipt(prime, id)).toMatchObject({ state: 'acknowledged', acknowledged_at: expect.any(Number) });
+    expect(pendingCount('worker-1')).toBe(0);
+    const saved = snapshotSwarm();
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    // Acknowledged bodies stay compacted, but bounded metadata survives restart.
+    expect(agentMessageReceipt(prime, id)).toMatchObject({ state: 'acknowledged', offers: 1, acknowledged_at: expect.any(Number) });
+    expect(agentMessageReceipt(one.caller, id)?.state).toBe('acknowledged');
+    expect(agentMessageReceipt(two.caller, id)).toBeNull();
+    expect(JSON.stringify(saved)).not.toContain('private assignment');
+    expect(offerMessages('worker-1')).toEqual([]);
+    expect(statusForCaller(prime).state.agents.find(agent => agent.id === 'worker-1')?.delivered).toBe(1);
+  });
+
+  it('restores legacy snapshots without inventing missing receipts and resets uncertain offers', () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    const old = sendMessage(prime, 'worker-1', 'acknowledged before upgrade');
+    offerMessages('worker-1');
+    acknowledgeOffers('worker-1');
+    const pending = sendMessage(prime, 'worker-1', 'ordinary offer without proof');
+    offerMessages('worker-1');
+    const saved = snapshotSwarm()!;
+    for (const group of [saved, ...(saved.activeRuns ?? [])]) {
+      delete group.agents.find(entry => entry.info.id === PRIME_ID)!.acknowledgedReceipts;
+    }
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    expect(agentMessageReceipt(prime, old.id)).toBeNull();
+    expect(agentMessageReceipt(prime, pending.id)?.state).toBe('queued');
+    expect(statusForCaller(prime).state.agents.find(agent => agent.id === 'worker-1')?.delivered).toBe(1);
+    expect(offerMessages('worker-1').map(message => message.id)).toEqual([pending.id]);
+  });
+
+  it('bounds metadata per family and excludes other owners, malformed records and ambiguous ids', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    let last = '';
+    for (let n = 0; n < 513; n++) {
+      last = sendMessage(prime, 'worker-1', 'retained body ' + n).id;
+      offerMessages('worker-1');
+      acknowledgeOffers('worker-1');
+    }
+    const saved = snapshotSwarm()!;
+    const entry = saved.activeRuns![0]!.agents.find(agent => agent.info.id === PRIME_ID)!;
+    const history = entry.acknowledgedReceipts!;
+    expect(history).toHaveLength(512);
+    expect(history.at(-1)?.id).toBe(last);
+    expect(JSON.stringify(history)).not.toContain('retained body');
+    const lastRow = history.at(-1)!;
+    // Corrupt input cannot assert receipt evidence for nonexistent peers or invalid timestamps.
+    entry.acknowledgedReceipts = [
+      { ...lastRow, id: 'ffffffff', to: 'worker-999' },
+      { ...lastRow, id: 'eeeeeeee', ackedAt: -1 },
+      lastRow,
+      { ...lastRow, from: 'worker-1', to: PRIME_ID }
+    ];
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    expect(agentMessageReceipt(prime, 'ffffffff')).toBeNull();
+    expect(agentMessageReceipt(prime, 'eeeeeeee')).toBeNull();
+    expect(agentMessageReceipt(prime, last)).toBeNull();
+    expect(agentMessageReceipt(worker.caller, last)).toBeNull();
+    const foreign = { conversationId: 'another-receipt-prime' };
+    startSwarm(1, foreign);
+    expect(agentMessageReceipt(foreign, last)).toBeNull();
+  });
+
+  it('retains nonterminal checkpoints and idempotent report sequences in the same durable inbox', async () => {
+    startSwarm(2);
+    const one = startWorker('worker-1');
+    const two = startWorker('worker-2');
+    const state = workerReportStatus(one.caller)[0]!;
+    const id = state.assignment_id + ':1';
+    expect(workerReportStatus(two.caller).map(row => row.worker_id)).toEqual(['worker-2']);
+    expect(workerReportStatus(prime)).toHaveLength(2);
+    expect(() => stageWorkerReport(two.caller, 'checkpoint', id, 'foreign')).toThrow(/STALE_ASSIGNMENT/);
+    const snapshots: Array<ReturnType<typeof snapshotSwarm>> = [];
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    const first = stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body');
+    expect(workerReportStatus(one.caller)[0]?.last_report).toBeNull();
+    expect(offerMessages(PRIME_ID)).toEqual([]);
+    expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body')).toThrow(/REPORT_IN_PROGRESS/);
+    expect(workerReportAcceptancePending('c-worker-1')).toBe(true);
+    expect(() => stageFinishAgent(one.caller, 'finished too early')).toThrow(/REPORT_IN_PROGRESS/);
+    expect(finishWorkerConversation('c-worker-1', 'orphan sweep')).toBeNull();
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const projected = snapshots.at(-1)!;
+    expect(projected.agents.find(row => row.info.id === 'worker-1')?.reportState?.last?.id).toBe(id);
+    expect(projected.agents.find(row => row.info.id === PRIME_ID)?.queue[0]?.workerReport).toEqual({ id, kind: 'checkpoint' });
+    first.rollback();
+    expect(workerReportAcceptancePending('c-worker-1')).toBe(false);
+    expect(workerReportStatus(one.caller)[0]?.last_report).toBeNull();
+    const retry = stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body');
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    expect(retry.commit()).toBe(true);
+    expect(workerReportStatus(one.caller)[0]?.checkpoint?.text).toBe('checkpoint body');
+    expect(swarmState().agents.find(row => row.id === 'worker-1')?.state).toBe('active');
+    expect(offerMessages(PRIME_ID)).toHaveLength(1);
+    acknowledgeOffers(PRIME_ID);
+    const saved = snapshotSwarm();
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    const repeat = stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body');
+    expect(repeat).toMatchObject({ repeat: true, messageId: retry.messageId, message: null });
+    expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'changed')).toThrow(/REPORT_CONFLICT/);
+    expect(() => stageWorkerReport(one.caller, 'progress', state.assignment_id + ':3', 'gap')).toThrow(/REPORT_SEQUENCE/);
+    expect(pendingCount(PRIME_ID)).toBe(0);
+    expect(workerReportStatus(one.caller)[0]?.checkpoint?.text).toBe('checkpoint body');
+    const next = stageWorkerReport(one.caller, 'blocker', state.assignment_id + ':2', 'need evidence');
+    expect(next.commit()).toBe(true);
+    expect(workerReportStatus(one.caller)[0]?.last_report?.kind).toBe('blocker');
+    expect(() => stageWorkerReport(one.caller, 'checkpoint', id, 'checkpoint body')).toThrow(/REPORT_SEQUENCE/);
+    expect(workerReportStatus(one.caller)[0]?.checkpoint?.id).toBe(id);
+  });
+
+  it('exposes only committed actionable reports to the exact attached prime notification scope', () => {
+    startSwarm(2);
+    const one = startWorker('worker-1');
+    const two = startWorker('worker-2');
+    const scope = workerReportWakeScope(prime);
+    expect(() => workerReportWakeScope(one.caller)).toThrow(/exact attached prime/);
+    expect(workerReportWakeKeys('foreign-chat', scope)).toBeNull();
+    const state = workerReportStatus(one.caller)[0]!;
+    stageWorkerReport(one.caller, 'progress', state.assignment_id + ':1', 'ordinary progress').commit();
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toEqual([]);
+    const staged = stageWorkerReport(one.caller, 'blocker', state.assignment_id + ':2', 'need a decision');
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toEqual([]);
+    staged.commit();
+    const first = workerReportWakeKeys(PRIME_CHAT, scope)!;
+    expect(first).toHaveLength(1);
+    const finish = stageFinishAgent(two.caller, 'finished assignment');
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toEqual(first);
+    finish.commit();
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toHaveLength(2);
+    offerMessages(PRIME_ID);
+    acknowledgeOffers(PRIME_ID);
+    expect(workerReportWakeKeys(PRIME_CHAT, scope)).toEqual([]);
+  });
+
+  it('recovers a critical report projection after a crash and migrates legacy assignments deterministically', async () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const legacy = snapshotSwarm()!;
+    for (const group of [legacy, ...(legacy.activeRuns ?? [])]) {
+      delete group.agents.find(row => row.info.id === 'worker-1')!.reportState;
+    }
+    resetAgentsForTests();
+    restoreSwarm(legacy);
+    const old = workerReportStatus(worker.caller)[0]!;
+    resetAgentsForTests();
+    restoreSwarm(legacy);
+    expect(workerReportStatus(worker.caller)[0]?.assignment_id).toBe(old.assignment_id);
+    expect(old.next_sequence).toBe(1);
+    const snapshots: Array<ReturnType<typeof snapshotSwarm>> = [];
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    const id = old.assignment_id + ':1';
+    const staged = stageWorkerReport(worker.caller, 'checkpoint', id, 'crash boundary');
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const critical = snapshots.at(-1)!;
+    resetAgentsForTests();
+    restoreSwarm(critical);
+    expect(stageWorkerReport(worker.caller, 'checkpoint', id, 'crash boundary')).toMatchObject({
+      repeat: true, messageId: staged.messageId, message: null
+    });
+    expect(offerMessages(PRIME_ID).map(row => row.id)).toEqual([staged.messageId]);
+    expect(workerReportStatus(worker.caller)[0]?.checkpoint?.text).toBe('crash boundary');
+    expect(workerReportStatus({ conversationId: 'foreign-checkpoint-chat' })).toEqual([]);
+  });
+
+  it('rotates report assignment only on accepted reuse and retains prior checkpoint provenance', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const old = workerReportStatus(worker.caller)[0]!;
+    const id = old.assignment_id + ':1';
+    stageWorkerReport(worker.caller, 'checkpoint', id, 'first assignment').commit();
+    finishAgent(worker.caller, 'done');
+    const staged = stageMessages(prime, [{ to: 'worker-1', text: 'next assignment' }]);
+    expect(workerReportStatus(prime)[0]?.assignment_id).toBe(old.assignment_id);
+    staged.rollback();
+    expect(workerReportStatus(prime)[0]?.assignment_id).toBe(old.assignment_id);
+    const retry = stageMessages(prime, [{ to: 'worker-1', text: 'next assignment' }]);
+    retry.commit();
+    const current = workerReportStatus(prime)[0]!;
+    expect(current.assignment_id).not.toBe(old.assignment_id);
+    expect(current.next_sequence).toBe(1);
+    expect(current.checkpoint?.id).toBe(id);
+    expect(() => stageWorkerReport(worker.caller, 'checkpoint', id, 'first assignment')).toThrow(/STALE_ASSIGNMENT/);
+  });
+
+  it('retains browser acceptance without treating it as an acknowledgment after restart', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    finishAgent(worker.caller, 'first task done');
+    const staged = stageMessages(prime, [{ to: 'worker-1', text: 'next task' }]);
+    const id = staged.messages[0]!.id;
+    staged.commit();
+    const revival = pendingWorkerRevivals()[0]!;
+    expect(noteWorkerRevived('worker-1', 'c-worker-1', revival.messageIds)).toBe(true);
+    expect(agentMessageReceipt(prime, id)?.state).toBe('browser_accepted');
+    const saved = snapshotSwarm();
+    resetAgentsForTests();
+    restoreSwarm(saved);
+    expect(agentMessageReceipt(prime, id)?.state).toBe('browser_accepted');
+    expect(agentMessageReceipt(prime, id)?.acknowledged_at).toBeNull();
+  });
+
+  it('does not expose a rejected staged message', () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    const staged = stageMessages(prime, [{ to: 'worker-1', text: 'rejected' }]);
+    const id = staged.messages[0]!.id;
+    staged.rollback();
+    expect(agentMessageReceipt(prime, id)).toBeNull();
   });
 });
 
@@ -1874,17 +2118,26 @@ describe('a worker that is sleeping', () => {
     // The one disk generation that says the worker slept also says the already-delivered row
     // is gone and the prime report exists. Live readers stay pre-finish until commit.
     expect(projected.agents.find((entry) => entry.info.id === 'worker-1')?.queue).toEqual([]);
+    const receiptId = offered[0]!.id;
+    const projectedReceipt = projected.agents.find((entry) => entry.info.id === PRIME_ID)?.acknowledgedReceipts?.at(-1);
+    expect(projectedReceipt).toMatchObject({ id: receiptId, ackedAt: expect.any(Number) });
+    expect(agentMessageReceipt(prime, receiptId)?.state).toBe('offered');
+    expect(snapshotSwarm()!.agents.find(entry => entry.info.id === PRIME_ID)?.acknowledgedReceipts).toBeUndefined();
     expect(projected.agents.find((entry) => entry.info.id === PRIME_ID)?.queue.at(-1)?.text).toContain('final browser answer');
     expect(swarmState().agents.find((agent) => agent.id === 'worker-1')).toMatchObject({ state: 'active', pending: 1 });
 
     // A rejected acceptance write must restore the exact offer; it is still retryable work.
     staged!.rollback();
     expect(swarmState().agents.find((agent) => agent.id === 'worker-1')).toMatchObject({ state: 'active', pending: 1 });
+    expect(agentMessageReceipt(prime, receiptId)?.state).toBe('offered');
 
     const retry = stageWorkerConversationFinish('c-worker-1', 'final browser answer');
     expect(await persistCriticalSwarmNow()).toBe(true);
     retry!.commit();
     expect(swarmState().agents.find((agent) => agent.id === 'worker-1')).toMatchObject({ state: 'sleeping', pending: 0 });
+    const acceptedReceipt = persisted.at(-1)!.agents.find(entry => entry.info.id === PRIME_ID)?.acknowledgedReceipts?.at(-1);
+    expect(agentMessageReceipt(prime, receiptId)).toMatchObject({ state: 'acknowledged', acknowledged_at: acceptedReceipt?.ackedAt });
+    expect(snapshotSwarm()!.agents.find(entry => entry.info.id === PRIME_ID)?.acknowledgedReceipts).toEqual([acceptedReceipt]);
 
     stageMessages(prime, [{ to: 'worker-1', text: 'now inspect only the lexer' }]).commit();
     const revival = pendingWorkerRevivals()[0]!;
@@ -2385,19 +2638,69 @@ describe('a worker that is sleeping', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('forgives a single failed wake once the chat has been heard from since', () => {
+  it('retains an exact assignment revival strike across restart and page attachment, but forgives proven work', () => {
     startSwarm(1);
     const worker = startWorker('worker-1');
     finishAgent(worker.caller, 'done');
 
     stageMessages(prime, [{ to: 'worker-1', text: 'more work' }]).commit();
-    failWorkerRevival('worker-1', 'browser could not reopen the chat');
-    // The worker's page reports in between: the count starts over.
+    const first = pendingWorkerRevivals()[0]!;
+    const scope = { conversationId: first.conversationId, assignmentId: first.assignmentId };
+    failWorkerRevival('worker-1', 'browser could not reopen the chat', first.runId, { ...scope, commandId: 'wake-first' });
+    const saved = snapshotSwarm();
+    resetAgentsForTests();
+    restoreSwarm(saved);
     noteAgentAlive('c-worker-1', 'page');
 
     stageMessages(prime, [{ to: 'worker-1', text: 'again' }]).commit();
-    failWorkerRevival('worker-1', 'browser could not reopen the chat');
-    expect(swarmState().agents.find((agent) => agent.id === 'worker-1')?.state).toBe('sleeping');
+    const second = pendingWorkerRevivals()[0]!;
+    expect(second.assignmentId).toBe(first.assignmentId);
+    expect(workerRevivalFailureRecorded(second.id, second.conversationId, second.runId, 'wake-first', second.assignmentId)).toBe(true);
+    expect(failWorkerRevival(second.id, 'duplicate failure', second.runId, { ...scope, commandId: 'wake-first' })).toBeNull();
+    expect(failWorkerRevival(second.id, 'foreign assignment', second.runId, { ...scope, commandId: 'foreign', assignmentId: 'not-current' })).toBeNull();
+    expect(failWorkerRevival(second.id, 'foreign conversation', second.runId, { ...scope, commandId: 'foreign-chat', conversationId: 'c-other' })).toBeNull();
+    expect(workerReportStatus(prime)[0]?.revival_recovery?.strikes).toBe(1);
+    expect(failWorkerRevival(second.id, 'second failure', second.runId, { ...scope, commandId: 'wake-second' })?.text).toMatch(/2 revivals in a row/);
+    expect(swarmState().agents.find(agent => agent.id === second.id)?.state).toBe('failed');
+    expect(noteAgentAlive(second.conversationId, 'call')?.revived).toBe(true);
+    expect(workerReportStatus(prime)[0]?.revival_recovery?.strikes).toBe(0);
+    expect(workerRevivalFailureRecorded(second.id, second.conversationId, second.runId, 'wake-second', second.assignmentId)).toBe(true);
+  });
+
+  it('retains transient command cooldown and deduplicates a failed receipt across a crash', () => {
+    vi.useFakeTimers();
+    try {
+      startSwarm(1);
+      const worker = startWorker('worker-1');
+      finishAgent(worker.caller, 'done');
+      const revivals: string[][] = [];
+      onReviveRequest(rows => revivals.push(rows.map(row => row.id)));
+      stageMessages(prime, [{ to: 'worker-1', text: 'next task' }]).commit();
+      const first = pendingWorkerRevivals()[0]!;
+      const options = { commandId: 'exact-command', conversationId: first.conversationId,
+        assignmentId: first.assignmentId, transient: true };
+      const dueAt = Date.now() + TRANSIENT_WAKE_RETRY_MS;
+      failWorkerRevival(first.id, 'composer missing', first.runId, options);
+      expect(workerReportStatus(prime)[0]?.revival_recovery).toMatchObject({ strikes: 0, transient_retries: 1, retry_at: dueAt });
+      // The real command owner has not settled the old receipt yet, so no automatic
+      // retry timer can publish another command from this failure call alone.
+      vi.advanceTimersByTime(5000);
+      expect(revivals).toEqual([]);
+      const saved = snapshotSwarm();
+      resetAgentsForTests();
+      restoreSwarm(saved);
+      const restored = pendingWorkerRevivals()[0]!;
+      expect(restored.assignmentId).toBe(first.assignmentId);
+      failWorkerRevival(restored.id, 'duplicate old command', restored.runId, options);
+      expect(workerReportStatus(prime)[0]?.revival_recovery).toMatchObject({ transient_retries: 1, retry_at: dueAt });
+      onReviveRequest(rows => revivals.push(rows.map(row => row.id)));
+      resumeWorkerRevivalRetry(restored.id, restored.conversationId, restored.runId);
+      vi.advanceTimersByTime(dueAt - Date.now() - 1);
+      expect(revivals).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(revivals).toEqual([[restored.id]]);
+      expect(workerReportStatus(prime)[0]?.revival_recovery?.transient_retries).toBe(1);
+    } finally { vi.useRealTimers(); }
   });
 
   /**
@@ -2405,6 +2708,92 @@ describe('a worker that is sleeping', () => {
    * forgets a worker that is over; the Goal and compaction fences must not, or a chat that
    * crossed the ceiling is compacted like a plain chat over the line (2026-09-03, twice).
    */
+  it('keeps a bounded checkpoint successor with exact source provenance through rollback and durable restart', async () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const assignment = workerReportStatus(worker.caller)[0]!.assignment_id;
+    const checkpointId = assignment + ':1';
+    stageWorkerReport(worker.caller, 'checkpoint', checkpointId, 'exact checkpoint; inspected source A').commit();
+    const project = { projectId: '11111111-1111-4111-8111-111111111111',
+      url: 'https://github.com/owner/repo', accountId: 1, repositoryId: 2 };
+    const replacement = { workerId: 'worker-1', checkpointId, project };
+    const input = { caller: prime, workers: [{ task: 'finish only the remaining audit' }], replacement };
+    expect(() => stageSpawn(input)).toThrow(/REPLACEMENT_SOURCE_UNAVAILABLE/);
+    expect(() => planWorkerReplacement(worker.caller, replacement, 'task')).toThrow(/REPLACEMENT_PRIME_REQUIRED/);
+    fillContext('c-worker-1');
+    finishAgent(worker.caller, 'context exhausted; remaining audit');
+    expect(() => stageSpawn({ ...input, replacement: { ...replacement, checkpointId: assignment + ':2' } })).toThrow(/REPLACEMENT_SOURCE_UNAVAILABLE/);
+    const refused = stageSpawn(input);
+    expect(refused.newlyStagedWorkerIds).toEqual(['worker-2']);
+    expect(workerReportStatus(prime).map(row => row.worker_id)).toEqual(['worker-1']);
+    refused.rollback();
+    const staged = stageSpawn(input);
+    staged.prepareDurability();
+    const snapshots: Array<ReturnType<typeof snapshotSwarm>> = [];
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const critical = snapshots.at(-1)!;
+    resetAgentsForTests();
+    restoreSwarm(critical);
+    const rows = workerReportStatus(prime);
+    const successor = rows.find(row => row.worker_id === 'worker-2')!;
+    expect(successor.assignment_id).not.toBe(assignment);
+    expect(successor.checkpoint?.id).toBe(checkpointId);
+    expect(successor.replacement).toMatchObject({ source_worker_id: 'worker-1', source_assignment_id: assignment,
+      checkpoint_id: checkpointId, depth: 1, project_id: project.projectId });
+    expect(swarmState().agents.find(row => row.id === 'worker-2')?.task).toContain('exact checkpoint; inspected source A');
+    expect(stageSpawn(input)).toMatchObject({ newlyStaged: false, created: [expect.objectContaining({ id: 'worker-2' })] });
+    expect(() => stageSpawn({ ...input, workers: [{ task: 'different task' }] })).toThrow(/REPLACEMENT_ALREADY_ASSIGNED/);
+    expect(() => stageSpawn({ ...input, replacement: { ...replacement, project: { ...project, repositoryId: 3 } } })).toThrow(/REPLACEMENT_ALREADY_ASSIGNED/);
+    const next = startWorker('worker-2');
+    expect(workerReplacementProjectForCaller(next.caller)).toEqual(project);
+    expect(workerReplacementProjectForCaller(worker.caller)).toBeNull();
+    expect(noteAgentAlive('c-worker-1', 'call')?.revived).toBe(false);
+    expect(swarmState().agents.find(row => row.id === 'worker-1')?.state).toBe('finished');
+  });
+
+  it('refuses revivable failure and a previous-assignment checkpoint as replacement evidence', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const assignment = workerReportStatus(worker.caller)[0]!.assignment_id;
+    const checkpointId = assignment + ':1';
+    stageWorkerReport(worker.caller, 'checkpoint', checkpointId, 'old task').commit();
+    finishAgent(worker.caller, 'done');
+    const replacement = { workerId: 'worker-1', checkpointId, project: {
+      projectId: '11111111-1111-4111-8111-111111111111', url: 'https://github.com/owner/repo', accountId: 1, repositoryId: 2
+    } };
+    const input = { caller: prime, workers: [{ task: 'new work' }], replacement };
+    expect(() => stageSpawn(input)).toThrow(/REPLACEMENT_SOURCE_UNAVAILABLE/);
+    stageMessages(prime, [{ to: 'worker-1', text: 'new assignment' }]).commit();
+    failWorkerRevival('worker-1', 'first failure');
+    stageMessages(prime, [{ to: 'worker-1', text: 'retry' }]).commit();
+    failWorkerRevival('worker-1', 'second failure');
+    expect(() => stageSpawn(input)).toThrow(/REPLACEMENT_SOURCE_UNAVAILABLE/);
+  });
+
+  it('clamps restored cooldown after a backward clock change without forgetting command evidence', () => {
+    vi.useFakeTimers();
+    try {
+      startSwarm(1);
+      const worker = startWorker('worker-1');
+      finishAgent(worker.caller, 'done');
+      stageMessages(prime, [{ to: 'worker-1', text: 'continue' }]).commit();
+      const wake = pendingWorkerRevivals()[0]!;
+      failWorkerRevival(wake.id, 'composer missing', wake.runId, {
+        commandId: 'clock-test', conversationId: wake.conversationId, assignmentId: wake.assignmentId, transient: true
+      });
+      const saved = snapshotSwarm();
+      resetAgentsForTests();
+      vi.setSystemTime(Date.now() - 60_000);
+      restoreSwarm(saved);
+      const restored = pendingWorkerRevivals()[0]!;
+      expect(workerReportStatus(prime)[0]?.revival_recovery).toMatchObject({
+        strikes: 0, transient_retries: 1, retry_at: Date.now() + TRANSIENT_WAKE_RETRY_MS
+      });
+      expect(workerRevivalFailureRecorded(restored.id, restored.conversationId, restored.runId, 'clock-test', restored.assignmentId)).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('still counts a finished worker chat as a worker chat', () => {
     startSwarm(1);
     const worker = startWorker('worker-1');
@@ -3605,6 +3994,52 @@ describe('through the MCP endpoint', () => {
     return (await pending).result?.structuredContent ?? {};
   };
 
+  it('accepts structured worker reports through MCP, rejects invalid fields and deduplicates a lost response', async () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    const status = await structuredAsChat('c-worker-1', 'status');
+    const row = (status.reports as Array<{ assignment_id: string; next_sequence: number }>)[0]!;
+    const report_id = row.assignment_id + ':' + row.next_sequence;
+    const args = { report_id, text: 'persistent checkpoint from MCP' };
+    expect(await asChat(PRIME_CHAT, 'checkpoint', args)).toMatch(/only an exact worker/i);
+    expect(await asChat('c-worker-1', 'checkpoint', { ...args, to: PRIME_ID })).toMatch(/only valid|invalid/i);
+    let rejectWrite = true;
+    onSwarmPersistNow(async () => {
+      if (rejectWrite) { rejectWrite = false; throw new Error('injected report barrier failure'); }
+    });
+    expect(await asChat('c-worker-1', 'checkpoint', args)).toMatch(/report acceptance failed|injected report barrier failure/i);
+    expect(pendingCount(PRIME_ID)).toBe(0);
+    const accepted = await structuredAsChat('c-worker-1', 'checkpoint', args);
+    expect(accepted).toMatchObject({ action: 'checkpoint', report_id, message_id: expect.any(String), repeat: false });
+    expect(await structuredAsChat('c-worker-1', 'checkpoint', args)).toMatchObject({
+      action: 'checkpoint', report_id, message_id: accepted.message_id, repeat: true
+    });
+    expect(await asChat('c-worker-1', 'blocker', args)).toMatch(/REPORT_CONFLICT/);
+    expect(pendingCount(PRIME_ID)).toBe(1);
+    expect(offerMessages(PRIME_ID)).toEqual([expect.objectContaining({
+      id: accepted.message_id, workerReport: { id: report_id, kind: 'checkpoint' }
+    })]);
+    expect(swarmState().agents.find(agent => agent.id === 'worker-1')?.state).toBe('active');
+  });
+
+  it('returns an exact receipt id through MCP and exposes delivery counts without resending', async () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    const sent = await structuredAsChat(PRIME_CHAT, 'message', { to: 'worker-1', text: 'receipt test assignment' });
+    expect(sent).toMatchObject({ action: 'message', queued: [{ to: 'worker-1' }],
+      receipts: [{ message_id: expect.stringMatching(/^[0-9a-f]{8}$/), to: 'worker-1', state: 'queued' }] });
+    const receipt = (sent.receipts as Array<{ message_id: string }>)[0];
+    if (!receipt) throw new Error('Expected a queued message receipt');
+    const { message_id } = receipt;
+    const read = await structuredAsChat(PRIME_CHAT, 'receipt', { receipt_id: message_id });
+    expect(read).toMatchObject({ action: 'receipt', receipt: { message_id, state: 'queued' } });
+    const status = await structuredAsChat(PRIME_CHAT, 'status');
+    expect(status.agents).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: 'worker-1', waiting: 1, awaiting_ack: 0, acknowledged: 0
+    })]));
+    expect(pendingCount('worker-1')).toBe(1);
+  });
+
   /**
    * Makes a call that ChatGPT's own message model names, from one conversation.
    *
@@ -3647,9 +4082,9 @@ describe('through the MCP endpoint', () => {
     await endpoint.stop();
   });
 
-  // One flat tool with five actions. The names it replaced are gone outright, not aliased,
+  // One flat tool with eight actions. The names it replaced are gone outright, not aliased,
   // so a chat still holding the old instructions gets an honest unknown-tool error.
-  it('publishes one agents tool with exactly four actions', async () => {
+  it('publishes one agents tool with exactly eight actions', async () => {
     const reply = await post({ jsonrpc: '2.0', id: nextId++, method: 'tools/list', params: {} });
     const names = (reply.result.tools as Array<{ name: string }>).map((tool) => tool.name);
     expect(names).toContain('agents');
@@ -3668,8 +4103,9 @@ describe('through the MCP endpoint', () => {
     const schema = (reply.result.tools as Array<{ name: string; inputSchema: any }>).find(
       (tool) => tool.name === 'agents'
     )!.inputSchema;
-    expect(schema.properties.action.enum.slice().sort()).toEqual(['finish', 'message', 'spawn', 'status']);
+    expect(schema.properties.action.enum.slice().sort()).toEqual(['blocker', 'checkpoint', 'finish', 'message', 'receipt', 'replace', 'report', 'spawn', 'status']);
     expect(schema.properties.target_run_id).toBeDefined();
+    expect(schema.properties.receipt_id).toMatchObject({ type: 'string', pattern: '^[0-9a-f]{8}$' });
     // Revive is gone from the wire as well as from the broker: no field survives for it.
     expect(Object.keys(schema.properties)).not.toContain('agent');
   });
