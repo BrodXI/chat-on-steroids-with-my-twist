@@ -3323,3 +3323,62 @@ it('preserves the legacy CLI fallback marker in durable completion delivery and 
   expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(true);
   expect(verify).toHaveBeenLastCalledWith(watch.url, sessionId, watch.scope, 2);
 });
+
+
+describe('idle worker report notification outbox', () => {
+  const scheduledWake = () => ({ scheduleId: randomUUID(), dueAt: now, late: false, workerReports: true as const });
+
+  it('does not claim live or stopped work, inject into tools, or authorize Stop', async () => {
+    const proof = vi.spyOn(promptWatches, 'workerReportOccurrenceState').mockResolvedValue('eligible');
+    binding.activeTurnId = 'live-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'live-turn', time: now };
+    const row = await enqueueInput(input({ scheduled: scheduledWake() }));
+    expect(await pendingBrowserInputs()).toEqual([]);
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).toBeNull();
+    expect(await hasEligibleToolInput(sessionId)).toBe(false);
+    const { authorizeCompletionInterrupt } = await import('../src/main/session/input.js');
+    expect(await authorizeCompletionInterrupt(row.id, 'page', binding.conversationId, 'live-turn', () => true)).toBe(false);
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'live-turn', time: now };
+    expect(await pendingBrowserInputs()).toEqual([]);
+    binding.end = { kind: 'turn_end', outcome: 'completed', turnId: 'later-turn', time: now };
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, false)).toBeNull();
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).not.toBeNull();
+    proof.mockResolvedValue('stale');
+    expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(false);
+    expect((await listInputs()).find(x => x.id === row.id)).toMatchObject({ state: 'cancelled' });
+    expect((await listInputs()).find(x => x.id === row.id)?.sendAuthorizedAt).toBeUndefined();
+  });
+
+  it('rechecks live work at authorization and retains exactly one uncertain Send across restart', async () => {
+    vi.spyOn(promptWatches, 'workerReportOccurrenceState').mockResolvedValue('eligible');
+    const row = await enqueueInput(input({ scheduled: scheduledWake() }));
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).not.toBeNull();
+    binding.activeTurnId = 'new-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'new-turn', time: now };
+    expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(false);
+    expect((await listInputs()).find(x => x.id === row.id)?.sendAuthorizedAt).toBeUndefined();
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'completed', turnId: 'new-turn', time: now };
+    expect(await claimBrowserInput(row.id, 'page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(true);
+    resetInputForTests();
+    expect(await claimBrowserInput(row.id, 'other-page', binding.conversationId, true)).toBeNull();
+    expect(await authorizeBrowserInput(row.id, 'page', binding.conversationId)).toBe(false);
+    expect((await listInputs()).filter(x => x.id === row.id)).toHaveLength(1);
+  });
+
+  it('holds unavailable family evidence without blocking independent scheduled messages', async () => {
+    const proof = vi.spyOn(promptWatches, 'workerReportOccurrenceState').mockResolvedValue('hold');
+    const paused = await enqueueInput(input({ scheduled: scheduledWake() }));
+    const normal = await enqueueInput(input({ scheduled: { scheduleId: randomUUID(), dueAt: now, late: false } }));
+    expect(await claimBrowserInput(paused.id, 'page', binding.conversationId, true)).toBeNull();
+    expect(await claimBrowserInput(normal.id, 'page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(normal.id, 'page', binding.conversationId)).toBe(true);
+    expect(await acknowledgeBrowserInput(normal.id, 'page', binding.conversationId, 'normal-message')).toBe(true);
+    proof.mockResolvedValue('eligible');
+    expect(await claimBrowserInput(paused.id, 'page', binding.conversationId, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(paused.id, 'page', binding.conversationId, () => false)).toBe(false);
+    expect((await listInputs()).find(x => x.id === paused.id)?.sendAuthorizedAt).toBeUndefined();
+  });
+});

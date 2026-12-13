@@ -7,6 +7,7 @@ import { runningExecProcesses } from '../codex/ownership.js';
 import { getConfig } from '../config.js';
 import { cancelPromptWatch, completeExecProcessWatches, createPromptWatch, githubRunTarget, inspectGithubRun, listPromptWatches, nativeGitHubWatchScope, type NativeGitHubWatchScope } from '../prompt-watches.js';
 import { unifiedExecManager } from '../codex/manager.js';
+import { workerReportWakeScope } from '../agents.js';
 
 const createInterval = z.object({ action: z.literal('interval'), everyMinutes: z.number().int().min(1).max(1440),
   prompt: z.string().trim().min(1).max(4000) }).strict();
@@ -17,23 +18,23 @@ const createProcess = z.object({ action: z.literal('exec_process'), session_id: 
   prompt: z.string().trim().min(1).max(4000).default('Inspect the finished terminal session results and continue the original task.') }).strict();
 const createSignal = z.object({ action: z.literal('signal'), label: z.string().trim().min(1).max(120),
   prompt: z.string().trim().min(1).max(4000) }).strict();
+const createWorkerReports = z.object({ action: z.literal('worker_reports'), run_id: z.string().uuid().optional() }).strict();
 const list = z.object({ action: z.literal('list') }).strict();
 const cancel = z.object({ action: z.literal('cancel'), id: z.string().uuid() }).strict();
-const schema = z.discriminatedUnion('action', [createInterval, createGithub, createProcess, createSignal, list, cancel]);
+const schema = z.discriminatedUnion('action', [createInterval, createGithub, createProcess, createSignal, createWorkerReports, list, cancel]);
+const baseSchema = z.discriminatedUnion('action', [createInterval, createGithub, createProcess, createSignal, list, cancel]);
 
 /** Like update_plan, but this model tool creates a durable next turn in the same proven chat. */
 export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
   reg.register('prompt_watch', toolDeclaration('prompt_watch', () => ({
     title: 'Watch a test or schedule a follow-up prompt',
-    description: 'Like update_plan, but creates a completion-triggered next message in this exact chat. ' +
-      'github_run silently checks a GitHub Actions URL (pollMinutes) and prompts once when completed. ' +
-      'exec_process watches this chat’s running exec_command session_id and prompts on exit. ' +
-      'signal waits for a trusted local integration to POST /v1/watches/{id}/complete through the authenticated Local control API with Allow actions enabled. ' +
-      'interval repeats the prompt every everyMinutes; prefer completion watches. list/cancel manage watches. ' +
-      'Durable, receipt-safe browser delivery; CoS must be running. Requires user monitoring intent.',
-    inputSchema: schema,
+    description: 'Durable follow-up in this exact chat. github_run polls an Actions URL and prompts once on completion. ' +
+      'exec_process watches an owned exec_command session_id until exit. signal accepts authenticated POST /v1/watches/{id}/complete (Local control API, Allow actions). ' +
+      (reg.agentToolsExposed ? 'worker_reports wakes an idle prime for unread blockers/finishes. ' : '') +
+      'interval repeats; list/cancel manage watches. CoS must run. Requires user monitoring intent.',
+    inputSchema: reg.agentToolsExposed ? schema : baseSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
-  })), input => guard('prompt_watch', async () => {
+  }), reg.agentToolsExposed ? 'agents' : 'base'), input => guard('prompt_watch', async () => {
     if (!reg.sessionToolsLive) return reg.featureDisabled('Session recording', 'Settings → Chat');
     const caller = currentCaller();
     if (!caller.sessionId || !caller.conversationId) return failIdentity('A proven ChatGPT session and conversation are required to create a watcher. No watch was changed.');
@@ -45,7 +46,7 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
         active: row.active, nextCheckAt: row.nextDueAt, ...(row.kind === 'interval'
           ? { everyMinutes: row.everyMinutes } : row.kind === 'github_run' ? { url: row.url, pollMinutes: row.pollMinutes, outcome: row.outcome ?? null,
             lastError: row.lastError ?? null, scope: row.native ?? null, runAttempt: row.runAttempt ?? null } : row.kind === 'exec_process' ? { session_id: row.processId, outcome: row.outcome ?? null }
-            : { label: row.label, outcome: row.outcome ?? null }) }))) : 'No prompt watches in this chat.');
+            : row.kind === 'worker_reports' ? { family_id: row.familyId } : { label: row.label, outcome: row.outcome ?? null }) }))) : 'No prompt watches in this chat.');
     }
     if (reg.ctx.readOnly) return fail('READ_ONLY: Watching or cancelling automated future prompts requires write permission. No watch was changed.');
     if (input.action === 'cancel') {
@@ -70,6 +71,14 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
       process = runningExecProcesses(caller.sessionId).find(row => row.processId === input.session_id);
       if (!process) return fail('This chat does not own a running exec_command session with that id. No watch was created.');
     }
+    if (input.action === 'worker_reports') {
+      if (!reg.agentToolsLive) return reg.featureDisabled('Multi-agent mode', 'Multi-agent mode (experimental)');
+      const familyId = workerReportWakeScope({ ...caller, runId: input.run_id });
+      const watch = await createPromptWatch(caller.sessionId, { kind: 'worker_reports', familyId,
+        prompt: 'CoS: actionable worker reports are waiting for your family. Inspect agents status with run_id=' + familyId +
+          ' and continue the original task as appropriate.' });
+      return ok('Worker report watch ' + watch.id + ' registered. It coalesces unread blockers and finishes, waits for an idle prime, and never requests Stop. Cancel with prompt_watch action=cancel.');
+    }
     const watch = await createPromptWatch(caller.sessionId, input.action === 'interval'
       ? { kind: 'interval', prompt: input.prompt, everyMinutes: input.everyMinutes }
       : input.action === 'github_run' ? { kind: 'github_run', url: input.url, prompt: input.prompt, pollMinutes: input.pollMinutes, native, runAttempt }
@@ -86,6 +95,7 @@ export function registerPromptWatchTool(reg: SurfaceRegistrar): void {
       ? `CoS checks ${watch.url} every ${watch.pollMinutes} minute(s) and queues one prompt when GitHub reports completion.`
       : watch.kind === 'interval' ? `CoS queues your prompt every ${watch.everyMinutes} minute(s).`
       : watch.kind === 'exec_process' ? `CoS will prompt when terminal session ${watch.processId} exits.`
+      : watch.kind === 'worker_reports' ? 'Worker report notifications wait for the prime to be idle.'
       : `A local tool can signal completion at POST /v1/watches/${watch.id}/complete with {"sessionId":"${caller.sessionId}","result":"success"}.` } ` +
       'This uses the existing browser Send safety checks. Leave CoS running for timely updates; use prompt_watch action=cancel to stop it.');
   }));

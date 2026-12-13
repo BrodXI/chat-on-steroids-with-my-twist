@@ -4542,6 +4542,8 @@ while a positive value limits slot-holding workers across every active family. A
 staged unpublished spawn reservations so two primes cannot overbook the final global slot; lowering
 the cap never evicts existing workers.
 
+**Logical worker tasks (fork Phase 2 foundation).** The exact attached prime alone owns a bounded task graph (32 tasks, eight prerequisites each, 16 unfinished families retained). This additive v8 prime snapshot field follows the same family map through parking and continuation; an invalid graph cannot authorize dispatch. Every edit requires an exact graph revision. Cycles, missing prerequisites, duplicate IDs and cancelled-task revival are refused. The graph has no second scheduler or send queue: explicit `agents action=task` assignment uses the existing send check, slot admission and durable staged worker message. It binds the new assignment ID, exact allocation/conversation and original message ID in the same snapshot; rejected writes publish neither graph nor queue. Only an exact subsequent worker finish with delivery evidence produces a reviewing task and report ID, in the existing finish acceptance transaction. Prime verification is explicit and never independent proof of external actions. Incomplete graphs survive ordinary parked history expiry; explicit Clear remains authoritative. Pause/cancel/resume applies only to unassigned work. An unresolved accepted assignment is not silently reused, cancelled, or replaced. The existing revival fences and bounded retries still own accepted worker delivery. No local lease or remote write permission is inherited by the graph.
+
 **Chats working at once (#1694).** `multiAgent.chatsAtOnce` (`0` off, `1`–`10`; a damaged value
 reads as off) bounds how many chats work at the same time, workers included. `chats-at-once.ts` is
 one gate, not a scheduler: each existing send path keeps its queue, order and no-duplicate rules and
@@ -4593,6 +4595,34 @@ the current incarnation. Restore preserves an alias that was actually saved; it 
 legacy reply address that an older build had already evicted from its bounded history. Ordinary prime results
 collect all its inboxes under one shared output budget, label repeated worker names by run, and
 acknowledge only messages actually offered. A wake returns its fresh incarnation ID.
+The scoped `agents receipt` lookup reports retained same-family message evidence only. Queued,
+offered, browser-accepted and acknowledged are distinct; acknowledgment is not task completion.
+The existing v8 broker snapshot keeps at most 512 metadata-only acknowledged receipts per family
+on its prime entry. This evidence neither grants routing nor retains acknowledged message bodies.
+Unknown, pruned, ambiguous and missing legacy receipts never imply failure; ordinary offers reset
+on restart, while browser acceptance retains its existing stronger proof. Browser-final
+acknowledgment metadata crosses the same staged finish barrier as the queue removal and report;
+ordinary acknowledgment retains the existing debounced persistence semantics.
+Workers can report progress, a checkpoint or a blocker without finishing. The report id is the
+worker's current assignment UUID and next sequence from status. A typed message is staged in
+the same prime inbox; its accepted cursor and latest checkpoint share that snapshot, and the
+ordinary snapshot cannot publish them early. Exact last-report retries are idempotent, conflicting
+or older sequences are refused. Accepted reuse of a completed assignment rotates its ID, while
+rejected wakes and same-turn recovery preserve it. Previous checkpoint provenance is retained.
+Status shows only authorized report metadata and bounded checkpoint previews.
+An exact attached prime may opt into a worker_reports prompt watch for its own family. It coalesces
+unread typed blockers and generated finishes in the existing watch ledger, with bounded keys and
+a one-minute minimum interval. Its ordinary scheduled outbox row is browser-only and never a
+completion interrupt. The same occurrence is validated against live ownership and unread keys
+at claim and authorization; cancellation or acknowledgment retires the unsent occurrence.
+No report prose is copied into the wake, and ambiguous delivery is not replayed.
+Revival failures have durable, assignment/conversation-bound counters and bounded failed command
+identities. New commands carry the assignment fence; legacy identical leases remain intact.
+The existing broker-first command barrier accounts a failure only once; an already-accounted
+restored command is retired, not reissued. Transient retry scheduling follows the terminal
+receipt, using the persisted absolute cooldown and existing revival callback. Page attachment
+does not reset the budget; accepted work does. Clock rollback clamps the saved cooldown without dropping counters.
+Explicit replacement starts only from a terminal non-revivable remote worker with a current checkpoint, exact project/account, no uncertain inbox or active work, and explicit remaining objective. It reuses staged spawn admission, stores source assignment/checkpoint provenance and caps lineage at two successors. Exact retries reuse the successor; no old checkout or credentials are transferred. Other recovery/replacement remains fail-closed.
 If late proof identifies a provisional prime as an existing worker, its accepted fleet is
 attached to that worker's real root prime; the worker cannot control descendants or spawn more.
 Spawn acceptance remains atomic when proof arrives during its disk barrier: the unpublished

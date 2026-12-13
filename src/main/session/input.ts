@@ -83,6 +83,8 @@ export const inputArgs = z.object({
   scheduled: z.object({ scheduleId: z.string().uuid(), dueAt: z.number().int().nonnegative(), late: z.boolean(),
     /** One-shot completion, not a recurring scheduled message. */
     completionWatch: z.literal(true).optional(),
+    /** Opt-in worker report wake: ordinary browser-only scheduled custody, never interrupt. */
+    workerReports: z.literal(true).optional(),
     githubWatch: z.object({ url: z.string().max(260), runAttempt: z.number().int().positive().safe().optional(), scope: z.object({
       projectId: z.string().uuid(), accountId: z.number().int().positive().safe(), repositoryId: z.number().int().positive().safe(),
       provider: z.literal('cli').optional(), urlOnly: z.literal(true).optional(), legacyCliFallback: z.literal(true).optional()
@@ -384,7 +386,19 @@ async function completionTurnFor(entry: InputEntry): Promise<InputEntry['directT
 
 /** How late a page may report a deliberate tab close after the person closed it. */
 const CLOSE_REPORT_GRACE_MS = 5_000;
+async function workerReportWakeState(entry: InputEntry, conversationId?: string | null): Promise<'eligible' | 'stale' | 'hold'> {
+  if (!entry.scheduled?.workerReports) return 'eligible';
+  if (entry.scheduled.completionWatch || entry.scheduled.githubWatch || !entry.sessionId) return 'stale';
+  try {
+    const current = await getSession(entry.sessionId);
+    if (!current?.conversationId || (conversationId !== undefined && current.conversationId !== conversationId)) return 'hold';
+    return await (await import('../prompt-watches.js')).workerReportOccurrenceState(
+      entry.sessionId, current.conversationId, entry.scheduled.scheduleId, entry.id);
+  } catch { return 'hold'; }
+}
+
 async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
+  if (entry.scheduled?.workerReports && await workerReportWakeState(entry) !== 'eligible') return false;
   if (entry.error?.startsWith('Local chat setup failed:')) return false;
   // Scheduled messages are always browser sends after the chat is idle. Refuse any
   // legacy or malformed row that still carries active-turn/tool custody.
@@ -418,6 +432,14 @@ async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   // proves the exact unchanged work; the native page must still be idle for Send.
   if (entry.silenceBoundary) return await eligibleStageEnd(entry) === entry.silenceBoundary.turnId;
   const policy = await sessionInputPolicy(entry.sessionId);
+  if (entry.scheduled?.workerReports) {
+    if (!session?.conversationId || session.activeTurnId || session.finishTurn?.released ||
+        isChatBlocked(session.conversationId) || inFlightToolCalls(session.conversationId) > 0 ||
+        deliveryHooks?.callsHoldRecovery?.(session.conversationId)) return false;
+    const [end] = await readRecentEvents(entry.sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
+    if (end?.kind === 'turn_end' && end.outcome === 'stopped') return false;
+    return policy.browserAllowed && await workerReportWakeState(entry, session.conversationId) === 'eligible';
+  }
   if (entry.scheduled?.completionWatch) {
     if (!session?.conversationId || isChatBlocked(session.conversationId) || inFlightToolCalls(session.conversationId) > 0 ||
         deliveryHooks?.callsHoldRecovery?.(session.conversationId)) return false;
@@ -837,6 +859,10 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
       // still follow the session, and time alone never releases an uncertain send.
       if (session?.conversationId && session.conversationId !== row.conversationId &&
           session.chatIds.includes(row.conversationId)) return { ...row, state: 'cancelled' };
+    }
+    if (row.scheduled?.workerReports && !terminal(row) && row.sendAuthorizedAt === undefined &&
+        await workerReportWakeState(row) === 'stale') {
+      return { ...row, state: 'cancelled', error: 'Worker report wake retired: watch cancelled or reports already acknowledged.' };
     }
     if (row.recovery && !terminal(row) && row.sendAuthorizedAt === undefined) {
       const reason = await recoveryInvalidReason(row);
@@ -1873,7 +1899,7 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
     const current = await load();
     const row = current.find(row => row.id === id && row.owner === owner && row.state === 'browser' && row.conversationId === conversationId);
     if (!row || row.sendAuthorizedAt !== undefined || companionOf(current, row)) return false;
-    if (row.scheduled?.completionWatch && !completionCurrent()) {
+    if ((row.scheduled?.completionWatch || row.scheduled?.workerReports) && !completionCurrent()) {
       if (row.requiresAuthorization) await commit(current.map(entry => entry === row ? releaseCompletionClaim(entry, 'Browser or active work changed before Send.') : entry));
       return false;
     }
@@ -1932,6 +1958,19 @@ export async function authorizeBrowserInput(id: string, owner: string, conversat
       if (!completionCurrent() || !await matchesGitHubWatchProof(row, githubProof) || !await browserInputAllowed(row) ||
           await target(row).catch(() => null) !== conversationId || !completionCurrent()) {
         await commit(current.map(entry => sameDelivery(row, entry) ? releaseCompletionClaim(entry, 'Chat or delivery authority changed before Send.') : entry));
+        return false;
+      }
+      return true;
+    }
+    if (row.scheduled?.workerReports) {
+      // The watch or report may have changed while the authorization was being written.
+      // The explicit refusal proves no click was authorized; retain ambiguous sent rows.
+      if (!completionCurrent() || !await browserInputAllowed(row) ||
+          await target(row).catch(() => null) !== conversationId ||
+          await workerReportWakeState(row, conversationId) !== 'eligible' || !completionCurrent()) {
+        await commit(current.map(entry => sameDelivery(row, entry) ? { ...entry, state: 'queued', owner: null,
+          offeredAt: undefined, sendAuthorizedAt: undefined, requiresAuthorization: undefined,
+          completedTurnId: undefined, deliveryText: undefined, scheduledPickupSince: undefined } : entry));
         return false;
       }
       return true;
@@ -2434,8 +2473,8 @@ export function revokeSilenceInputs(sessionId: string): Promise<void> {
 /** Completion watches have independent authority. A paused watch must not block an unrelated
  * schedule; the existing exclusive browser/tool claim still prevents simultaneous delivery. */
 function sameBrowserQueueLane(entry: InputEntry, row: InputEntry): boolean {
-  return entry.scheduled?.githubWatch || entry.scheduled?.completionWatch ? row.id === entry.id
-    : !!row.scheduled === !!entry.scheduled && !row.scheduled?.githubWatch && !row.scheduled?.completionWatch;
+  return entry.scheduled?.githubWatch || entry.scheduled?.completionWatch || entry.scheduled?.workerReports ? row.id === entry.id
+    : !!row.scheduled === !!entry.scheduled && !row.scheduled?.githubWatch && !row.scheduled?.completionWatch && !row.scheduled?.workerReports;
 }
 
 /** Metadata only. Text is disclosed to one document only after an exclusive durable claim. */
@@ -2903,7 +2942,7 @@ export async function claimBrowserInput(id: string, owner: string, conversationI
     const current = await load();
     const entry = current.find((row) => row.id === id);
     if (!entry || !preparable(entry) || (entry.state === 'browser' && !requiresAuthorization) || entry.dueAt > Date.now() || !owner) return null;
-    if (entry.scheduled?.completionWatch && !requiresAuthorization) return null;
+    if ((entry.scheduled?.completionWatch || entry.scheduled?.workerReports) && !requiresAuthorization) return null;
     if (entry.scheduled?.githubWatch && (!requiresAuthorization || !await matchesGitHubWatchProof(entry, githubProof))) return null;
     if (entry.scheduled?.completionWatch && entry.state === 'browser' && entry.owner !== owner) return null;
     if (entry.recovery && entry.state === 'browser' && entry.owner !== owner) return null;

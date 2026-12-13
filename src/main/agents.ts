@@ -13,8 +13,8 @@
  * workers that prove they were still running remain recognized even above the current limit.
  */
 
-import { randomUUID } from 'node:crypto';
-import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState } from '../shared/session.js';
+import { createHash, randomUUID } from 'node:crypto';
+import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState, WorkerReportKind } from '../shared/session.js';
 import { REASONING_EFFORTS, isReasoningEffort } from '../shared/session.js';
 import { getConfig } from './config.js';
 import { setWorkerSlotSource, workerSlotsRefusal } from './chats-at-once.js';
@@ -27,6 +27,9 @@ import { inheritWorkspace, releasePrimeWorkspace, bindAgentWorkspace } from './w
 import { providerSessionConflicting, providerSessionOwner, requestCorrelation, requestCorrelationMatchesProviderSession, type RequestCorrelation } from './session/correlation.js';
 import { getSession, findSessionByConversation, recordWorkerAssignment } from './session/store.js';
 import { continuationForSession, continuationForSourceConversation } from './session/continuation.js';
+import { bindTaskAssignment, editTaskGraph, emptyTaskGraph, finishTaskAssignment, parseTaskGraph, readyTasks,
+  selectReadyTask, taskBrief, taskById, taskIsReady, TASK_COMMAND_HELP,
+  type TaskAssignment, type TaskCommand, type WorkerTaskGraph, type WorkerTask } from './worker-task-graph.js';
 
 export const PRIME_ID = 'prime';
 
@@ -38,6 +41,8 @@ export const PRIME_ID = 'prime';
  * matter while still telling the sender "Sent", so the limit is a refusal instead.
  */
 const MAX_QUEUE = 200;
+/** Metadata-only acknowledgment history, shared by all members of one family. */
+const MAX_RECEIPT_HISTORY = 512;
 export const MAX_MESSAGE_CHARS = 4000;
 /**
  * Maximum broker prose appended to one MCP result.
@@ -313,11 +318,102 @@ export interface ExternalProjectBinding {
   workspaceSha256: string;
 }
 
+type AcknowledgedReceipt = Pick<AgentMessage, 'id' | 'from' | 'to' | 'time' | 'offers'> & {
+  offeredAt: number;
+  ackedAt: number;
+};
+
+interface WorkerReportCursor {
+  id: string;
+  kind: WorkerReportKind;
+  sequence: number;
+  messageId: string;
+  time: number;
+  digest: string;
+}
+
+interface WorkerCheckpoint {
+  id: string;
+  messageId: string;
+  time: number;
+  text: string;
+}
+
+interface WorkerReportState {
+  assignmentId: string;
+  last: WorkerReportCursor | null;
+  checkpoint: WorkerCheckpoint | null;
+}
+
+interface WorkerReportPlan {
+  id: string;
+  kind: WorkerReportKind;
+  sequence: number;
+  digest: string;
+  body: string;
+}
+
+interface WorkerRevivalRecovery {
+  assignmentId: string;
+  conversationId: string;
+  strikes: number;
+  transientRetries: number;
+  retryAt: number | null;
+  failedCommands: string[];
+}
+
+/** A remote-only replacement does not inherit or transfer any local checkout lease. */
+export interface WorkerReplacementProject {
+  projectId: string;
+  url: string;
+  accountId: number;
+  repositoryId: number;
+}
+interface WorkerReplacementOrigin {
+  sourceWorkerId: string;
+  sourceAllocationRunId: string;
+  sourceConversationId: string;
+  sourceAssignmentId: string;
+  checkpointId: string;
+  checkpointMessageId: string;
+  checkpointTime: number;
+  depth: number;
+  taskDigest: string;
+  project: WorkerReplacementProject;
+}
+export interface WorkerReplacementRequest {
+  workerId: string;
+  checkpointId: string;
+  project: WorkerReplacementProject;
+}
+const MAX_REPLACEMENT_DEPTH = 2;
+const MAX_REPLACEMENT_BRIEF_CHARS = 24_000;
+
 interface Agent {
   info: AgentInfo;
+  replacementOrigin?: WorkerReplacementOrigin;
+  replacementInvalid?: true;
+  revivalRecovery?: WorkerRevivalRecovery;
+  reportState?: WorkerReportState;
+  /** Projections of the existing message/wake acceptance transaction, not another queue. */
+  stagedReportState?: WorkerReportState;
+  stagedAssignmentState?: WorkerReportState;
   queue: AgentMessage[];
   /** null is a damaged explicit binding, never permission to guess a cwd. */
   externalProject?: ExternalProjectBinding | null;
+  /** Only the owning prime stores this family's bounded, non-routing evidence. */
+  acknowledgedReceipts?: AcknowledgedReceipt[];
+  /** Only the owning prime stores the logical graph; the same snapshot owns its assignments. */
+  taskGraph?: WorkerTaskGraph;
+  stagedTaskGraph?: WorkerTaskGraph;
+  taskGraphInvalid?: true;
+}
+
+interface TaskDispatch {
+  prime: Agent;
+  graph: WorkerTaskGraph;
+  taskId: string;
+  worker: Agent;
 }
 
 /**
@@ -582,6 +678,8 @@ interface FinishStageState {
    * write succeeds would silently lose work on a crash/rejected write.
    */
   acknowledgedMessageIds: string[];
+  acknowledgedAt: number;
+  taskCompletion?: TaskAssignment;
   settled: boolean;
 }
 const activeFinishStages = new Map<Agent, FinishStageState>();
@@ -1567,6 +1665,7 @@ export function identify(caller: Caller): AgentInfo {
 const briefFor = workerBrief;
 function makeWorker(id: string, label: string, task: string, model: string | null, reasoningEffort: ReasoningEffort | null): Agent {
   return {
+    reportState: newWorkerReportState(),
     info: {
       id,
       role: 'worker',
@@ -1782,7 +1881,6 @@ function endRun(run: Run, reason: string): void {
   retiredPersist?.();
   const what = `${run.runId} (${[...run.agents.keys()].join(', ')})`;
   runs.delete(run.runId);
-  for (const worker of retired) { consecutiveWakeFailures.delete(worker.conversationId); transientWakeRetries.delete(worker.conversationId); }
   logInfo(`multi-agent: ended run ${what} — ${reason}`);
   for (const listener of endListeners) listener(reason, retired, run.runId);
   announceRetired(retired.map((worker) => worker.conversationId));
@@ -1826,7 +1924,7 @@ function parkRun(run: Run | null, reason: string): boolean {
  */
 function pruneDormantRuns(now = Date.now()): boolean {
   const candidates = [...dormantRuns.values()]
-    .filter((dormant) => !dormant.transfer)
+    .filter((dormant) => !dormant.transfer && !hasUnfinishedTaskGraph(dormant.agents.get(PRIME_ID)))
     .sort((a, b) => a.parkedAt - b.parkedAt);
   const evict = candidates.filter(
     (dormant, index) => now - dormant.parkedAt >= DORMANT_RUN_TTL_MS || candidates.length - index > MAX_DORMANT_RUNS
@@ -1896,6 +1994,8 @@ export interface SpawnInput {
   caller: Caller;
   /** Trusted local control API admission only. Not a model-facing spawn field. */
   externalProject?: ExternalProjectBinding;
+  /** Only the explicit, project-verified replacement admission supplies this. */
+  replacement?: WorkerReplacementRequest;
 }
 
 export interface SpawnResult {
@@ -2285,10 +2385,126 @@ export function requestWorkerBootstraps(ids: readonly string[], runId?: string):
  * So a spawn that fails for any reason leaves zero workers behind, and no conversation ever
  * becomes prime as a by-product of some other outcome.
  */
+function sameReplacementProject(a: WorkerReplacementProject, b: WorkerReplacementProject): boolean {
+  return a.projectId === b.projectId && a.url === b.url && a.accountId === b.accountId && a.repositoryId === b.repositoryId;
+}
+
+function parseReplacementProject(raw: unknown): WorkerReplacementProject | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Partial<WorkerReplacementProject>;
+  if (typeof p.projectId !== 'string' || !managedAllocationRunPattern.test(p.projectId) ||
+      typeof p.url !== 'string' || !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.url) ||
+      !Number.isSafeInteger(p.accountId) || p.accountId! <= 0 ||
+      !Number.isSafeInteger(p.repositoryId) || p.repositoryId! <= 0) return null;
+  return { projectId: p.projectId, url: p.url, accountId: p.accountId!, repositoryId: p.repositoryId! };
+}
+
+function parseReplacementOrigin(raw: unknown): WorkerReplacementOrigin | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = raw as Partial<WorkerReplacementOrigin>;
+  const project = parseReplacementProject(row.project);
+  const checkpoint = workerReportIdParts(row.checkpointId);
+  if (!project || typeof row.sourceWorkerId !== 'string' || !managedAllocationAgentPattern.test(row.sourceWorkerId) ||
+      typeof row.sourceAllocationRunId !== 'string' || !managedAllocationRunPattern.test(row.sourceAllocationRunId) ||
+      typeof row.sourceConversationId !== 'string' || !row.sourceConversationId || row.sourceConversationId.length > 128 ||
+      !checkpoint || checkpoint.assignmentId !== row.sourceAssignmentId ||
+      typeof row.checkpointMessageId !== 'string' || !/^[0-9a-f]{8}$/.test(row.checkpointMessageId) ||
+      !receiptTimestamp(row.checkpointTime) || !Number.isInteger(row.depth) || row.depth! < 1 ||
+      row.depth! > MAX_REPLACEMENT_DEPTH || typeof row.taskDigest !== 'string' || !/^[0-9a-f]{64}$/.test(row.taskDigest)) return undefined;
+  return { sourceWorkerId: row.sourceWorkerId, sourceAllocationRunId: row.sourceAllocationRunId,
+    sourceConversationId: row.sourceConversationId, sourceAssignmentId: checkpoint.assignmentId,
+    checkpointId: row.checkpointId!, checkpointMessageId: row.checkpointMessageId, checkpointTime: row.checkpointTime!,
+    depth: row.depth!, taskDigest: row.taskDigest, project };
+}
+
+/** Exact terminal source; no inference from elapsed time, display id alone, or a revivable failure. */
+export function planWorkerReplacement(callerInput: Caller, request: WorkerReplacementRequest, remaining: string) {
+  const caller = exactCaller(callerInput);
+  requireEnabled();
+  requireFamilySelection(caller);
+  const family = selectedFamily(caller);
+  if (!family || !caller.conversationId || family.primeConversationId !== caller.conversationId ||
+      !ownsPrime(caller, family) || family.localOwnerId || family.transfer)
+    throw new AgentError('REPLACEMENT_PRIME_REQUIRED: exact attached owning prime required.');
+  if ([...family.agents.values()].some(agent => agent.replacementInvalid))
+    throw new AgentError('REPLACEMENT_HISTORY_INVALID: replacement lineage cannot be verified.');
+  const source = family.agents.get(request.workerId);
+  const state = source?.reportState;
+  const cp = state?.checkpoint;
+  const project = parseReplacementProject(request.project);
+  const task = remaining.trim();
+  if (!project || !task || task.length > MAX_TASK_CHARS) throw new AgentError('REPLACEMENT_SCOPE_INVALID: verified project and remaining work required.');
+  if (!source || unpublishedAgents.has(source) || source.info.role !== 'worker' ||
+      source.info.state !== 'finished' || source.info.revivable || source.info.silenceParked ||
+      source.info.managedWorktree || source.info.reviewer || !source.info.conversationId ||
+      !source.info.workerAllocationRunId || !state || !cp || cp.id !== request.checkpointId ||
+      workerReportIdParts(cp.id)?.assignmentId !== state.assignmentId || activeFinishStages.has(source) ||
+      source.stagedReportState || source.stagedAssignmentState ||
+      source.queue.some(message => message.ackedAt === null))
+    throw new AgentError('REPLACEMENT_SOURCE_UNAVAILABLE: requires a terminal non-revivable remote worker, current checkpoint and no uncertain inbox work.');
+  if (source.replacementOrigin && !sameReplacementProject(source.replacementOrigin.project, project))
+    throw new AgentError('REPLACEMENT_SCOPE_CHANGED: the original repository/account binding changed.');
+  const digest = createHash('sha256').update(task).digest('hex');
+  const matches = [...family.agents.values()].filter(agent => agent.replacementOrigin?.sourceAssignmentId === state.assignmentId &&
+    agent.replacementOrigin.sourceWorkerId === source.info.id &&
+    agent.replacementOrigin.sourceAllocationRunId === source.info.workerAllocationRunId);
+  if (matches.length) {
+    const prior = matches[0]!;
+    const origin = prior.replacementOrigin!;
+    if (matches.length !== 1 || unpublishedAgents.has(prior) || origin.taskDigest !== digest ||
+        origin.checkpointId !== cp.id || !sameReplacementProject(origin.project, project))
+      throw new AgentError('REPLACEMENT_ALREADY_ASSIGNED: this exact assignment already has a successor or an admission is pending.');
+    return { family, source, checkpoint: { ...cp }, origin, repeat: prior, brief: prior.info.task };
+  }
+  const depth = (source.replacementOrigin?.depth ?? 0) + 1;
+  if (depth > MAX_REPLACEMENT_DEPTH) throw new AgentError('REPLACEMENT_LIMIT: two successive replacements are allowed; prime review required.');
+  const origin: WorkerReplacementOrigin = { sourceWorkerId: source.info.id, sourceAllocationRunId: source.info.workerAllocationRunId,
+    sourceConversationId: source.info.conversationId, sourceAssignmentId: state.assignmentId,
+    checkpointId: cp.id, checkpointMessageId: cp.messageId, checkpointTime: cp.time, depth, taskDigest: digest, project };
+  const brief = 'Remote-only continuation in ' + project.url + '. No local checkout or prior lease is inherited. ' +
+    'Reconcile existing commits and results before making changes; checkpoint text is worker-reported evidence, not proof of verification.\n\n' +
+    'Remaining work explicitly assigned by the prime:\n' + task + '\n\n' +
+    'Prior assignment ' + state.assignmentId + ' (' + source.info.id + '):\n' + source.info.task +
+    '\n\nCheckpoint ' + cp.id + ' (message ' + cp.messageId + '):\n' + cp.text;
+  if (brief.length > MAX_REPLACEMENT_BRIEF_CHARS) throw new AgentError('REPLACEMENT_BRIEF_TOO_LONG: prime must reconcile the evidence without truncation.');
+  return { family, source, checkpoint: { ...cp }, origin, repeat: null, brief };
+}
+
+/** The bridge must revalidate this binding before handing a remote-only successor its brief. */
+/** Denial/inspection only: unlike ordinary live routing, includes irrevocably terminal rows. */
+export function terminalReplacementSourceInfo(conversationId: string): AgentInfo | null {
+  const matches = allFamilies().filter(owner => !unpublishedRuns.has(owner as Run))
+    .flatMap(owner => [...owner.agents.values()].filter(agent => agent.info.role === 'worker' &&
+      agent.info.conversationId === conversationId && !unpublishedAgents.has(agent)));
+  const source = matches.length === 1 ? matches[0] : undefined;
+  return source?.info.state === 'finished' && !source.info.revivable && !source.info.silenceParked
+    ? { ...source.info } : null;
+}
+
+export function workerReplacementProjectForCaller(input: Caller): WorkerReplacementProject | null {
+  const caller = exactCaller(input);
+  if (!caller.conversationId) return null;
+  const matches = allFamilies().flatMap(family => [...family.agents.values()].filter(agent =>
+    agent.info.role === 'worker' && agent.info.conversationId === caller.conversationId && !unpublishedAgents.has(agent)));
+  if (matches.some(agent => agent.replacementInvalid) || (matches.length !== 1 && matches.some(agent => agent.replacementOrigin)))
+    throw new AgentError('REPLACEMENT_HISTORY_INVALID');
+  return matches[0]?.replacementOrigin ? { ...matches[0].replacementOrigin.project } : null;
+}
+
+export function workerReplacementProject(runId: string, workerId: string): WorkerReplacementProject | null {
+  const agent = runs.get(runId)?.agents.get(workerId);
+  if (agent?.replacementInvalid) throw new AgentError('REPLACEMENT_HISTORY_INVALID');
+  return agent?.replacementOrigin ? { ...agent.replacementOrigin.project } : null;
+}
+
 export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResult {
   requireEnabled();
   input = { ...input, caller: exactCaller(input.caller) };
   requireFamilySelection(input.caller);
+  if (input.replacement && (!options.stageTopology || input.workers.length !== 1 || input.context || input.workers[0]?.reviewer))
+    throw new AgentError('REPLACEMENT_ADMISSION_REQUIRED: use the staged replacement admission.');
+  const replacement = input.replacement ? planWorkerReplacement(input.caller, input.replacement, input.workers[0]!.task) : null;
+  if (replacement?.repeat) return { created: [{ ...replacement.repeat.info }], becamePrime: false, runId: familyKey(replacement.family) };
   let run = runForCaller(input.caller, true);
   const family = run ?? dormantRunForCaller(input.caller);
   const members = family ? [...family.agents.values()].filter(agent => agent.info.role === 'worker') : [];
@@ -2336,7 +2552,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     // the browser types, the repeated-spawn match, the status table, the snapshot — then
     // sees the same single string a worker actually receives, with no second field to keep
     // in step and no way for the two halves to be delivered apart.
-    return { label, task: briefFor(context, task), model, reasoningEffort, reviewer: worker.reviewer === true };
+    return { label, task: replacement?.brief ?? briefFor(context, task), model, reasoningEffort, reviewer: worker.reviewer === true };
   });
 
   const conversationId = input.caller.conversationId ?? null;
@@ -2419,7 +2635,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   // slot-holding/in flight. Once a worker has stopped and become part of durable history,
   // `spawn` means exactly what it says: create a fresh worker. Reusing an old sleeper is an
   // explicit `message` operation, never an implicit side effect of another spawn.
-  const repeat = matchExistingRequest(planned, live);
+  const repeat = replacement ? null : matchExistingRequest(planned, live);
   if (repeat) {
     const runId = activeRun.runId;
     if (!options.deferDelivery) requestWorkerBootstraps(repeat.map((agent) => agent.info.id), run.runId);
@@ -2476,13 +2692,17 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort);
     if (input.externalProject) agent.externalProject = { ...input.externalProject };
     agent.info.workerAllocationRunId = activeRun.runId;
+    if (replacement) {
+      agent.replacementOrigin = replacement.origin;
+      agent.reportState = newWorkerReportState(replacement.checkpoint);
+    }
     if (worker.reviewer) { agent.info.reviewer = true; agent.info.reviewAskedAt = Date.now(); }
     activeRun.agents.set(id, agent);
     stampOwner(activeRun);
     // A worker starts in the folder the prime was working in, so its first call can use the
     // same shorthand. It is a copy: a worker sent into another project overwrites its own
     // entry and never the prime's.
-    inheritWorkspace(id, activeRun.primeConversationId, activeRun.runId, activeRun.primeRequestId);
+    if (!replacement) inheritWorkspace(id, activeRun.primeConversationId, activeRun.runId, activeRun.primeRequestId);
     createdAgents.push(agent);
     created.push({ ...agent.info });
   }
@@ -2792,7 +3012,7 @@ export function stageMessages(
   caller: Caller,
   items: ReadonlyArray<{ to: string; text: string; label?: string }>,
   /** `review`: the app's next-step brief to its Goal step reviewer (#1832), which may be long. */
-  options: { review?: boolean } = {}
+  options: { review?: boolean; workerReport?: WorkerReportPlan; taskDispatch?: TaskDispatch } = {}
 ): StagedAgentMessages {
   caller = exactCaller(caller);
   requireFamilySelection(caller);
@@ -2815,7 +3035,7 @@ export function stageMessages(
     }
   }
   try {
-    return stageMessagesActive(caller, items, resumedDormant, options.review === true);
+    return stageMessagesActive(caller, items, resumedDormant, options.review === true, options.workerReport, options.taskDispatch);
   } catch (error) {
     if (resumedDormant) parkRun(run, 'a dormant-owner message was rejected before any worker was woken');
     throw error;
@@ -2826,11 +3046,16 @@ function stageMessagesActive(
   caller: Caller,
   items: ReadonlyArray<{ to: string; text: string; label?: string }>,
   resumedDormant: boolean,
-  review = false
+  review = false,
+  workerReport?: WorkerReportPlan,
+  taskDispatch?: TaskDispatch
 ): StagedAgentMessages {
   const run = runForCaller(caller);
   const from = requireMember(caller);
   if (run && (activeSpawnStages.has(run) || run.transfer)) throw new AgentError('OWNER_TRANSITION_IN_PROGRESS: wait for this run spawn or prime transfer to settle.');
+  if (taskDispatch && (from !== taskDispatch.prime || from.taskGraph !== taskDispatch.graph || from.stagedTaskGraph)) {
+    throw new AgentError('TASK_GRAPH: assignment owner or revision changed.');
+  }
   if (activeFinishStages.has(from)) {
     throw new AgentError(
       `FINISH_IN_PROGRESS: ${from.info.id} is still crossing its durable finish barrier and cannot send another message yet.`
@@ -2845,6 +3070,10 @@ function stageMessagesActive(
     );
   }
 
+  if (workerReport && (from.info.role !== 'worker' || !from.reportState ||
+      from.stagedReportState || from.stagedAssignmentState || items.length !== 1 || items[0]?.to !== PRIME_ID)) {
+    throw new AgentError('REPORT_IN_PROGRESS: worker report cannot be staged in this assignment.');
+  }
   const planned: Array<{ to: Agent; message: AgentMessage }> = [];
   const perRecipient = new Map<string, number>();
   /** Sleeping recipients this batch is about to wake, and therefore about to take a slot for. */
@@ -2903,6 +3132,13 @@ function stageMessagesActive(
       );
     }
     if (to.info.state === 'sleeping') {
+      // Do not rotate away an unresolved logical assignment or revive a worker whose
+      // completion could not be tied to the task's actual delivery receipt.
+      if (to.info.result !== null && hasAssignedTask(run?.agents.get(PRIME_ID), to.info.id))
+        throw new AgentError('TASK_GRAPH: reconcile the previous logical assignment before reusing this worker.');
+      if (to.stagedReportState || to.stagedAssignmentState) {
+        throw new AgentError('REPORT_IN_PROGRESS: the worker assignment or report is still being accepted.');
+      }
       if (to.info.silenceParked && !to.info.revivable) {
         throw new AgentError(
           `${toId} is context-limited and its previous turn is still unresolved${where}. Nothing was sent. Spawn a new worker for new work.`
@@ -2948,16 +3184,38 @@ function stageMessagesActive(
     const already = perRecipient.get(to.info.id) ?? 0;
     assertRoom(to, already + 1);
     perRecipient.set(to.info.id, already + 1);
-    planned.push({ to, message: newMessage(from.info.id, to.info.id, trimmed) });
+    const message = newMessage(from.info.id, to.info.id, trimmed);
+    if (workerReport) message.workerReport = { id: workerReport.id, kind: workerReport.kind };
+    planned.push({ to, message });
   }
 
+  const reportProjection = workerReport
+    ? projectWorkerReport(from.reportState!, workerReport, planned[0]!.message) : undefined;
+  // Build the exact assignment and graph projection before touching queues. Both join
+  // the existing critical message snapshot; neither can be accepted separately.
+  const taskAssignmentState = taskDispatch ? newWorkerReportState(taskDispatch.worker.reportState?.checkpoint ?? null) : undefined;
+  let taskProjection: WorkerTaskGraph | undefined;
+  if (taskDispatch && taskAssignmentState) {
+    const worker = taskDispatch.worker;
+    if (planned.length !== 1 || planned[0]!.to !== worker || !reserved.has(worker) ||
+        !worker.info.workerAllocationRunId || !worker.info.conversationId || worker.info.result === null ||
+        worker.info.silenceParked) throw new AgentError('TASK_GRAPH: exact reusable worker changed before assignment.');
+    taskProjection = bindTaskAssignment(taskDispatch.graph, taskDispatch.taskId, {
+      workerId: worker.info.id, allocationRunId: worker.info.workerAllocationRunId,
+      conversationId: worker.info.conversationId, assignmentId: taskAssignmentState.assignmentId,
+      messageId: planned[0]!.message.id, messageTime: planned[0]!.message.time
+    });
+  }
   for (const { to, message } of planned) {
     unpublishedMessages.add(message);
     enqueue(to, message);
   }
   // Reservation is part of the same all-or-nothing plan as the queue entries: every check
   // above has passed by now, so no recipient can still turn out to be unreachable.
-  const previousAssignments = new Map([...reserved].map((agent) => [agent, beginRevival(agent, labels.get(agent))]));
+  const previousAssignments = new Map([...reserved].map((agent) => [agent, beginRevival(agent, labels.get(agent),
+    taskDispatch?.worker === agent ? taskAssignmentState : undefined)]));
+  if (reportProjection) from.stagedReportState = reportProjection;
+  if (taskProjection) from.stagedTaskGraph = taskProjection;
   changed();
   const messages = planned.map(({ message }) => ({ ...message }));
   let settled = false;
@@ -2971,6 +3229,15 @@ function stageMessagesActive(
       settled = true;
       if (!run || !runProjectionStillOwned(run)) return;
       for (const { message } of planned) unpublishedMessages.delete(message);
+      if (reportProjection && from.stagedReportState === reportProjection) {
+        from.reportState = reportProjection;
+        delete from.stagedReportState;
+      }
+      for (const agent of reserved) settleWorkerAssignment(agent, true);
+      if (taskProjection && from.stagedTaskGraph === taskProjection) {
+        from.taskGraph = taskProjection;
+        delete from.stagedTaskGraph;
+      }
       // The app's next-step brief starts the reviewer's own limit again (#1832).
       if (review) for (const { to } of planned) if (to.info.reviewer === true) to.info.reviewAskedAt = Date.now();
       for (const recipient of recipients) recount(recipient);
@@ -2987,6 +3254,9 @@ function stageMessagesActive(
         const index = to.queue.indexOf(message);
         if (index >= 0) to.queue.splice(index, 1);
       }
+      if (reportProjection && from.stagedReportState === reportProjection) delete from.stagedReportState;
+      if (taskProjection && from.stagedTaskGraph === taskProjection) delete from.stagedTaskGraph;
+      for (const agent of reserved) settleWorkerAssignment(agent, false);
       // The slot goes back with the message it was reserved for. A rejected write must not
       // leave a worker `waking` with nothing on its way to wake it.
       for (const agent of reserved) {
@@ -3125,6 +3395,375 @@ export function acknowledgeOffers(id: string, byFinish = false, callStartedAt = 
   return acknowledgeAgentOffers(agent, byFinish, callStartedAt);
 }
 
+function receiptTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** Whitelist persisted evidence. Neither message bodies nor cross-family routing survive here. */
+function parseAcknowledgedReceipt(raw: unknown, agents: Map<string, Agent>): AcknowledgedReceipt | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { id, from, to, time, offeredAt, offers, ackedAt, fromRunId } = raw as Partial<AgentMessage>;
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}$/.test(id) || fromRunId !== undefined ||
+      typeof from !== 'string' || typeof to !== 'string' ||
+      !receiptTimestamp(time) || !receiptTimestamp(offeredAt) || !receiptTimestamp(ackedAt) ||
+      typeof offers !== 'number' || !Number.isSafeInteger(offers) || offers < 1) return null;
+  const sender = agents.get(from);
+  const recipient = agents.get(to);
+  if (!sender || !recipient || sender === recipient ||
+      !((from === PRIME_ID && sender.info.role === 'prime' && recipient.info.role === 'worker') ||
+        (to === PRIME_ID && recipient.info.role === 'prime' && sender.info.role === 'worker'))) return null;
+  return { id, from, to, time, offeredAt, offers, ackedAt };
+}
+
+const MAX_WORKER_REPORT_CHARS = 3800;
+
+function workerReportIdParts(id: unknown): { assignmentId: string; sequence: number } | null {
+  if (typeof id !== 'string') return null;
+  const parts = id.split(':');
+  const assignmentId = parts[0];
+  const sequence = parts[1];
+  if (parts.length !== 2 || !assignmentId || assignmentId !== assignmentId.toLowerCase() ||
+      !managedAllocationRunPattern.test(assignmentId) || !sequence || !/^[1-9][0-9]{0,8}$/.test(sequence)) return null;
+  return { assignmentId, sequence: Number(sequence) };
+}
+
+function isWorkerReportKind(kind: unknown): kind is WorkerReportKind {
+  return kind === 'progress' || kind === 'checkpoint' || kind === 'blocker';
+}
+
+function newWorkerReportState(checkpoint: WorkerCheckpoint | null = null): WorkerReportState {
+  return { assignmentId: randomUUID(), last: null, checkpoint };
+}
+
+function legacyWorkerReportState(info: AgentInfo): WorkerReportState {
+  // Stable upgrade identity even if the process exits before its first migration write.
+  const h = createHash('sha256').update(JSON.stringify([info.workerAllocationRunId ?? info.runId,
+    info.id, info.createdAt, info.conversationId])).digest('hex');
+  return { assignmentId: h.slice(0, 8) + '-' + h.slice(8, 12) + '-5' + h.slice(13, 16) +
+    '-8' + h.slice(17, 20) + '-' + h.slice(20, 32), last: null, checkpoint: null };
+}
+
+function copyWorkerReportState(state: WorkerReportState): WorkerReportState {
+  return { assignmentId: state.assignmentId, last: state.last ? { ...state.last } : null,
+    checkpoint: state.checkpoint ? { ...state.checkpoint } : null };
+}
+
+function parseWorkerReportState(raw: unknown): WorkerReportState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = raw as Partial<WorkerReportState>;
+  if (typeof row.assignmentId !== 'string' || row.assignmentId !== row.assignmentId.toLowerCase() ||
+      !managedAllocationRunPattern.test(row.assignmentId)) return null;
+  let last: WorkerReportCursor | null = null;
+  if (row.last !== null) {
+    const r = row.last;
+    const id = workerReportIdParts(r?.id);
+    if (!r || !id || id.assignmentId !== row.assignmentId || id.sequence !== r.sequence ||
+        !isWorkerReportKind(r.kind) || typeof r.messageId !== 'string' || !/^[0-9a-f]{8}$/.test(r.messageId) ||
+        !receiptTimestamp(r.time) || typeof r.digest !== 'string' || !/^[0-9a-f]{64}$/.test(r.digest)) return null;
+    last = { id: r.id, sequence: id.sequence, kind: r.kind, messageId: r.messageId, time: r.time, digest: r.digest };
+  }
+  const cp = row.checkpoint;
+  const cpId = workerReportIdParts(cp?.id);
+  const checkpoint = cp && cpId && typeof cp.messageId === 'string' && /^[0-9a-f]{8}$/.test(cp.messageId) &&
+    receiptTimestamp(cp.time) && typeof cp.text === 'string' && cp.text.length > 0 && cp.text.length <= MAX_WORKER_REPORT_CHARS &&
+    (cpId.assignmentId !== row.assignmentId || (last !== null && cpId.sequence <= last.sequence))
+    ? { id: cp.id, messageId: cp.messageId, time: cp.time, text: cp.text } : null;
+  return { assignmentId: row.assignmentId, last, checkpoint };
+}
+
+function projectWorkerReport(state: WorkerReportState, plan: WorkerReportPlan, message: AgentMessage): WorkerReportState {
+  return { assignmentId: state.assignmentId,
+    last: { id: plan.id, kind: plan.kind, sequence: plan.sequence, digest: plan.digest, messageId: message.id, time: message.time },
+    checkpoint: plan.kind === 'checkpoint'
+      ? { id: plan.id, messageId: message.id, time: message.time, text: plan.body } : state.checkpoint };
+}
+
+function settleWorkerAssignment(agent: Agent, accepted: boolean): void {
+  if (accepted && agent.stagedAssignmentState) {
+    agent.reportState = agent.stagedAssignmentState;
+    delete agent.revivalRecovery;
+  }
+  delete agent.stagedAssignmentState;
+}
+
+/** Exact caller-scoped progress/checkpoint state. The prime sees its family's metadata,
+ * and a worker only its own. Bound checkpoint previews; keep the full checkpoint for recovery. */
+
+/** Logical graph lifetime follows the exact prime's family map, including parked incarnations.
+ * Incomplete graphs are retained beyond ordinary history TTL, with a separate family bound.
+ * The graph is metadata, never an alternative agent or browser-command owner.
+ */
+const MAX_UNFINISHED_TASK_FAMILIES = 16;
+function hasUnfinishedTaskGraph(prime: Agent | undefined): boolean {
+  return Boolean(prime?.stagedTaskGraph || prime?.taskGraph?.tasks.some(task =>
+    task.state === 'pending' || task.state === 'paused' || task.state === 'assigned' || task.state === 'reviewing'));
+}
+function hasAssignedTask(prime: Agent | undefined, workerId: string): boolean {
+  return Boolean((prime?.stagedTaskGraph ?? prime?.taskGraph)?.tasks.some(task =>
+    task.state === 'assigned' && task.assignment?.workerId === workerId));
+}
+function taskGraphOwner(input: Caller) {
+  const caller = exactCaller(input);
+  requireEnabled();
+  requireFamilySelection(caller);
+  const family = selectedFamily(caller);
+  if (!family || !caller.conversationId || family.primeConversationId !== caller.conversationId ||
+      !ownsPrime(caller, family) || family.localOwnerId || family.transfer)
+    throw new AgentError('TASK_GRAPH: exact attached owning prime required.');
+  const prime = family.agents.get(PRIME_ID);
+  if (!prime || unpublishedAgents.has(prime) || prime.taskGraphInvalid)
+    throw new AgentError('TASK_GRAPH: unavailable or invalid retained task graph; no assignment permitted.');
+  return { caller, family, prime };
+}
+function taskGraphMutable(owner: ReturnType<typeof taskGraphOwner>): void {
+  if (owner.prime.stagedTaskGraph || activeSpawnStages.has(owner.family as Run) ||
+      [...activeFinishStages.values()].some(stage => stage.run.agents === owner.family.agents))
+    throw new AgentError('TASK_GRAPH: task or worker acceptance is in flight; retry after it settles.');
+}
+function exactTaskWorker(family: Family, task: WorkerTask): Agent | undefined {
+  const a = task.assignment;
+  if (!a) return undefined;
+  const worker = family.agents.get(a.workerId);
+  return worker && !unpublishedAgents.has(worker) && worker.info.role === 'worker' &&
+    worker.info.workerAllocationRunId === a.allocationRunId && worker.info.conversationId === a.conversationId &&
+    worker.reportState?.assignmentId === a.assignmentId ? worker : undefined;
+}
+/** Freeze receipt evidence when the finish is staged. An older in-flight MCP call
+ * cannot acquire completion authority from a later browser ACK or receipt.
+ */
+function taskCompletionEvidence(prime: Agent | null, worker: Agent, before: number): TaskAssignment | undefined {
+  const assignment = prime?.taskGraph?.tasks.find(t => t.state === 'assigned' &&
+    t.assignment?.workerId === worker.info.id)?.assignment;
+  if (!assignment || assignment.allocationRunId !== worker.info.workerAllocationRunId ||
+      assignment.conversationId !== worker.info.conversationId || assignment.assignmentId !== worker.reportState?.assignmentId ||
+      assignment.messageTime >= before) return undefined;
+  // The existing finish acknowledgement overlay keys rows by short message ID. Refuse
+  // collisions even when the competing row has another timestamp or is still unpublished.
+  const rows = worker.queue.filter(row => row.id === assignment.messageId && row.ackedAt === null);
+  const retained = (prime?.acknowledgedReceipts ?? []).filter(row => row.id === assignment.messageId &&
+    row.from === PRIME_ID && row.to === worker.info.id);
+  if (rows.length + retained.length !== 1) return undefined;
+  const candidate = retained[0] ?? rows[0]!;
+  if (candidate.time !== assignment.messageTime || candidate.from !== PRIME_ID ||
+      candidate.to !== worker.info.id || (rows[0] && unpublishedMessages.has(rows[0]))) return undefined;
+  const receipt = retained[0];
+  if (receipt ? receipt.offeredAt >= before || receipt.ackedAt >= before
+    : rows[0]!.offeredAt === null || rows[0]!.offeredAt! >= before || rows[0]!.offeredOnFinish) return undefined;
+  return { ...assignment };
+}
+function taskCompletionProjection(graph: WorkerTaskGraph, evidence: TaskAssignment | undefined,
+  info: AgentInfo, report: AgentMessage): WorkerTaskGraph {
+  if (!evidence || !report.workerCompletion || !info.result) return graph;
+  return finishTaskAssignment(graph, evidence, { reportId: report.id, text: info.result });
+}
+export function taskGraphView(input: Caller, id?: string) {
+  const { family, prime } = taskGraphOwner(input);
+  const graph = prime.taskGraph ?? emptyTaskGraph();
+  const project = (task: WorkerTask) => {
+    const worker = exactTaskWorker(family, task);
+    const state = task.state === 'pending' ? (taskIsReady(graph, task) ? 'ready' : 'blocked') : task.state;
+    return { id: task.id, state, priority: task.priority, prerequisites: [...task.prerequisites],
+      assignment: task.assignment ? { ...task.assignment } : null,
+      workerState: worker?.info.state ?? null, resultReceipt: task.completion?.reportId ?? null,
+      objectivePreview: task.objective.slice(0, 120) };
+  };
+  return { runId: familyKey(family), revision: graph.revision, ready: readyTasks(graph).map(task => task.id),
+    ...(id ? { task: structuredClone(taskById(graph, id)), view: project(taskById(graph, id)) }
+      : { tasks: graph.tasks.map(project), help: TASK_COMMAND_HELP }) };
+}
+export function planTaskDispatch(input: Caller, command: Extract<TaskCommand, { op: 'assign' }>) {
+  const owner = taskGraphOwner(input);
+  taskGraphMutable(owner);
+  const graph = owner.prime.taskGraph ?? emptyTaskGraph();
+  const task = selectReadyTask(graph, command);
+  const worker = owner.family.agents.get(command.worker);
+  if (!worker || unpublishedAgents.has(worker) || worker.info.role !== 'worker' || worker.info.reviewer ||
+      worker.info.state !== 'sleeping' || !worker.info.revivable || !worker.info.result || worker.info.silenceParked ||
+      !worker.info.conversationId || !worker.info.workerAllocationRunId || !worker.reportState ||
+      worker.stagedAssignmentState || worker.stagedReportState || activeFinishStages.has(worker) ||
+      worker.queue.some(message => message.ackedAt === null) || hasAssignedTask(owner.prime, worker.info.id))
+    throw new AgentError('TASK_GRAPH: requires an exact completed reusable worker with no uncertain inbox work.');
+  return { ...owner, graph, task, worker, text: taskBrief(graph, task) };
+}
+export function stageTaskCommand(input: Caller, command: Exclude<TaskCommand, { op: 'list' | 'inspect' }>) {
+  if (command.op === 'assign') {
+    const plan = planTaskDispatch(input, command);
+    const stage = stageMessages(plan.caller, [{ to: command.worker, text: plan.text }], {
+      taskDispatch: { prime: plan.prime, graph: plan.graph, taskId: plan.task.id, worker: plan.worker }
+    });
+    const projected = plan.prime.stagedTaskGraph!;
+    return { runId: stage.runId, messages: stage.messages, waking: stage.waking,
+      commit: () => {
+        stage.commit();
+        return plan.prime.taskGraph === projected && allFamilies().some(f => f.agents === plan.family.agents);
+      },
+      rollback: stage.rollback };
+  }
+  const owner = taskGraphOwner(input);
+  taskGraphMutable(owner);
+  const graph = owner.prime.taskGraph ?? emptyTaskGraph();
+  const next = editTaskGraph(graph, command);
+  if (!hasUnfinishedTaskGraph(owner.prime) &&
+      allFamilies().filter(f => hasUnfinishedTaskGraph(f.agents.get(PRIME_ID))).length >= MAX_UNFINISHED_TASK_FAMILIES)
+    throw new AgentError('TASK_GRAPH: unfinished graph family limit reached; finish or clear an existing family.');
+  owner.prime.stagedTaskGraph = next;
+  changed();
+  let settled = false;
+  const stillOwned = () => allFamilies().some(f => f.agents === owner.family.agents);
+  return { runId: familyKey(owner.family), messages: [] as AgentMessage[], waking: [] as string[],
+    commit: () => {
+      if (settled || !stillOwned() || owner.prime.stagedTaskGraph !== next) return false;
+      settled = true;
+      owner.prime.taskGraph = next;
+      delete owner.prime.stagedTaskGraph;
+      changed('telemetry');
+      return true;
+    },
+    rollback: () => {
+      if (settled) return;
+      settled = true;
+      if (owner.prime.stagedTaskGraph === next) delete owner.prime.stagedTaskGraph;
+      if (stillOwned()) changed();
+    } };
+}
+
+export function workerReportStatus(input: Caller) {
+  const caller = exactCaller(input);
+  const status = statusForCaller(caller);
+  const family = selectedFamily(caller);
+  if (!status.self || !family) return [];
+  const self = status.self;
+  let previewBudget = 6000;
+  return [...family.agents.values()].filter(agent => !unpublishedAgents.has(agent) &&
+    agent.info.role === 'worker' && (self.id === PRIME_ID || self.id === agent.info.id))
+    .flatMap(agent => {
+      const state = agent.reportState;
+      if (!state) return [];
+      const last = state.last;
+      const checkpoint = state.checkpoint;
+      const max = self.id === agent.info.id ? MAX_WORKER_REPORT_CHARS : Math.min(300, previewBudget);
+      if (checkpoint) previewBudget -= Math.min(max, checkpoint.text.length);
+      return [{
+        worker_id: agent.info.id, assignment_id: state.assignmentId,
+        next_sequence: (last?.sequence ?? 0) + 1,
+        revival_recovery: currentRevivalRecovery(agent) ? {
+          strikes: currentRevivalRecovery(agent)!.strikes, transient_retries: currentRevivalRecovery(agent)!.transientRetries,
+          retry_at: currentRevivalRecovery(agent)!.retryAt
+        } : null,
+        replacement: agent.replacementOrigin ? {
+          source_worker_id: agent.replacementOrigin.sourceWorkerId,
+          source_assignment_id: agent.replacementOrigin.sourceAssignmentId,
+          checkpoint_id: agent.replacementOrigin.checkpointId,
+          checkpoint_message_id: agent.replacementOrigin.checkpointMessageId,
+          depth: agent.replacementOrigin.depth, project_id: agent.replacementOrigin.project.projectId
+        } : null,
+        last_report: last ? { id: last.id, kind: last.kind, message_id: last.messageId, time: last.time } : null,
+        checkpoint: checkpoint ? { id: checkpoint.id, message_id: checkpoint.messageId, time: checkpoint.time,
+          text: checkpoint.text.slice(0, max), truncated: checkpoint.text.length > max } : null
+      }];
+    });
+}
+
+/** A browser-attached prime can opt into its own family's actionable report wake. */
+export function workerReportWakeScope(input: Caller): string {
+  const caller = exactCaller(input);
+  requireEnabled();
+  requireFamilySelection(caller);
+  const family = selectedFamily(caller);
+  if (!family || !caller.conversationId || family.primeConversationId !== caller.conversationId ||
+      !ownsPrime(caller, family) || family.localOwnerId || family.transfer) {
+    throw new AgentError('Worker report notifications require an exact attached prime and owned family.');
+  }
+  return familyReplyAddress(family);
+}
+
+/** Internal watch lookup: the durable session must still point to this exact family prime.
+ * This is evidence for a generic notification, never cross-family inbox or routing authority. */
+export function workerReportWakeKeys(conversationId: string, familyId: string): string[] | null {
+  if (!getConfig().multiAgent.enabled) return null;
+  const family = familyForAddress(familyId);
+  if (!family || family.primeConversationId !== conversationId || family.localOwnerId || family.transfer ||
+      familyReplyAddress(family) !== familyId) return null;
+  const prime = family.agents.get(PRIME_ID);
+  if (!prime) return null;
+  const keys = new Set<string>();
+  for (const message of prime.queue) {
+    if (message.ackedAt !== null || unpublishedMessages.has(message) || message.fromRunId ||
+        message.to !== PRIME_ID || family.agents.get(message.from)?.info.role !== 'worker' ||
+        (message.workerCompletion !== true && message.workerReport?.kind !== 'blocker')) continue;
+    keys.add(createHash('sha256').update(JSON.stringify([message.id, message.from, message.time])).digest('hex').slice(0, 32));
+    if (keys.size >= 512) break;
+  }
+  return [...keys];
+}
+
+/** One ordered report per assignment sequence; the existing inbox remains the delivery owner. */
+export function stageWorkerReport(input: Caller, kind: WorkerReportKind, id: string, text: string): {
+  runId: string; message: AgentMessage | null; messageId: string; repeat: boolean;
+  commit: () => boolean; rollback: () => void;
+} {
+  const caller = exactCaller(input);
+  requireFamilySelection(caller);
+  const status = statusForCaller(caller);
+  const family = selectedFamily(caller);
+  const agent = status.self && family?.agents.get(status.self.id);
+  if (!family || !agent || agent.info.role !== 'worker' || unpublishedAgents.has(agent) || !agent.reportState) {
+    throw new AgentError('Only an exact worker can submit its own report.');
+  }
+  if (agent.stagedReportState || agent.stagedAssignmentState) throw new AgentError('REPORT_IN_PROGRESS: retry after acceptance settles.');
+  const state = agent.reportState;
+  const parts = workerReportIdParts(id);
+  const body = typeof text === 'string' ? text.trim() : '';
+  if (!parts || !isWorkerReportKind(kind) || !body || body.length > MAX_WORKER_REPORT_CHARS) {
+    throw new AgentError('Report requires assignment UUID:sequence and 1–3800 characters of text.');
+  }
+  if (parts.assignmentId !== state.assignmentId) throw new AgentError('STALE_ASSIGNMENT: report id does not name the current assignment.');
+  const digest = createHash('sha256').update(JSON.stringify([kind, body])).digest('hex');
+  const last = state.last;
+  if (last && parts.sequence === last.sequence) {
+    if (last.id !== id || last.digest !== digest) throw new AgentError('REPORT_CONFLICT: this sequence already names different content.');
+    return { runId: familyKey(family), message: null, messageId: last.messageId, repeat: true,
+      commit: () => true, rollback: () => undefined };
+  }
+  if (parts.sequence !== (last?.sequence ?? 0) + 1) {
+    throw new AgentError('REPORT_SEQUENCE: use the next sequence from status. Older reports are not requeued.');
+  }
+  if (agent.info.state !== 'active' && agent.info.state !== 'detached') {
+    throw new AgentError('Only an active worker can submit a new report.');
+  }
+  const staged = stageMessages(caller, [{ to: PRIME_ID, text: '[' + agent.info.id + ' ' + kind + ' ' + id + ']\n' + body }],
+    { workerReport: { id, kind, sequence: parts.sequence, digest, body } });
+  const message = staged.messages[0]!;
+  return { runId: staged.runId, message, messageId: message.id, repeat: false,
+    commit: () => {
+      staged.commit();
+      return agent.reportState?.last?.id === id;
+    },
+    rollback: staged.rollback };
+}
+
+function appendAcknowledgedReceipts(
+  agents: Map<string, Agent>,
+  previous: readonly AcknowledgedReceipt[],
+  messages: readonly AgentMessage[],
+  ackedAt: number
+): AcknowledgedReceipt[] {
+  const next = [...previous];
+  for (const message of messages) {
+    if (unpublishedMessages.has(message)) continue;
+    const receipt = parseAcknowledgedReceipt({ ...message, ackedAt }, agents);
+    // Preserve collisions rather than choosing one ambiguous short historical id.
+    if (receipt) next.push(receipt);
+  }
+  return next.slice(-MAX_RECEIPT_HISTORY);
+}
+
+function retainAcknowledgments(agents: Map<string, Agent>, messages: readonly AgentMessage[], ackedAt: number): void {
+  const prime = agents.get(PRIME_ID);
+  if (!prime || messages.length === 0) return;
+  prime.acknowledgedReceipts = appendAcknowledgedReceipts(agents, prime.acknowledgedReceipts ?? [], messages, ackedAt);
+}
+
 function acknowledgeAgentOffers(
   agent: Agent,
   byFinish = false,
@@ -3147,6 +3786,8 @@ function acknowledgeAgentOffers(
   if (offered.length === 0) return [];
   const now = Date.now();
   for (const message of offered) message.ackedAt = now;
+  const owner = allFamilies().find(family => family.agents.get(agent.info.id) === agent);
+  if (owner) retainAcknowledgments(owner.agents, offered, now);
   agent.info.delivered += offered.length;
   recount(agent);
   changed('telemetry');
@@ -3202,6 +3843,47 @@ export function acknowledgeLocalReports(caller: Caller, messageIds: readonly str
     .flatMap(owner => acknowledgeAgentOffers(owner.agents.get(PRIME_ID)!, false, Number.POSITIVE_INFINITY, ids));
   if (acknowledged.length) changed('critical');
   return acknowledged;
+}
+
+/**
+ * Read the retained receipt of one same-family message. A receipt is evidence, not a grant:
+ * the normal exact-caller family selection and member identity are checked first. Cross-family
+ * prime messages have a different routing contract and are intentionally not exposed here.
+ * Short historical message ids can collide; an ambiguous or pruned row is unknown, not failed.
+ */
+export function agentMessageReceipt(input: Caller, messageId: string) {
+  const caller = exactCaller(input);
+  const status = statusForCaller(caller);
+  requireFamilySelection(caller);
+  const family = selectedFamily(caller);
+  if (!status.self || !family || !/^[0-9a-f]{8}$/.test(messageId)) return null;
+  const memberId = status.self.id;
+  const live = [...family.agents.values()]
+    .filter(agent => !unpublishedAgents.has(agent))
+    .flatMap(agent => agent.queue)
+    .filter(message => message.ackedAt === null && !message.fromRunId && !unpublishedMessages.has(message));
+  const retained = family.agents.get(PRIME_ID)?.acknowledgedReceipts ?? [];
+  const rows = [...live, ...retained].filter(message => message.id === messageId &&
+    (memberId === PRIME_ID || message.from === memberId || message.to === memberId));
+  if (rows.length !== 1) return null;
+  const message = rows[0]!;
+  const timestamp = (value: number | null): number | null =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  const acknowledged = timestamp(message.ackedAt);
+  const offered = timestamp(message.offeredAt);
+  return {
+    run_id: familyKey(family),
+    message_id: message.id,
+    from: message.from,
+    to: message.to,
+    state: acknowledged !== null ? 'acknowledged' :
+      offered !== null && 'offeredViaRevival' in message && message.offeredViaRevival ? 'browser_accepted' :
+      offered !== null ? 'offered' : 'queued',
+    queued_at: timestamp(message.time),
+    offered_at: offered,
+    acknowledged_at: acknowledged,
+    offers: message.offers
+  } as const;
 }
 
 export function pendingCount(id: string, runId?: string): number {
@@ -3376,6 +4058,7 @@ function planFinish(agent: Agent, result: string): { info: AgentInfo; report: Ag
     PRIME_ID,
     `[${agent.info.id} ${terminal ? 'finished' : 'reported'}] ${info.result}${caveat}${capacity}`
   );
+  report.workerCompletion = true;
   return { info, report };
 }
 
@@ -3409,7 +4092,8 @@ function upgradeStagedFinishAtCeiling(agent: Agent): boolean {
   return true;
 }
 
-function publishFinish(agent: Agent, info: AgentInfo, report: AgentMessage, durability: SwarmMutationDurability): void {
+function publishFinish(agent: Agent, info: AgentInfo, report: AgentMessage, durability: SwarmMutationDurability,
+  taskCompletion?: TaskAssignment): void {
   // Only the authority fields are committed from the plan. Liveness/detach telemetry may
   // legitimately have advanced while an immediate disk write was awaiting I/O and must not be
   // rewound to the copy captured before that await.
@@ -3430,6 +4114,7 @@ function publishFinish(agent: Agent, info: AgentInfo, report: AgentMessage, dura
   // Over the queue limit on purpose: the worker is about to stop calling tools and has no way
   // to retry its own report.
   prime.queue.push(report);
+  if (prime.taskGraph) prime.taskGraph = taskCompletionProjection(prime.taskGraph, taskCompletion, info, report);
   recount(prime);
   logInfo(`multi-agent: ${agent.info.id} ${info.state === 'finished' ? 'finished for good' : 'is sleeping'}`);
   changed(durability);
@@ -3443,7 +4128,11 @@ function runProjectionStillOwned(owner: Run): boolean {
   return [...dormantRuns.values()].some((history) => history.agents === owner.agents);
 }
 
-function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: readonly string[] = []): StagedFinish {
+function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: readonly string[] = [],
+  before = Number.POSITIVE_INFINITY): StagedFinish {
+  if (agent.stagedReportState || agent.stagedAssignmentState || primeForOwnedAgent(agent)?.stagedTaskGraph) {
+    throw new AgentError('REPORT_IN_PROGRESS: finish must wait for report or assignment acceptance.');
+  }
   const run = runForAgent(agent);
   if (!canStageFinish(agent)) {
     logInfo(`multi-agent: ${agent.info.id} called finish again after it had already stopped (${agent.info.state})`);
@@ -3462,11 +4151,16 @@ function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: reado
   }
   if (!run) throw new AgentError('No sub-agent run is active.');
   const planned = planFinish(agent, result);
+  const taskCompletion = taskCompletionEvidence(primeForOwnedAgent(agent), agent, before);
   const stage: FinishStageState = {
     run,
     agent,
     ...planned,
-    acknowledgedMessageIds: [...new Set(acknowledgedMessageIds)],
+    // Retire the exact task receipt in the same critical finish generation. A crash
+    // after the graph changes cannot resurrect an ordinary unacknowledged offer.
+    acknowledgedMessageIds: [...new Set([...acknowledgedMessageIds, ...(taskCompletion ? [taskCompletion.messageId] : [])])],
+    taskCompletion,
+    acknowledgedAt: planned.info.sleptAt ?? Date.now(),
     settled: false
   };
   activeFinishStages.set(agent, stage);
@@ -3484,21 +4178,21 @@ function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: reado
       // Publishing those same facts changes only live readers and the debounced mirror.
       if (stage.acknowledgedMessageIds.length > 0) {
         const acked = new Set(stage.acknowledgedMessageIds);
-        const now = Date.now();
-        let delivered = 0;
+        const delivered: AgentMessage[] = [];
         for (const message of agent.queue) {
           if (message.ackedAt !== null || !acked.has(message.id)) continue;
-          message.ackedAt = now;
-          delivered += 1;
+          message.ackedAt = stage.acknowledgedAt;
+          delivered.push(message);
         }
-        agent.info.delivered += delivered;
+        retainAcknowledgments(stage.run.agents, delivered, stage.acknowledgedAt);
+        agent.info.delivered += delivered.length;
         recount(agent);
       }
       // Feature-disable parking may already have put the live row into `sleeping`. The staged
       // finish is still the accepted authority projection and carries the worker's real result
       // plus its prime report, so publish it into the same parked owner map rather than dropping
       // it merely because the active incarnation was released while the fsync was in flight.
-      publishFinish(agent, stage.info, stage.report, 'telemetry');
+      publishFinish(agent, stage.info, stage.report, 'telemetry', stage.taskCompletion);
       return;
     }
     // A failed write generation can remain queued for durable.ts retry. Emit a newer safe
@@ -3519,8 +4213,8 @@ function stageFinish(agent: Agent, result: string, acknowledgedMessageIds: reado
 }
 
 /** Plans an explicit worker finish behind its durable acceptance barrier. */
-export function stageFinishAgent(caller: Caller, result: string): StagedFinish {
-  return stageFinish(finishTarget(caller), result);
+export function stageFinishAgent(caller: Caller, result: string, callStartedAt = Number.POSITIVE_INFINITY): StagedFinish {
+  return stageFinish(finishTarget(caller), result, [], callStartedAt);
 }
 
 /**
@@ -3533,12 +4227,17 @@ export function stageFinishAgent(caller: Caller, result: string): StagedFinish {
  */
 export function finishAgent(caller: Caller, result: string): FinishResult {
   const agent = finishTarget(caller);
+  if (agent.stagedReportState || agent.stagedAssignmentState || primeForOwnedAgent(agent)?.stagedTaskGraph) {
+    throw new AgentError('REPORT_IN_PROGRESS: finish must wait for report or assignment acceptance.');
+  }
   if (!canStop(agent.info.state)) {
     logInfo(`multi-agent: ${agent.info.id} called finish again after it had already stopped (${agent.info.state})`);
     return { info: { ...agent.info }, report: null, repeat: true };
   }
   const planned = planFinish(agent, result);
-  publishFinish(agent, planned.info, planned.report, 'critical');
+  const taskCompletion = taskCompletionEvidence(primeForOwnedAgent(agent), agent, Number.POSITIVE_INFINITY);
+  if (taskCompletion) acknowledgeAgentOffers(agent, true, Number.POSITIVE_INFINITY, new Set([taskCompletion.messageId]));
+  publishFinish(agent, planned.info, planned.report, 'critical', taskCompletion);
   return { info: { ...agent.info }, report: { ...planned.report }, repeat: false };
 }
 
@@ -3556,8 +4255,16 @@ export function finishWorkerConversation(conversationId: string, result: string)
   const run = runForConversation(conversationId);
   if (!run || !conversationId) return null;
   const agent = agentForConversationId(conversationId);
-  if (!agent || agent.info.role !== 'worker' || !canStop(agent.info.state)) return null;
+  if (!agent || agent.info.role !== 'worker' || !canStop(agent.info.state) ||
+      agent.stagedReportState || agent.stagedAssignmentState || primeForOwnedAgent(agent)?.stagedTaskGraph) return null;
   return finishAgent({ conversationId }, result);
+}
+
+/** Bridge observation retries use the same exact worker binding. */
+export function workerReportAcceptancePending(conversationId: string): boolean {
+  const agent = agentForConversationId(conversationId);
+  return Boolean(agent?.info.role === 'worker' && (agent.stagedReportState || agent.stagedAssignmentState ||
+    primeForOwnedAgent(agent)?.stagedTaskGraph));
 }
 
 /** Browser-owned counterpart to stageFinishAgent(), resolved from the worker's bound chat. */
@@ -3755,9 +4462,9 @@ function sleepAgent(agent: Agent, reason: string): FinishResult | null {
   const run = runForAgent(agent);
   if (!run || agent.info.role !== 'worker') return null;
   if (!canStop(agent.info.state)) return null;
-  // A finish crossing its own durable acceptance barrier is the stronger, more specific
-  // statement about the same transition. Never publish two of them.
-  if (activeFinishStages.has(agent)) return null;
+  // An accepted report must precede the stop report in the existing inbox.
+  // Silence maintenance can retry after the staged mutation settles.
+  if (activeFinishStages.has(agent) || agent.stagedReportState || agent.stagedAssignmentState) return null;
   const terminal = ceilingCrossed(agent.info);
   const now = Date.now();
   agent.info.state = terminal ? 'finished' : 'sleeping';
@@ -3807,6 +4514,7 @@ export interface WorkerRevival {
   runId: string;
   text: string;
   messageIds: string[];
+  assignmentId?: string;
 }
 
 let reviveRequest: ((revivals: WorkerRevival[]) => void) | null = null;
@@ -3819,7 +4527,7 @@ let reviveRequest: ((revivals: WorkerRevival[]) => void) | null = null;
  */
 export function onReviveRequest(handler: (revivals: WorkerRevival[]) => void): () => void {
   reviveRequest = handler;
-  const owed = pendingWorkerRevivals();
+  const owed = pendingWorkerRevivals().filter(row => !workerRevivalRetryPending(row.id, row.conversationId, row.runId));
   if (owed.length > 0) {
     handler(owed);
     logInfo(`multi-agent: ${owed.length} worker chat(s) still owed a revival`);
@@ -3841,7 +4549,8 @@ export function pendingWorkerRevivals(): WorkerRevival[] {
       runId: run.runId,
       primeConversationId: run.primeConversationId,
       text: plan.text,
-      messageIds: plan.messageIds
+      messageIds: plan.messageIds,
+      assignmentId: agent.reportState?.assignmentId
     });
   }
   return out;
@@ -3971,7 +4680,7 @@ type WorkerAssignment = Pick<
  * slot, so the transition into `waking` — which {@link occupiesSlot} counts — happens here,
  * synchronously, before anything touches the browser.
  */
-function beginRevival(agent: Agent, label?: string): WorkerAssignment {
+function beginRevival(agent: Agent, label?: string, taskAssignmentState?: WorkerReportState): WorkerAssignment {
   const previous = {
     label: agent.info.label,
     task: agent.info.task,
@@ -3980,6 +4689,11 @@ function beginRevival(agent: Agent, label?: string): WorkerAssignment {
     silenceRecoveryTurnId: agent.info.silenceRecoveryTurnId,
     silenceRecoveryRequestOriginMax: agent.info.silenceRecoveryRequestOriginMax
   };
+  // A completed assignment gets a new identity on accepted reuse. Ambiguous silence
+  // and same-turn recovery retain the prior identity. A refused wake never rotates it.
+  if (agent.info.result !== null && !agent.info.silenceParked) {
+    agent.stagedAssignmentState = taskAssignmentState ?? newWorkerReportState(agent.reportState?.checkpoint ?? null);
+  }
   // The prime explicitly names new work; an omitted label preserves the existing name.
   // An old report must not masquerade as the result of the waking assignment. Keep that
   // report in the prime's existing inbox/history; status carries only a bounded task preview.
@@ -4036,6 +4750,8 @@ export function stageQueuedWorkerRevivals(ids: readonly string[], runId?: string
       agent.info.state !== 'sleeping' ||
       !agent.info.revivable ||
       !agent.info.conversationId ||
+      agent.stagedReportState || agent.stagedAssignmentState ||
+      (agent.info.result !== null && hasAssignedTask(run.agents.get(PRIME_ID), agent.info.id)) ||
       ceilingCrossed(agent.info)
     ) {
       continue;
@@ -4059,12 +4775,14 @@ export function stageQueuedWorkerRevivals(ids: readonly string[], runId?: string
     commit: () => {
       if (settled) return;
       settled = true;
+      for (const { agent } of reserved) settleWorkerAssignment(agent, true);
       changed('telemetry');
     },
     rollback: () => {
       if (settled) return;
       settled = true;
       for (const { agent, sleptAt, assignment } of reserved) {
+        settleWorkerAssignment(agent, false);
         if (agent.info.state !== 'waking') continue;
         Object.assign(agent.info, assignment);
         returnWakingWorkerToStopped(
@@ -4090,7 +4808,8 @@ export function requestWorkerRevivals(ids: readonly string[], runId?: string): n
   const run = scopedRun(runId);
   if (!run || ids.length === 0) return 0;
   const wanted = new Set(ids);
-  const owed = pendingWorkerRevivals().filter((revival) => revival.runId === run.runId && wanted.has(revival.id));
+  const owed = pendingWorkerRevivals().filter((revival) => revival.runId === run.runId && wanted.has(revival.id) &&
+    !workerRevivalRetryPending(revival.id, revival.conversationId, revival.runId));
   if (owed.length === 0) return 0;
   if (reviveRequest) reviveRequest(owed);
   else logWarn('multi-agent: no browser extension is paired, so sleeping worker chats cannot be reopened');
@@ -4210,8 +4929,6 @@ function returnWakingWorkerToStopped(agent: Agent, sleptAt: number, reason: stri
 
 /** Consecutive failed wakes, with no sign of life from the chat between them, that end a worker. */
 export const WAKE_FAILURES_BEFORE_GIVING_UP = 2;
-/** Failed wakes per worker conversation since that chat last proved alive. Memory-only: a restart forgives one. */
-const consecutiveWakeFailures = new Map<string, number>();
 /**
  * Wakes the app repeats by itself after a page that redeemed the wake and failed before Send
  * (#1086: no message box after choosing the model, or its own draft refused as changed). Those
@@ -4220,7 +4937,88 @@ const consecutiveWakeFailures = new Map<string, number>();
  */
 export const TRANSIENT_WAKE_RETRIES = 2;
 export const TRANSIENT_WAKE_RETRY_MS = 15_000;
-const transientWakeRetries = new Map<string, number>();
+const MAX_FAILED_REVIVAL_COMMANDS = 16;
+const revivalRetryTimers = new WeakMap<Agent, { dueAt: number; runId: string; timer: ReturnType<typeof setTimeout> }>();
+
+function currentRevivalRecovery(agent: Agent): WorkerRevivalRecovery | undefined {
+  const state = agent.revivalRecovery;
+  return state && state.assignmentId === agent.reportState?.assignmentId &&
+    state.conversationId === agent.info.conversationId ? state : undefined;
+}
+
+function clearRevivalBudget(agent: Agent): void {
+  const state = currentRevivalRecovery(agent);
+  if (!state || (!state.strikes && !state.transientRetries && state.retryAt === null)) return;
+  state.strikes = 0;
+  state.transientRetries = 0;
+  state.retryAt = null;
+  // Keep the exact failed-command tombstones through this assignment. A delayed
+  // receipt for an already-accounted command cannot spend the budget again.
+  changed();
+}
+
+export function workerRevivalAssignmentMatches(id: string, conversationId: string, runId: string, assignmentId?: string): boolean {
+  const agent = scopedRun(runId)?.agents.get(id);
+  return Boolean(agent?.info.role === 'worker' && agent.info.conversationId === conversationId &&
+    !agent.stagedAssignmentState && (!assignmentId || agent.reportState?.assignmentId === assignmentId));
+}
+
+export function workerRevivalFailureRecorded(id: string, conversationId: string, runId: string, commandId: string, assignmentId?: string): boolean {
+  const agent = scopedRun(runId)?.agents.get(id);
+  return Boolean(agent && workerRevivalAssignmentMatches(id, conversationId, runId, assignmentId) &&
+    currentRevivalRecovery(agent)?.failedCommands.includes(commandId));
+}
+
+/** Use the existing revival callback/timer, with an absolute deadline restored from the broker.
+ * A real browser failure calls this after its receipt/retirement barrier, not before it. */
+export function resumeWorkerRevivalRetry(id: string, conversationId: string, runId: string): void {
+  const agent = scopedRun(runId)?.agents.get(id);
+  if (!agent || agent.info.state !== 'waking' || agent.info.conversationId !== conversationId) return;
+  const state = currentRevivalRecovery(agent);
+  if (!state || state.retryAt === null) return;
+  const dueAt = state.retryAt;
+  const previous = revivalRetryTimers.get(agent);
+  if (previous?.dueAt === dueAt && previous.runId === runId) return;
+  if (previous) clearTimeout(previous.timer);
+  const timer = setTimeout(() => {
+    const registered = revivalRetryTimers.get(agent);
+    if (registered?.timer !== timer) return;
+    revivalRetryTimers.delete(agent);
+    if (scopedRun(runId)?.agents.get(id) !== agent || agent.info.state !== 'waking' ||
+        currentRevivalRecovery(agent) !== state || state.retryAt !== dueAt) return;
+    // The timer itself is elapsed-time evidence; a backward wall-clock adjustment must
+    // not renew the cooldown indefinitely. Keep all failure receipts/counters.
+    if (Date.now() < dueAt) { state.retryAt = Date.now(); changed(); }
+    requestWorkerRevivals([id], runId);
+  }, Math.max(0, Math.min(TRANSIENT_WAKE_RETRY_MS, dueAt - Date.now())));
+  timer.unref?.();
+  revivalRetryTimers.set(agent, { dueAt, runId, timer });
+}
+
+export function workerRevivalRetryPending(id: string, conversationId: string, runId: string): boolean {
+  const agent = scopedRun(runId)?.agents.get(id);
+  if (!agent || agent.info.conversationId !== conversationId || agent.info.state !== 'waking') return false;
+  const dueAt = currentRevivalRecovery(agent)?.retryAt;
+  if (dueAt == null || dueAt <= Date.now()) return false;
+  resumeWorkerRevivalRetry(id, conversationId, runId);
+  return true;
+}
+
+function parseWorkerRevivalRecovery(raw: unknown, agent: Agent): WorkerRevivalRecovery | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = raw as Partial<WorkerRevivalRecovery>;
+  if (typeof row.assignmentId !== 'string' || row.assignmentId !== agent.reportState?.assignmentId ||
+      typeof row.conversationId !== 'string' || row.conversationId !== agent.info.conversationId ||
+      !Number.isInteger(row.strikes) || row.strikes! < 0 || row.strikes! > WAKE_FAILURES_BEFORE_GIVING_UP ||
+      !Number.isInteger(row.transientRetries) || row.transientRetries! < 0 || row.transientRetries! > TRANSIENT_WAKE_RETRIES ||
+      (row.retryAt !== null && !receiptTimestamp(row.retryAt)) ||
+      !Array.isArray(row.failedCommands) || row.failedCommands.length > MAX_FAILED_REVIVAL_COMMANDS ||
+      row.failedCommands.some(id => typeof id !== 'string' || !id || id.length > 64)) return undefined;
+  return { assignmentId: row.assignmentId, conversationId: row.conversationId,
+    strikes: row.strikes!, transientRetries: row.transientRetries!,
+    retryAt: row.retryAt === null ? null : Math.min(row.retryAt!, Date.now() + TRANSIENT_WAKE_RETRY_MS),
+    failedCommands: [...new Set(row.failedCommands)] };
+}
 
 /**
  * The browser could not wake this worker, so the slot it was holding goes back.
@@ -4230,29 +5028,38 @@ const transientWakeRetries = new Map<string, number>();
  * moment ago — so it returns to `sleeping` and the prime can try again. The prime is told,
  * because it is holding a message it believes was delivered.
  */
-export function failWorkerRevival(id: string, why: string, runId?: string, options: { transient?: boolean } = {}): AgentMessage | null {
+export function failWorkerRevival(id: string, why: string, runId?: string, options: {
+  transient?: boolean; commandId?: string; conversationId?: string; assignmentId?: string
+} = {}): AgentMessage | null {
   const run = scopedRun(runId);
   const agent = run?.agents.get(id);
-  if (!agent || agent.info.state !== 'waking') return null;
-  const chat = agent.info.conversationId ?? id;
-  if (options.transient) {
-    const retries = (transientWakeRetries.get(chat) ?? 0) + 1;
-    if (retries <= TRANSIENT_WAKE_RETRIES) {
-      // Still waking: the slot stays reserved and the prime is not troubled. The same broker
-      // incarnation asks again; a wake that was answered, withdrawn or ended meanwhile is not.
-      transientWakeRetries.set(chat, retries);
-      const forRun = run!.runId;
-      logWarn(`multi-agent: ${id}'s page was not ready (${why}); waking it again in ${TRANSIENT_WAKE_RETRY_MS / 1000} s (${retries}/${TRANSIENT_WAKE_RETRIES})`);
-      const timer = setTimeout(() => {
-        if (scopedRun(forRun)?.agents.get(id) === agent && agent.info.state === 'waking') requestWorkerRevivals([id], forRun);
-      }, TRANSIENT_WAKE_RETRY_MS);
-      timer.unref?.();
-      return null;
-    }
-    transientWakeRetries.delete(chat);
+  if (!run || !agent || agent.info.state !== 'waking' || !agent.info.conversationId ||
+      !agent.reportState || agent.stagedAssignmentState || agent.stagedReportState ||
+      (options.conversationId !== undefined && options.conversationId !== agent.info.conversationId) ||
+      (options.assignmentId !== undefined && options.assignmentId !== agent.reportState.assignmentId)) return null;
+  const chat = agent.info.conversationId;
+  const state = currentRevivalRecovery(agent) ?? {
+    assignmentId: agent.reportState.assignmentId, conversationId: chat, strikes: 0,
+    transientRetries: 0, retryAt: null, failedCommands: []
+  };
+  if (options.commandId !== undefined) {
+    if (!options.commandId || options.commandId.length > 64 || state.failedCommands.includes(options.commandId)) return null;
+    state.failedCommands = [...state.failedCommands, options.commandId].slice(-MAX_FAILED_REVIVAL_COMMANDS);
   }
-  const strikes = (consecutiveWakeFailures.get(chat) ?? 0) + 1;
-  consecutiveWakeFailures.set(chat, strikes);
+  agent.revivalRecovery = state;
+  if (options.transient && state.transientRetries < TRANSIENT_WAKE_RETRIES) {
+    state.transientRetries += 1;
+    state.retryAt = Date.now() + TRANSIENT_WAKE_RETRY_MS;
+    logWarn(`multi-agent: ${id}'s page was not ready (${why}); retry after ${TRANSIENT_WAKE_RETRY_MS / 1000} s (${state.transientRetries}/${TRANSIENT_WAKE_RETRIES})`);
+    changed();
+    // Direct callers without a browser command have no receipt barrier to await.
+    if (!options.commandId) resumeWorkerRevivalRetry(id, chat, run.runId);
+    return null;
+  }
+  state.transientRetries = 0;
+  state.retryAt = null;
+  state.strikes = Math.min(WAKE_FAILURES_BEFORE_GIVING_UP, state.strikes + 1);
+  const strikes = state.strikes;
   if (strikes >= WAKE_FAILURES_BEFORE_GIVING_UP && !ceilingCrossed(agent.info)) {
     // The second failed wake with nothing heard from the chat in between is the verdict on the
     // chat, not on the browser. On 2026-09-03 worker-7's ChatGPT conversation answered every
@@ -4269,7 +5076,6 @@ export function failWorkerRevival(id: string, why: string, runId?: string, optio
       { revivable: true }, run?.runId
     );
     if (failed) {
-      consecutiveWakeFailures.delete(chat);
       return failed.report;
     }
   }
@@ -4279,7 +5085,6 @@ export function failWorkerRevival(id: string, why: string, runId?: string, optio
     `The browser could not complete its revival: ${why}`
   );
   if (terminal) {
-    consecutiveWakeFailures.delete(chat);
     logWarn(`multi-agent: could not wake ${id}; the chat crossed its context ceiling while revival was in flight`);
     changed();
     return terminal;
@@ -4392,7 +5197,7 @@ function detachPrimeRun(run: Run, conversationId: string): boolean {
   const reusable = [...run.agents.values()].some(
     (agent) => agent.info.role === 'worker' && (occupiesSlot(agent.info.state) || canBeRevived(agent.info))
   );
-  if (!reusable && !pendingPrimeReport) {
+  if (!reusable && !pendingPrimeReport && !hasUnfinishedTaskGraph(prime)) {
     endRun(run, 'the prime conversation was closed and no worker was left to come back to');
     changed();
     return true;
@@ -4506,9 +5311,6 @@ export function noteAgentAlive(
   if (!run || !conversationId) return null;
   const agent = boundAgent(conversationId);
   if (!agent) return null;
-  // Reachability clears a failed browser wake, but does not renew the work deadline.
-  consecutiveWakeFailures.delete(conversationId);
-  transientWakeRetries.delete(conversationId);
   const now = Date.now();
   // Page reports establish attachment, never work. Preserve the work clock even when a
   // closed tab returns, so repeated recovery cannot lease an inactive worker forever.
@@ -4549,6 +5351,7 @@ export function noteAgentAlive(
   // Keeping `detached` preserves the silence-based escape hatch for a turn whose final call is
   // the last thing this app ever sees; a real page observation below is what clears detachment.
   if (agent.info.state === 'detached' && source === 'call') {
+    clearRevivalBudget(agent);
     agent.info.lastSeenAt = workAt;
     return { agentId: agent.info.id, revived: false, report: null };
   }
@@ -4574,10 +5377,12 @@ export function noteAgentAlive(
     agent.info.state === 'waking' &&
     (agent.info.revivable || hasDeliveredRevival);
   if (!ended || (!provedDeliveredWake && agent.info.state !== 'detached' && !agent.info.revivable)) {
+    if (!ended && (source === 'call' || at > (agent.info.lastSeenAt ?? 0))) clearRevivalBudget(agent);
     agent.info.lastSeenAt = workAt;
     return { agentId: agent.info.id, revived: false, report: null };
   }
   const was = agent.info.state;
+  clearRevivalBudget(agent);
   agent.info.state = 'active';
   agent.info.detachedAt = null;
   agent.info.finishedAt = null;
@@ -5217,8 +6022,6 @@ function bindWorkerConversation(agent: Agent, conversationId: string): boolean {
 export function resetSwarm(): void {
   const reason = 'the run was cleared in the app';
   for (const run of [...runs.values()]) endRun(run, reason);
-  consecutiveWakeFailures.clear();
-  transientWakeRetries.clear();
   const retiredAt = Date.now();
   let retiredDormant = false;
   const dormantChats: string[] = [];
@@ -5419,6 +6222,15 @@ interface SerializedAgent {
   info: AgentInfo;
   queue: AgentMessage[];
   externalProject?: ExternalProjectBinding | null;
+  /** Additive v8 worker assignment/report state, accepted in the existing snapshot. */
+  reportState?: WorkerReportState;
+  revivalRecovery?: WorkerRevivalRecovery;
+  replacementOrigin?: WorkerReplacementOrigin;
+  replacementInvalid?: true;
+  /** Additive v8 fields: only the prime entry may contain family receipt metadata or a graph. */
+  acknowledgedReceipts?: AcknowledgedReceipt[];
+  taskGraph?: WorkerTaskGraph;
+  taskGraphInvalid?: true;
 }
 
 interface DormantRunSnapshot {
@@ -5648,6 +6460,15 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
     includeUnpublished
       ? [...activeFinishStages.values()].filter((stage) => !stage.settled && stage.run.agents === agents)
       : [];
+  // Use the same staged finish barrier as the queue removal and prime report. Never
+  // publish these acknowledgments in an ordinary snapshot until the finish commits.
+  let receipts = agents.get(PRIME_ID)?.acknowledgedReceipts ?? [];
+  for (const finish of stagedFinishes) {
+    const ids = new Set(finish.acknowledgedMessageIds);
+    receipts = appendAcknowledgedReceipts(agents, receipts,
+      finish.agent.queue.filter(message => message.ackedAt === null && ids.has(message.id)),
+      finish.acknowledgedAt);
+  }
   return [...agents.values()]
     .filter((agent) => !unpublishedAgents.has(agent) || (includeUnpublished && stagedEligible))
     .map((agent) => {
@@ -5691,7 +6512,24 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
       if (includeUnpublished && agent.info.id === PRIME_ID) {
         queue.push(...stagedFinishes.map((stage) => ({ ...stage.report })));
       }
-      return { info, queue, ...(agent.externalProject !== undefined ? { externalProject: agent.externalProject } : {}) };
+      const reportState = includeUnpublished
+        ? agent.stagedAssignmentState ?? agent.stagedReportState ?? agent.reportState : agent.reportState;
+      const recovery = currentRevivalRecovery(agent);
+      let taskGraph = agent.info.id === PRIME_ID
+        ? (includeUnpublished ? agent.stagedTaskGraph ?? agent.taskGraph : agent.taskGraph) : undefined;
+      if (taskGraph) for (const pendingFinish of stagedFinishes) {
+        taskGraph = taskCompletionProjection(taskGraph, pendingFinish.taskCompletion, pendingFinish.info, pendingFinish.report);
+      }
+      return { info, queue,
+        ...(agent.externalProject !== undefined ? { externalProject: agent.externalProject } : {}),
+        ...(taskGraph ? { taskGraph: structuredClone(taskGraph) } : {}),
+        ...(agent.info.id === PRIME_ID && agent.taskGraphInvalid ? { taskGraphInvalid: true as const } : {}), ...(reportState ? { reportState: copyWorkerReportState(reportState) } : {}),
+        ...(agent.replacementOrigin ? { replacementOrigin: { ...agent.replacementOrigin, project: { ...agent.replacementOrigin.project } } } : {}),
+        ...(agent.replacementInvalid ? { replacementInvalid: true as const } : {}),
+        ...(recovery && recovery.assignmentId === reportState?.assignmentId
+          ? { revivalRecovery: { ...recovery, failedCommands: [...recovery.failedCommands] } } : {}),
+        ...(agent.info.id === PRIME_ID && receipts.length > 0 ?
+        { acknowledgedReceipts: receipts.map(receipt => ({ ...receipt })) } : {}) };
     });
 }
 
@@ -5992,6 +6830,18 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number,
       }))
     };
     if (agent.info.role === 'worker') {
+      const reportState = parseWorkerReportState(entry.reportState);
+      agent.reportState = reportState ?? (entry.reportState === undefined
+        ? legacyWorkerReportState(agent.info) : newWorkerReportState());
+      if (!reportState) repaired = true;
+      agent.replacementOrigin = parseReplacementOrigin(entry.replacementOrigin);
+      if (entry.replacementInvalid === true || (entry.replacementOrigin !== undefined && !agent.replacementOrigin)) {
+        agent.replacementInvalid = true;
+        repaired = true;
+      }
+      agent.revivalRecovery = parseWorkerRevivalRecovery(entry.revivalRecovery, agent);
+      if (entry.revivalRecovery !== undefined && (!agent.revivalRecovery ||
+          entry.revivalRecovery.retryAt !== agent.revivalRecovery.retryAt)) repaired = true;
       if (agent.info.state === 'invited' && agent.info.conversationId) {
         agent.info.state = 'active';
         agent.info.activatedAt ??= savedAt || Date.now();
@@ -6047,6 +6897,22 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number,
       logWarn('multi-agent: refused inconsistent recovered worker project bindings');
     }
   }
+  const prime = agents.get(PRIME_ID);
+  const primeEntry = entries.find(entry => entry?.info?.id === PRIME_ID);
+  const rawReceipts = primeEntry?.acknowledgedReceipts;
+  if (prime && primeEntry?.taskGraph !== undefined) {
+    const graph = parseTaskGraph(primeEntry.taskGraph);
+    if (graph && primeEntry.taskGraphInvalid !== true) prime.taskGraph = graph;
+    else { prime.taskGraphInvalid = true; repaired = true; }
+  } else if (prime && primeEntry?.taskGraphInvalid === true) prime.taskGraphInvalid = true;
+  if (prime && Array.isArray(rawReceipts)) {
+    if (rawReceipts.length > MAX_RECEIPT_HISTORY) repaired = true;
+    prime.acknowledgedReceipts = rawReceipts.slice(-MAX_RECEIPT_HISTORY).flatMap(raw => {
+      const receipt = parseAcknowledgedReceipt(raw, agents);
+      if (!receipt) { repaired = true; return []; }
+      return [receipt];
+    });
+  } else if (rawReceipts !== undefined) repaired = true;
   return { agents, repaired };
 }
 
@@ -6061,8 +6927,6 @@ export function resetAgentsForTests(): void {
   managedWorktreeHistoryPossible = false;
   managedWorktreeCleanupHistory.clear();
   archivedAssignments.clear();
-  consecutiveWakeFailures.clear();
-  transientWakeRetries.clear();
   pageGenerating.clear();
   unpublishedRuns.clear();
   activeSpawnStages.clear();

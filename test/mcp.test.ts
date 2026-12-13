@@ -1299,19 +1299,19 @@ describe('surface boundaries', () => {
   // #1417 again (2.1.41, VM): ChatGPT's approval classifier flagged the earlier imperative wording
   // ("Use status once … before finalizing", "Never poll repeatedly") as "behaviour and completion
   // rules for the classifier". The same guidance is now stated as facts about the tool.
-  it('preserves the existing agents guidance while adding only the cross-prime address parameter', async () => {
+  it('documents worker identity, routing, receipt inspection and reuse within the discovery budget', async () => {
     everything();
     const agentsTool = toolList(await core('tools/list')).find((tool) => tool.name === 'agents')!;
     expect(agentsTool.description).toBe(
-      'Runs workers as separate ChatGPT chats, not ChatGPT’s own in-conversation subagents. Without model/reasoning_effort, saved app defaults apply; they are set only for a user’s explicit request. A suitable sleeping worker is reused with message, not respawned. ' +
-      'message: prime↔worker. Reports arrive with tool results, not by restarting an idle prime. ' +
-      'status: your active, sleeping/revivable and terminal workers, incl. parked families, and pending reports; one call before a final answer collects them. Repeated polling adds nothing. finish: records the report, then normally sleeps.'
+      'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
+      'message: prime↔worker. Reports accompany tool results; one call before a final answer collects them. ' +
+      'status: owned workers and parked families. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. task: JSON text command (omit text to list/help). finish: normally sleeps.'
     );
     expect(agentsTool.inputSchema.properties.run_id.description).toBe(
       'Select your returned worker family when status lists several; never grants another caller’s workers.'
     );
     expect(agentsTool.inputSchema.properties.context.description).toBe(
-      'spawn: shared instructions prepended to every task, e.g. repo, conventions, edit limits and validation.'
+      'spawn: shared repo, edit scope and validation instructions.'
     );
     expect(agentsTool.inputSchema.properties.workers.description).toBe(
       'spawn: fresh workers; status lists sleeping workers that message can revive instead.'
@@ -1320,11 +1320,13 @@ describe('surface boundaries', () => {
       'message: atomic batch for several recipients in one call.'
     );
     expect(agentsTool.inputSchema.properties.to.description).toBe(
-      'message: one recipient; messaging a sleeping worker wakes it.'
+      'message: recipient (wakes sleepers); replace: source worker.'
     );
     expect(agentsTool.inputSchema.properties.result.description).toBe(
       'finish: factual handoff under RESULT / CHANGES / VALIDATION / BLOCKERS.'
     );
+    expect(agentsTool.inputSchema.properties.receipt_id).toMatchObject({ type: 'string', pattern: '^[0-9a-f]{8}$', description: 'receipt: same-family message ID.' });
+    expect(agentsTool.inputSchema.properties.report_id).toMatchObject({ type: 'string', maxLength: 46 });
     const targetRun = agentsTool.inputSchema.properties.target_run_id;
     expect(targetRun.description).toBe(
       'message: existing prime run id; prime-only, no worker/status access.'
@@ -1334,13 +1336,13 @@ describe('surface boundaries', () => {
     // The prime is asked to name every worker: the Sub-agents list shows that name, or a generic "Worker 2".
     expect(worker.properties.label.description).toBe('Name its job in 1-3 words, e.g. "Tests"; shown to the user.');
     expect(worker.properties.task.description).toBe(
-      'This worker\'s job: objective, relevant files, constraints and expected handoff.'
+      'Task objective, files, scope and handoff.'
     );
     expect(worker.properties.model.description).toBe(
-      'Only for a model the user asked for; app settings supply the default. An exact account-observed model id or provider alias. Invalid overrides return observed ids before opening; the browser checks availability before Send.'
+      'User-requested model; app settings default. Observed id/alias; invalid choices list observed ids. Availability checked before Send.'
     );
     expect(worker.properties.reasoning_effort.description).toBe(
-      'Only for an effort the user asked for; app settings supply the default. Selects reasoning only, never a model.'
+      'User-requested reasoning only; app settings default. No model change.'
     );
     const targetRunOverhead = Buffer.byteLength(
       `,"target_run_id":${JSON.stringify(agentsTool.inputSchema.properties.target_run_id)}`,
@@ -1356,6 +1358,7 @@ describe('surface boundaries', () => {
   it('removes the agents tool entirely once multi-agent is switched off', async () => {
     everything();
     expect(toolNames(await core('tools/list'))).toContain('agents');
+    expect(JSON.stringify(toolList(await core('tools/list')).find(tool => tool.name === 'prompt_watch'))).toContain('worker_reports');
 
     // The user switches the feature off and reconnects the connector, which is the one
     // reload the design is allowed to ask for. A fresh endpoint is what that reconnection
@@ -1987,7 +1990,7 @@ describe('capability gating', () => {
     const instructions: string = initialized.body.result.instructions ?? '';
     expect(instructions).toMatch(/Reuse\s+a sleeping worker for related follow-up work before spawning a replacement/);
     expect(instructions).toContain('Only terminal workers whose context is full need replacing');
-    expect(instructions).toContain('Reports arrive only with tool results; they do not restart an idle prime');
+    expect(instructions).toContain('reports arrive only with tool results; they do not restart an idle prime');
     expect(instructions).toContain('do not claim delegated verification is complete before reading its report');
 
     const tools = await core('tools/list');

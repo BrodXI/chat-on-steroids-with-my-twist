@@ -11,6 +11,7 @@ on:
           - checks
           - management-checks
           - management-project-checks
+          - worker-checks
           - browser-extensions
           - windows-installer
         default: checks
@@ -25,7 +26,7 @@ concurrency:
 
 jobs:
   checks:
-    if: inputs.task == 'checks' || inputs.task == 'management-checks' || inputs.task == 'management-project-checks'
+    if: inputs.task == 'checks' || inputs.task == 'management-checks' || inputs.task == 'management-project-checks' || inputs.task == 'worker-checks'
     name: Typecheck and unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -58,6 +59,10 @@ jobs:
         run: |
           npx vitest run --maxWorkers=2 test/cos-management-contract.test.ts test/mcp.test.ts test/projects.test.ts
           npx vitest run --maxWorkers=1 test/bridge.test.ts -t 'app requests to stop one exact active turn'
+
+      - name: Worker broker and MCP regressions
+        if: inputs.task == 'worker-checks'
+        run: npx vitest run --maxWorkers=2 test/agents.test.ts test/swarm.test.ts test/mcp.test.ts test/control-api-workers.test.ts test/prompt-watches.test.ts test/session-input.test.ts test/completion-input-integration.test.ts test/bridge.test.ts
 
   browser-extensions:
     if: inputs.task == 'browser-extensions' || inputs.task == 'windows-installer'

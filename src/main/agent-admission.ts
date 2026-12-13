@@ -101,6 +101,10 @@ export async function spawnAgentWorkers(
     // The Goal step reviewer (#1832) reads the step's uncommitted changes, so it never gets a checkout of its own.
     if (staged.newlyStaged && input.workers.every(worker => worker.reviewer === true)) {
       isolationNotes.push('The reviewer works in the Goal chat\'s own folder, so it sees the step\'s uncommitted changes.');
+    } else if (staged.newlyStaged && input.replacement) {
+      // GitHub-only successor: never consult a stale learned/local cwd or allocate a worktree.
+      if (!admission) throw new Error('REPLACEMENT_ADMISSION_REQUIRED');
+      isolationNotes.push('Remote-only replacement; no local worktree or prior checkout lease is inherited.');
     } else if (staged.newlyStaged && getConfig().multiAgent.autoWorktrees === true) {
       // A selected Local Project is durable even before this prime has made its first
       // file call. Fetch that binding explicitly instead of relying on the cwd cache.
@@ -203,7 +207,7 @@ export async function spawnAgentWorkers(
   for (const lease of admittedLeases) {
     setWorkspaceFor(`agent:${lease.runId}:${lease.agentId}`, lease.workspace);
   }
-  if (admission?.workspace) {
+  if (admission?.workspace && !input.replacement) {
     for (const agentId of staged.newlyStagedWorkerIds) {
       if (!admittedLeases.some(lease => lease.agentId === agentId)) setWorkspaceFor(`agent:${staged.runId}:${agentId}`, admission.workspace);
     }

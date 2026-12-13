@@ -590,3 +590,63 @@ it('persists fallback scope through restart and enqueue, rechecks final authorit
     expect(queued).toHaveLength(1);
   } finally { unmockLegacyWatchAuthority(); }
 });
+
+
+it('coalesces unread worker reports, waits for idle, and fences consumed/cancelled occurrences', async () => {
+  const { watches, deps, queued, inputs } = await setup();
+  const start = 1_700_000_000_000;
+  const familyId = '11111111-1111-4111-8111-111111111111';
+  const a = 'a'.repeat(32), b = 'b'.repeat(32), c = 'c'.repeat(32);
+  let pending = [a, b], activeTurnId: string | null = 'active';
+  deps.session = async id => ({ id, conversationId: 'this-conversation', activeTurnId });
+  deps.workerReports = (chat, family) => chat === 'this-conversation' && family === familyId ? pending : null;
+  const spec = { kind: 'worker_reports' as const, familyId, prompt: 'Inspect worker reports' };
+  const watch = await watches.createPromptWatch(SESSION, spec, start);
+  expect((await watches.createPromptWatch(SESSION, spec, start)).id).toBe(watch.id);
+  await watches.runDuePromptWatches(start, deps);
+  expect(queued).toEqual([]);
+  activeTurnId = null;
+  await watches.runDuePromptWatches(start + 30_000, deps);
+  expect(queued).toHaveLength(1);
+  const first = queued[0]!;
+  expect(first.scheduled).toMatchObject({ workerReports: true });
+  expect(first.scheduled.completionWatch).toBeUndefined();
+  expect(first.mode).toBe('auto');
+  expect(await watches.workerReportOccurrenceState(SESSION, 'this-conversation', watch.id, first.id, deps.workerReports)).toBe('eligible');
+  expect(await watches.workerReportOccurrenceState(OTHER, 'this-conversation', watch.id, first.id, deps.workerReports)).toBe('stale');
+  expect(await watches.workerReportOccurrenceState(SESSION, 'other-conversation', watch.id, first.id, deps.workerReports)).toBe('hold');
+  inputs[0] = { id: first.id, state: 'sent', deliveryProof: 'sent' };
+  await watches.runDuePromptWatches(start + 90_000, deps);
+  expect(queued).toHaveLength(1);
+  pending = [c];
+  expect(await watches.workerReportOccurrenceState(SESSION, 'this-conversation', watch.id, first.id, deps.workerReports)).toBe('stale');
+  await watches.runDuePromptWatches(start + 90_001, deps);
+  expect(queued).toHaveLength(2);
+  const second = queued[1]!;
+  expect(second.id).not.toBe(first.id);
+  expect((await watches.pendingCompletionOccurrences()).size).toBe(0);
+  await watches.cancelPromptWatch(SESSION, watch.id);
+  expect(await watches.workerReportOccurrenceState(SESSION, 'this-conversation', watch.id, second.id, deps.workerReports)).toBe('stale');
+});
+
+it('recovers the identical worker notification after an uncertain enqueue and restart', async () => {
+  const { watches, deps, queued, inputs } = await setup();
+  const start = 1_700_000_000_000;
+  const familyId = '22222222-2222-4222-8222-222222222222';
+  deps.workerReports = () => ['d'.repeat(32)];
+  const watch = await watches.createPromptWatch(SESSION, { kind: 'worker_reports', familyId, prompt: 'Worker report' }, start);
+  const enqueue = deps.enqueue;
+  deps.enqueue = async row => { await enqueue(row); throw new Error('lost response'); };
+  await watches.runDuePromptWatches(start, deps);
+  expect(queued).toHaveLength(1);
+  expect(await watches.workerReportOccurrenceState(SESSION, 'this-conversation', watch.id, queued[0]!.id, deps.workerReports)).toBe('eligible');
+  vi.resetModules();
+  (await import('../src/main/durable.js')).initDurableStore(dir);
+  const restarted = await import('../src/main/prompt-watches.js');
+  deps.enqueue = vi.fn(async () => { throw new Error('duplicate enqueue'); });
+  await restarted.runDuePromptWatches(start + 60_000, deps);
+  expect(deps.enqueue).not.toHaveBeenCalled();
+  inputs[0] = { id: queued[0]!.id, state: 'sent', deliveryProof: 'sent' };
+  await restarted.runDuePromptWatches(start + 120_000, deps);
+  expect(deps.enqueue).not.toHaveBeenCalled();
+});
