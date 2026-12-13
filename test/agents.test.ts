@@ -14,6 +14,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Caller } from '../src/main/agents.js';
+import { parseTaskCommand, type TaskCommand } from '../src/main/worker-task-graph.js';
 import type { ToolContext } from '../src/main/mcp/kernel.js';
 import * as chatModels from '../src/main/chat-models.js';
 
@@ -116,6 +117,8 @@ const {
   agentMessageReceipt,
   stageWorkerReport,
   workerReportStatus,
+  stageTaskCommand,
+  taskGraphView,
   planWorkerReplacement,
   workerReplacementProjectForCaller,
   workerReportAcceptancePending,
@@ -244,6 +247,138 @@ function startWorker(id: string, conversationId = `c-${id}`): { caller: Caller }
 function fillContext(conversationId: string): void {
   noteAgentContextTokens(conversationId, WORKER_CONTEXT_CEILING_TOKENS);
 }
+
+
+describe('durable logical worker task graph', () => {
+  const command = (raw: unknown) => parseTaskCommand(JSON.stringify(raw)) as Exclude<TaskCommand, { op: 'list' | 'inspect' }>;
+  const define = (revision: number, id: string, prerequisites: string[] = [], priority = 0) =>
+    command({ op: 'define', revision, id, objective: 'work ' + id, criteria: 'evidence for ' + id, prerequisites, priority });
+  const apply = (raw: unknown) => {
+    const stage = stageTaskCommand(prime, command(raw));
+    expect(stage.commit()).toBe(true);
+  };
+  const add = (revision: number, id: string, prerequisites: string[] = [], priority = 0) => {
+    expect(stageTaskCommand(prime, define(revision, id, prerequisites, priority)).commit()).toBe(true);
+  };
+
+  it('keeps dependencies, cancellation and stale revisions scoped to the exact family across parked restart', () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    add(0, 'a', [], 3);
+    add(1, 'b', ['a'], 9);
+    add(2, 'c', [], 1);
+    expect(taskGraphView(prime)).toMatchObject({ revision: 3, ready: ['a', 'c'],
+      tasks: expect.arrayContaining([expect.objectContaining({ id:'b', state:'blocked' })]) });
+    expect(() => stageTaskCommand(prime, command({ op:'depends', revision:3, id:'a', prerequisites:['b'] }))).toThrow(/cycle/);
+    expect(() => stageTaskCommand(prime, command({ op:'pause', revision:2, id:'a' }))).toThrow(/STALE_REVISION/);
+    expect(() => taskGraphView(worker.caller)).toThrow(/owning prime/);
+    expect(() => taskGraphView({ conversationId:'foreign-prime' })).toThrow(/owning prime/);
+    apply({ op:'pause', revision:3, id:'a' });
+    expect(taskGraphView(prime).ready).toEqual(['c']);
+    apply({ op:'cancel', revision:4, id:'a' });
+    expect(() => stageTaskCommand(prime, command({ op:'resume', revision:5, id:'a' }))).toThrow(/cancelled tasks/);
+    expect(() => stageTaskCommand(prime, define(5,'a'))).toThrow(/duplicate id/);
+    finishAgent(worker.caller, 'unrelated bootstrap completed');
+    releaseQuiescentRun({ allowPendingReports: true });
+    const snapshot = snapshotSwarm()!;
+    expect(snapshot.dormantRuns).toHaveLength(1);
+    snapshot.dormantRuns![0]!.parkedAt = Date.now() - 9 * 24 * 60 * 60_000;
+    resetAgentsForTests();
+    restoreSwarm(snapshot);
+    expect(taskGraphView(prime)).toMatchObject({ revision:5, ready:['c'],
+      tasks: expect.arrayContaining([expect.objectContaining({ id:'a', state:'cancelled' }),
+        expect.objectContaining({ id:'b', state:'blocked' })]) });
+  });
+
+  it('stages graph, new worker assignment and original queue receipt together, then accepts finish only as review evidence', async () => {
+    startSwarm(2);
+    const worker = startWorker('worker-1');
+    startWorker('worker-2');
+    finishAgent(worker.caller, 'previous assignment done');
+    const old = workerReportStatus(prime).find(row => row.worker_id === 'worker-1')!.assignment_id;
+    add(0,'build', [], 5);
+    add(1,'review',['build'], 9);
+    const snapshots: Array<ReturnType<typeof snapshotSwarm>> = [];
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    const request = command({ op:'assign', revision:2, worker:'worker-1' });
+    const refused = stageTaskCommand(prime, request);
+    expect(taskGraphView(prime).ready).toEqual(['build']);
+    expect(snapshotSwarm()!.agents.find(row => row.info.id === 'worker-1')?.queue).toEqual([]);
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const rejectedProjection = snapshots.at(-1)!;
+    const rejectedTask = rejectedProjection.agents.find(row => row.info.id === PRIME_ID)!.taskGraph!.tasks[0]!;
+    expect(rejectedTask.assignment).toMatchObject({ workerId:'worker-1', messageId:refused.messages[0]!.id });
+    expect(rejectedProjection.agents.find(row => row.info.id === 'worker-1')?.reportState?.assignmentId).toBe(rejectedTask.assignment!.assignmentId);
+    refused.rollback();
+    expect(taskGraphView(prime).revision).toBe(2);
+    expect(workerReportStatus(prime).find(row => row.worker_id === 'worker-1')?.assignment_id).toBe(old);
+
+    const accepted = stageTaskCommand(prime, request);
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const committed = snapshots.at(-1)!;
+    const assignment = committed.agents.find(row => row.info.id === PRIME_ID)!.taskGraph!.tasks[0]!.assignment!;
+    // A crash after durable acceptance and before the response must restore one exact assignment.
+    resetAgentsForTests();
+    restoreSwarm(committed);
+    onSwarmPersistNow(async snapshot => { snapshots.push(snapshot); });
+    expect(taskGraphView(prime, 'build')).toMatchObject({ revision:3, task:{ state:'assigned', assignment } });
+    expect(assignment.assignmentId).not.toBe(old);
+    expect(assignment.messageId).toBe(accepted.messages[0]!.id);
+    expect(() => stageTaskCommand(prime, request)).toThrow(/STALE_REVISION/);
+    expect(() => stageTaskCommand(prime, command({ op:'cancel', revision:3, id:'build' }))).toThrow(/unassigned/);
+    const revival = pendingWorkerRevivals().find(row => row.id === 'worker-1')!;
+    expect(revival.messageIds).toEqual([assignment.messageId]);
+    expect(noteWorkerRevived('worker-1','c-worker-1',revival.messageIds)).toBe(true);
+    noteAgentAlive('c-worker-1','call');
+    const finish = stageFinishAgent(worker.caller, 'build completed; exact tests attached');
+    expect(taskGraphView(prime, 'build')).toMatchObject({ task:{ state:'assigned' } });
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    const finishSnapshot = snapshots.at(-1)!;
+    expect(finishSnapshot.agents.find(row => row.info.id === PRIME_ID)?.taskGraph?.tasks[0]).toMatchObject({
+      state:'reviewing', completion:{ reportId:finish.report!.id, text:'build completed; exact tests attached' }
+    });
+    finish.rollback();
+    expect(taskGraphView(prime, 'build')).toMatchObject({ task:{ state:'assigned' } });
+    const retry = stageFinishAgent(worker.caller, 'build completed; exact tests attached');
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    retry.commit();
+    expect(taskGraphView(prime)).toMatchObject({ revision:4, ready:[] });
+    apply({ op:'verify', revision:4, id:'build', evidence:'prime checked the exact commit and run' });
+    expect(taskGraphView(prime)).toMatchObject({ revision:5, ready:['review'] });
+    expect(taskGraphView(prime, 'build')).toMatchObject({ task:{ state:'verified',
+      assignment, completion:{ reportId:retry.report!.id }, evidence:'prime checked the exact commit and run' } });
+  });
+
+  it('does not certify an unoffered assignment or rotate it into unrelated work', () => {
+    startSwarm(2);
+    const worker = startWorker('worker-1');
+    startWorker('worker-2');
+    finishAgent(worker.caller, 'old result');
+    add(0,'unfinished');
+    const stage = stageTaskCommand(prime, command({ op:'assign', revision:1, worker:'worker-1' }));
+    expect(stage.commit()).toBe(true);
+    // Simulate a proven late call from the old turn before the queued task was offered.
+    noteAgentAlive('c-worker-1','call');
+    finishAgent(worker.caller, 'old turn ended');
+    expect(taskGraphView(prime,'unfinished')).toMatchObject({ revision:2, task:{ state:'assigned', completion:null } });
+    expect(() => stageMessages(prime,[{to:'worker-1',text:'unrelated new work'}])).toThrow(/reconcile the previous logical assignment/);
+    expect(stageQueuedWorkerRevivals(['worker-1']).waking).toEqual([]);
+  });
+
+  it('fails closed on a malformed restored graph without disabling ordinary family identity', () => {
+    startSwarm(1);
+    startWorker('worker-1');
+    add(0,'a');
+    const snapshot = snapshotSwarm()!;
+    const row = snapshot.activeRuns![0]!.agents.find(agent => agent.info.id === PRIME_ID)!;
+    row.taskGraph!.tasks[0]!.prerequisites = ['a'];
+    resetAgentsForTests();
+    restoreSwarm(snapshot);
+    expect(() => taskGraphView(prime)).toThrow(/invalid retained task graph/);
+    expect(statusForCaller(prime).self?.id).toBe(PRIME_ID);
+    expect(snapshotSwarm()!.agents.find(agent => agent.info.id === PRIME_ID)?.taskGraphInvalid).toBe(true);
+  });
+});
 
 describe('exact worker prime provenance', () => {
   it('keeps the same exact prime through active, sleeping and dormant worker states', () => {
@@ -3993,6 +4128,27 @@ describe('through the MCP endpoint', () => {
     ]);
     return (await pending).result?.structuredContent ?? {};
   };
+
+
+  it('accepts only exact-prime task graph changes over MCP and rolls back rejected durability', async () => {
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    const text = JSON.stringify({ op:'define', revision:0, id:'a', objective:'audit a', criteria:'exact evidence' });
+    expect(await asChat('c-worker-1','task',{ text })).toMatch(/owning prime/);
+    expect(await structuredAsChat(PRIME_CHAT,'task')).toMatchObject({ action:'task', revision:0, ready:[] });
+    let reject = true;
+    onSwarmPersistNow(async () => { if (reject) { reject = false; throw new Error('graph disk failure'); } });
+    expect(await asChat(PRIME_CHAT,'task',{ text })).toMatch(/Task graph acceptance failed|graph disk failure/i);
+    expect(taskGraphView(prime).revision).toBe(0);
+    expect(await structuredAsChat(PRIME_CHAT,'task',{ text })).toMatchObject({ action:'task', revision:1, ready:['a'] });
+    expect(await asChat(PRIME_CHAT,'task',{ text })).toMatch(/STALE_REVISION/);
+    finishAgent(worker.caller,'previous task done');
+    const assigned = await structuredAsChat(PRIME_CHAT,'task',{ text:JSON.stringify({ op:'assign', revision:1, worker:'worker-1' }) });
+    expect(assigned).toMatchObject({ action:'task', revision:2, ready:[],
+      queued:[{ to:'worker-1', message_id:expect.stringMatching(/^[0-9a-f]{8}$/) }] });
+    expect(taskGraphView(prime,'a')).toMatchObject({ task:{ state:'assigned' } });
+    expect(await asChat(PRIME_CHAT,'task',{ text:JSON.stringify({ op:'cancel', revision:2, id:'a' }) })).toMatch(/unassigned/);
+  });
 
   it('accepts structured worker reports through MCP, rejects invalid fields and deduplicates a lost response', async () => {
     startSwarm(1);

@@ -48,6 +48,7 @@ import { SandboxError, isAbsoluteVirtualPath, isNativeWindowsPath, resolvePath, 
 import { currentWorkspace, primeWorkspace } from '../workspace.js';
 import { getSessionProject } from '../projects.js';
 import { acceptAgentMutation, measureSleepingWorkers, spawnAgentWorkers } from '../agent-admission.js';
+import { parseTaskCommand } from '../worker-task-graph.js';
 import { checkpointBeforePatch } from '../checkpoints/index.js';
 import type { Capabilities, Root } from '../../shared/types.js';
 import { commandHasSameArguments, evaluateCommandAllowlist } from '../../shared/command-allowlist.js';
@@ -138,6 +139,9 @@ import {
   agentMessageReceipt,
   stageWorkerReport,
   planWorkerReplacement,
+  planTaskDispatch,
+  stageTaskCommand,
+  taskGraphView,
   workerReportStatus,
   stageFinishAgent,
   stageMessages,
@@ -1291,9 +1295,9 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
       description:
         'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
         'message: prime↔worker. Reports accompany tool results; default: no prime wake. ' +
-        'status: owned active, sleeping and terminal workers, parked families and pending reports; one call before a final answer collects them. Repeated polling adds nothing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. finish: normally sleeps.',
+        'status: owned workers, parked families, pending reports; check once before finalizing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. task: JSON text command (omit text to list/help). finish: normally sleeps.',
       inputSchema: z.object({
-        action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt', 'report', 'checkpoint', 'blocker', 'replace']).describe('Action.'),
+        action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt', 'report', 'checkpoint', 'blocker', 'replace', 'task']).describe('Action.'),
         receipt_id: z.string().regex(/^[0-9a-f]{8}$/).optional().describe('receipt: same-family message ID.'),
         report_id: z.string().max(46).optional().describe('Report ID; replace: exact checkpoint ID.'),
         run_id: z.string().uuid().optional().describe('Select your returned worker family when status lists several; never grants another caller’s workers.'),
@@ -1362,7 +1366,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
           .max(36)
           .optional()
           .describe('message: existing prime run id; prime-only, no worker/status access.'),
-        text: z.string().min(1).max(4000).optional().describe('message/report text; replace: remaining work.'),
+        text: z.string().min(1).max(4000).optional().describe('message/report text; replace: remaining work; task: JSON command.'),
         result: z
           .string()
           .min(1)
@@ -1382,11 +1386,12 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
         }
         const reporting = input.action === 'report' || input.action === 'checkpoint' || input.action === 'blocker';
         const replacing = input.action === 'replace';
+        const tasking = input.action === 'task';
         if (input.action !== 'message') {
           reject('messages', 'messages is only valid with action=message');
           if (!replacing) reject('to', 'to is only valid with action=message or replace');
           reject('target_run_id', 'target_run_id is only valid with action=message');
-          if (!reporting && !replacing) reject('text', 'text is only valid with message/report/checkpoint/blocker/replace');
+          if (!reporting && !replacing && !tasking) reject('text', 'text is only valid with message/report/checkpoint/blocker/replace/task');
         }
         if (!reporting && !replacing) reject('report_id', 'report_id is only valid with report/checkpoint/blocker/replace');
         else if (!input.report_id || !input.text || (replacing && !input.to)) ctx.addIssue({ code: 'custom', path: ['report_id'], message: 'report/checkpoint/blocker requires report_id and text; replace also requires to' });
@@ -1406,6 +1411,44 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
       const startedAt = currentCall()?.startedAt ?? Date.now();
       return guard('agents', async () => {
         if (!reg.agentToolsLive) return reg.featureDisabled('Multi-agent mode', 'Multi-agent mode (experimental)');
+
+
+        if (input.action === 'task') {
+          const caller = await callerNow(startedAt, { runId: input.run_id, member: true });
+          const command = parseTaskCommand(input.text);
+          if (command.op === 'list' || command.op === 'inspect') {
+            const graph = taskGraphView(caller, command.op === 'inspect' ? command.id : undefined);
+            return { content: [{ type: 'text' as const, text: JSON.stringify(graph) }],
+              structuredContent: { action: 'task', ...graph } };
+          }
+          if (reg.ctx.readOnly || getConfig().readOnly) return fail('READ_ONLY: task graph changes require write permission.');
+          if (command.op === 'assign') {
+            await measureSleepingWorkers(caller);
+            const plan = planTaskDispatch(caller, command);
+            const priorAssignment = plan.worker.reportState?.assignmentId;
+            if (getConfig().ui.sendCheckUrl) {
+              const source = caller.conversationId ? await findSessionByConversation(caller.conversationId, { requireUnique: true }) : null;
+              const id = createHash('sha256').update(`${caller.conversationId}:${command.worker}:${plan.text}`).digest('hex').slice(0, 32);
+              const verdict = await checkAutomaticSend({ kind: 'worker-message', id, attempt: 1, text: plan.text,
+                chat: { session: source?.id ?? null, project: source?.projectId ?? null, worker: command.worker } });
+              if (!verdict.allowed) return fail('TASK_GRAPH: the person\'s send check did not allow this assignment; nothing was queued.');
+              const current = planTaskDispatch(caller, command);
+              if (current.worker !== plan.worker || current.graph !== plan.graph || current.text !== plan.text ||
+                  current.worker.reportState?.assignmentId !== priorAssignment)
+                return fail('TASK_GRAPH: worker or task changed during send check; retry after inspecting the graph.');
+            }
+          }
+          if (reg.ctx.readOnly || getConfig().readOnly || !getConfig().multiAgent.enabled)
+            return fail('TASK_GRAPH: current permission or worker policy changed.');
+          const staged = stageTaskCommand(caller, command);
+          await acceptAgentMutation(staged, 'Task graph acceptance failed; inspect the retained revision before retrying.');
+          if (currentCall()) currentCall()!.caller.runId = staged.runId;
+          if (staged.waking.length) requestWorkerRevivals(staged.waking, staged.runId);
+          for (const message of staged.messages) await recordAgentMessage(message, 'sent', caller.conversationId);
+          const graph = taskGraphView({ ...caller, runId: staged.runId });
+          return { content: [{ type: 'text' as const, text: JSON.stringify(graph) }],
+            structuredContent: { action: 'task', ...graph, queued: staged.messages.map(message => ({ to: message.to, message_id: message.id })) } };
+        }
 
         if (input.action === 'replace') {
           if (reg.ctx.readOnly || getConfig().readOnly) return fail('READ_ONLY: replacement requires write permission.');
