@@ -4105,10 +4105,25 @@ export async function reopenSession(id: string, pageObservedAt?: number): Promis
   });
 }
 
-export async function renameSession(id: string, title: string, source: SessionSummary['titleSource'] = 'manual', conversationId?: string): Promise<void> {
+export async function renameSession(id: string, title: string, source: SessionSummary['titleSource'] = 'manual', conversationId?: string,
+  authorize?: (summary: Readonly<SessionSummary>) => Promise<void>): Promise<void> {
   const entry = await ensureOpen(id);
   await enqueueSessionOperation(entry, 'rename', async () => {
-    if (source !== 'manual' && entry.summary.titleSource === 'manual') {
+    if (source === 'manual') {
+      if (conversationId !== undefined && entry.summary.conversationId !== conversationId) throw new Error('conversation_changed');
+      await authorize?.(entry.summary);
+      if (entry.summary.title === title.slice(0, 120) && entry.summary.titleSource === source) return;
+      const staged: SessionSummary = { ...entry.summary, title: title.slice(0, 120), titleSource: source };
+      if (entry.summary.titleSource !== 'manual') staged.autoTitle = {
+        title: entry.summary.title, source: entry.summary.titleSource === 'provider' ? 'provider' : 'fallback'
+      };
+      // A failed write never changes the live title or its automatic-title baseline.
+      await writeSummary(staged, entry.historySeq);
+      entry.summary = staged; publishCachedSummary(staged, false); entry.metaDirty = false;
+      return;
+    }
+    if (authorize) throw new Error('Scoped rename requires a manual local title');
+    if (entry.summary.titleSource === 'manual') {
       // The user's name stays; ChatGPT's newer title is kept for when the name is cleared.
       // The same rules as an unnamed chat: worker and helper chats keep their origin's title, a
       // chat this app opened is named by its request, and a project page title is never a name.
@@ -4123,15 +4138,10 @@ export async function renameSession(id: string, title: string, source: SessionSu
       await writeMeta(entry);
       return;
     }
-    if (source === 'manual' && entry.summary.titleSource !== 'manual') {
-      entry.summary.autoTitle = { title: entry.summary.title, source: entry.summary.titleSource === 'provider' ? 'provider' : 'fallback' };
-    }
-    if (source !== 'manual') {
-      if (conversationId && entry.summary.conversationId !== conversationId) return;
-      if (!automaticTitle(entry.summary, firstTitleMessage(entry.messages.values(), entry.summary.origin?.branchOf))) return;
-      if (source === 'fallback' && entry.summary.titleSource === 'provider') return;
-      if (source === 'provider' && (providerTitleIgnored(entry.summary) || projectPageTitle(title))) return;
-    }
+    if (conversationId && entry.summary.conversationId !== conversationId) return;
+    if (!automaticTitle(entry.summary, firstTitleMessage(entry.messages.values(), entry.summary.origin?.branchOf))) return;
+    if (source === 'fallback' && entry.summary.titleSource === 'provider') return;
+    if (source === 'provider' && (providerTitleIgnored(entry.summary) || projectPageTitle(title))) return;
     if (entry.summary.title === title.slice(0, 120) && entry.summary.titleSource === source) return;
     entry.summary.title = title.slice(0, 120);
     entry.summary.titleSource = source;

@@ -21282,6 +21282,18 @@ describe('app requests to stop one exact active turn', () => {
     expect(result.status).toBe(200);
     return result.body.sessionId as string;
   }
+  it('rejects a Stop addressed to an obsolete conversation before touching the current turn', async () => {
+    const { stopSessionTurn, setSessionAutomation, sessionControlsFor } = await import('../src/main/bridge.js');
+    const conversationId = 'e7777777-aaaa-4bbb-8ccc-111111111111';
+    const sessionId = await active(conversationId);
+    await setSessionAutomation(sessionId, 'loop');
+    await expect(stopSessionTurn(sessionId, 'stop-turn-one', { expectedConversationId: 'old-conversation' })).rejects.toThrow('conversation_changed');
+    expect(await sessionControlsFor(sessionId)).toMatchObject({ automation: 'loop', stopPending: false });
+    expect((await request('GET', '/status')).body.stopTurns).toEqual([]);
+    await expect(stopSessionTurn(sessionId, 'stop-turn-one', { expectedConversationId: conversationId,
+      authorize: async () => { throw new Error('authority changed'); } })).rejects.toThrow('authority changed');
+    expect(await sessionControlsFor(sessionId)).toMatchObject({ automation: 'loop', stopPending: false });
+  });
   it('preserves the original question and turn for pending Stop adoption within one absolute deadline', async () => {
     const { stopSessionTurn, STOP_COMMAND_TIMEOUT_MS } = await import('../src/main/bridge.js');
     const conversationId = 'e6666666-aaaa-4bbb-8ccc-111111111111';

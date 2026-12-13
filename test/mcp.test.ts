@@ -1076,6 +1076,151 @@ describe('surface boundaries', () => {
     for (const name of surfaceDefinition('desktop').tools.filter(name => name !== 'exec')) expect(names, name).not.toContain(name);
   });
 
+  it('scopes CoS live chat, input metadata and model reads to the opted-in ordinary caller', async () => {
+    everything();
+    const config = getConfig();
+    const oldOptIn = config.mcp.manageCos, oldRecord = config.sessions.record;
+    const source = await createSession({ conversationId: 'cos-inspect-live-own' });
+    const other = await createSession({ conversationId: 'cos-inspect-live-other' });
+    let sequence = 0;
+    const inspect = async (arguments_: Record<string, unknown>) => {
+      const requestId = 'cos-inspect-live-request-' + (++sequence);
+      observeRequestCorrelation({ requestId, conversationId: source.conversationId!, sessionId: source.id,
+        messageId: 'message-' + requestId, tool: 'cos_inspect', observedAt: Date.now() });
+      return { body: decode(await rawPost(endpoint.urls.core, JSON.stringify({
+        jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'cos_inspect', arguments: arguments_ }
+      }), { 'x-request-id': requestId })) };
+    };
+    try {
+      config.sessions.record = true;
+      config.mcp.manageCos = true;
+      const live = await inspect({ action: 'chat_live', sessionId: source.id });
+      expect(failed(live)).toBe(false);
+      expect(JSON.parse(textOf(live))).toMatchObject({ session: { id: source.id, conversationId: source.conversationId } });
+      const inputs = await inspect({ action: 'chat_inputs', sessionId: source.id });
+      expect(failed(inputs)).toBe(false);
+      expect(JSON.parse(textOf(inputs))).toEqual({ total: 0, inputs: [] });
+      const health = await inspect({ action: 'health' });
+      expect(failed(health)).toBe(false);
+      expect(JSON.parse(textOf(health))).toMatchObject({ version: (await import('../src/main/version.js')).APP_VERSION, browser: { paired: expect.any(Boolean) }, connection: { state: expect.any(String) } });
+      expect(JSON.parse(textOf(health)).browser).not.toHaveProperty('port');
+      const models = await inspect({ action: 'models' });
+      expect(failed(models)).toBe(false);
+      expect(JSON.parse(textOf(models))).toMatchObject({ models: expect.any(Array) });
+      // An ungrouped chat is self-only, even when another ordinary recording exists.
+      expect(failed(await inspect({ action: 'chat_live', sessionId: other.id }))).toBe(true);
+      expect(failed(await inspect({ action: 'chat_inputs', sessionId: other.id }))).toBe(true);
+      config.mcp.manageCos = false;
+      expect(failed(await inspect({ action: 'models' }))).toBe(true);
+    } finally {
+      config.mcp.manageCos = oldOptIn;
+      config.sessions.record = oldRecord;
+    }
+  });
+
+  it('searches redacted authored history and changes only the exact local chat title through management MCP', async () => {
+    everything();
+    const config = getConfig(), oldOptIn = config.mcp.manageCos, oldRecord = config.sessions.record;
+    const oldReadOnly = config.readOnly, oldControl = config.controlApi;
+    const { appendEvent, getSession } = await import('../src/main/session/store.js');
+    const source = await createSession({ title: 'Release review', conversationId: 'cos-metadata-own' });
+    const other = await createSession({ title: 'Outside review', conversationId: 'cos-metadata-other' });
+    const body = 'Release evidence Authorization: Bearer ghp_' + 'a'.repeat(36);
+    await appendEvent(source.id, { kind: 'user_message', time: Date.now(), source: 'extension',
+      messageId: 'metadata-question', message: { text: body, chars: body.length, truncated: false } });
+    let sequence = 0;
+    const call = async (tool: string, arguments_: Record<string, unknown>) => {
+      const requestId = 'cos-metadata-request-' + (++sequence);
+      observeRequestCorrelation({ requestId, conversationId: source.conversationId!, sessionId: source.id,
+        messageId: 'message-' + requestId, tool, observedAt: Date.now() });
+      return { body: decode(await rawPost(endpoint.urls.core, JSON.stringify({
+        jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: tool, arguments: arguments_ }
+      }), { 'x-request-id': requestId })) };
+    };
+    try {
+      config.mcp.manageCos = true; config.sessions.record = true; config.readOnly = false;
+      config.controlApi = { enabled: true, allowActions: true };
+      const find = await call('cos_inspect', { action: 'chat_find', sessionId: source.id, query: 'release evidence' });
+      expect(failed(find), textOf(find)).toBe(false);
+      expect(JSON.parse(textOf(find))).toMatchObject({ matches: [{ kind: 'user_message', messageId: 'metadata-question' }], nextFrom: null });
+      expect(textOf(find)).not.toContain('ghp_' + 'a'.repeat(36));
+      const hidden = await call('cos_inspect', { action: 'chat_find', sessionId: source.id, query: 'ghp_' + 'a'.repeat(36) });
+      expect(JSON.parse(textOf(hidden)).matches).toEqual([]);
+      const titles = await call('cos_inspect', { action: 'chats', query: 'release' });
+      expect(JSON.parse(textOf(titles)).sessions.map((row: { id: string }) => row.id)).toEqual([source.id]);
+      expect(failed(await call('cos_inspect', { action: 'chat_find', sessionId: other.id, query: 'review' }))).toBe(true);
+      const rename = { action: 'chat_rename', sessionId: source.id, conversationId: source.conversationId, title: 'Verified release review' };
+      expect(failed(await call('cos_manage', { ...rename, conversationId: 'old-conversation' }))).toBe(true);
+      expect(failed(await call('cos_manage', { ...rename, sessionId: other.id, conversationId: other.conversationId }))).toBe(true);
+      config.controlApi.allowActions = false;
+      expect(failed(await call('cos_manage', rename))).toBe(true);
+      config.controlApi.allowActions = true;
+      const changed = await call('cos_manage', rename);
+      expect(failed(changed), textOf(changed)).toBe(false);
+      expect(await getSession(source.id)).toMatchObject({ title: rename.title, titleSource: 'manual' });
+      expect(await getSession(other.id)).toMatchObject({ title: 'Outside review' });
+      expect(failed(await call('cos_manage', { action: 'chat_stop', sessionId: source.id, conversationId: source.conversationId, turnId: 'other-turn' }))).toBe(true);
+    } finally {
+      config.mcp.manageCos = oldOptIn; config.sessions.record = oldRecord;
+      config.readOnly = oldReadOnly; config.controlApi = oldControl;
+    }
+  });
+
+  it('cancels only an exact scoped and provably unsent input through management MCP', async () => {
+    everything();
+    const config = getConfig(), oldOptIn = config.mcp.manageCos, oldRecord = config.sessions.record;
+    const oldReadOnly = config.readOnly, oldControl = config.controlApi;
+    const durable = await import('../src/main/durable.js');
+    const inputs = await import('../src/main/session/input.js');
+    await durable.flushDurable();
+    durable.initDurableStore(path.join(base, 'cos-management-cancel'));
+    inputs.resetInputForTests();
+    const source = await createSession({ conversationId: 'cos-cancel-own' });
+    const other = await createSession({ conversationId: 'cos-cancel-other' });
+    let sequence = 0;
+    const cancel = async (sessionId: string, id: string) => {
+      const requestId = 'cos-cancel-request-' + (++sequence);
+      observeRequestCorrelation({ requestId, conversationId: source.conversationId!, sessionId: source.id,
+        messageId: 'message-' + requestId, tool: 'cos_manage', observedAt: Date.now() });
+      return { body: decode(await rawPost(endpoint.urls.core, JSON.stringify({
+        jsonrpc: '2.0', id: nextId++, method: 'tools/call',
+        params: { name: 'cos_manage', arguments: { action: 'chat_cancel', sessionId, id } }
+      }), { 'x-request-id': requestId })) };
+    };
+    const enqueue = (sessionId: string, id: string) => inputs.enqueueInput({
+      id, sessionId, text: 'Pending message', mode: 'auto', dueAt: Date.now() + 60_000, model: null, reasoningEffort: null
+    }, undefined, { notify: false });
+    try {
+      config.sessions.record = true; config.mcp.manageCos = true; config.readOnly = false;
+      config.controlApi = { enabled: true, allowActions: false };
+      const own = await enqueue(source.id, '12345678-1234-4234-8234-123456789abc');
+      const foreign = await enqueue(other.id, '12345678-1234-4234-8234-123456789abd');
+      expect(failed(await cancel(source.id, own.id))).toBe(true);
+      config.controlApi = { enabled: true, allowActions: true };
+      expect(failed(await cancel(other.id, foreign.id))).toBe(true);
+      expect(failed(await cancel(source.id, foreign.id))).toBe(true);
+      config.readOnly = true;
+      expect(failed(await cancel(source.id, own.id))).toBe(true);
+      config.readOnly = false;
+      // Ordinary MCP responses can themselves deliver a due-now correction. Keep the
+      // fixture in future custody while testing rejection and subsequent authorization.
+      // Never expect the cancellation to withdraw a correction already offered to GPT.
+      expect((await inputs.listInputs()).find(row => row.id === own.id)).toMatchObject({ state: 'queued', conversationId: source.conversationId });
+      const result = await cancel(source.id, own.id);
+      expect(failed(result), textOf(result)).toBe(false);
+      expect(JSON.parse(textOf(result))).toMatchObject({ id: own.id, state: 'cancelled', delivery: 'not_sent' });
+      const rows = await inputs.listInputs();
+      expect(rows.find(row => row.id === foreign.id)?.state).toBe('queued');
+      expect(rows.find(row => row.id === own.id)?.state).toBe('cancelled');
+    } finally {
+      config.mcp.manageCos = oldOptIn; config.sessions.record = oldRecord;
+      config.readOnly = oldReadOnly; config.controlApi = oldControl;
+      await durable.flushDurable();
+      inputs.resetInputForTests();
+      durable.initDurableStore(base);
+    }
+  });
+
   it('rejects the removed file-saving tool even when every permission is enabled', async () => {
     everything();
     const reply = await core('tools/call', { name: 'download_artifact', arguments: {} });

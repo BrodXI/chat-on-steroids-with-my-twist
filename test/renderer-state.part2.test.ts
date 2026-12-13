@@ -1282,6 +1282,31 @@ it('keeps the app-wide options on the General page, not in Setup, and saves them
   await waitFor(() => expect(mounted.calls.at(-1)?.ui.followOutput).toBe(false));
 });
 
+it('shows saved CoS management and separate chat-action permission without granting either', async () => {
+  const mounted = await mountChat();
+  const config = mounted.state.config;
+  const status = mounted.window.document.getElementById('mcpManageCosState')!;
+  const box = mounted.window.document.getElementById('mcpManageCos') as HTMLInputElement;
+  expect(status.textContent).toBe('Off');
+  expect(box.checked).toBe(false);
+  config.mcp = { ...(config.mcp ?? { instructions: '', persistentUrls: false }), manageCos: true };
+  config.sessions.record = true;
+  config.readOnly = false;
+  config.controlApi = { enabled: true, allowActions: false };
+  mounted.push(mounted.state);
+  expect(status.textContent).toBe('On · Allow actions: Off');
+  config.controlApi = { enabled: true, allowActions: true };
+  mounted.push(mounted.state);
+  expect(status.textContent).toBe('On · Allow actions: On');
+  config.readOnly = true;
+  mounted.push(mounted.state);
+  expect(status.textContent).toBe('Read-only');
+  config.mcp.manageCos = false;
+  mounted.push(mounted.state);
+  expect(status.textContent).toBe('Off');
+  expect(mounted.calls).toHaveLength(0);
+});
+
 // Message times (user request 2026-10-30): each chat row always carried its time, hidden. A General
 // switch, off unless chosen, shows it beside every message.
 it('shows message times only once the General switch is on, and hides them again when it is off', async () => {

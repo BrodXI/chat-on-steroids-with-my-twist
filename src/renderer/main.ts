@@ -2089,6 +2089,10 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('controlApiAllowActions'), config.controlApi?.allowActions === true, previousState?.config.controlApi?.allowActions);
   // Actions need the API itself, so the switch stays off and disabled until it is on.
   $<HTMLInputElement>('controlApiAllowActions').disabled = config.controlApi?.enabled !== true;
+  // Saved permissions, not the unsaved checkbox, and no implied authority for an unknown chat.
+  ui($('mcpManageCosState'), 'textContent', () => config.mcp?.manageCos !== true || config.sessions.record !== true
+    ? t('Off') : config.readOnly ? t('Read-only')
+      : `${t('On')} · ${t('Allow actions')}: ${config.controlApi?.enabled && config.controlApi?.allowActions ? t('On') : t('Off')}`);
   applyChecked(
     $<HTMLInputElement>('minimizeToTray'),
     config.ui.minimizeToTray,

@@ -1635,12 +1635,15 @@ export function retireUnsentCompactedScheduledInputs(sessionId: string, schedule
   });
 }
 
-export function cancelInput(id: string): Promise<boolean> {
+/** A scoped cancellation checks its authorization inside the same queue as browser claims. */
+export type InputCancellationGuard = (row: Readonly<InputEntry>, paired: boolean) => Promise<boolean>;
+export function cancelInput(id: string, guard?: InputCancellationGuard): Promise<boolean> {
   return serial(async () => {
     const current = await load();
     const selected = current.find((entry) => entry.id === id);
     const found = selected && (companionOf(current, selected) ?? selected);
-    if (!found || !['queued', 'browser', 'failed', 'cancelled'].includes(found.state)) return false;
+    if (!found || !selected || !['queued', 'browser', 'failed', 'cancelled'].includes(found.state)) return false;
+    if (guard && !await guard(selected, found !== selected || !!found.companionInputId)) return false;
     await commit(current.map((entry) => sameDelivery(found, entry) ? { ...entry, state: 'cancelled', cancelledByUser: true,
       error: found.state === 'browser' ? found.requiresAuthorization && found.sendAuthorizedAt === undefined
         ? 'Not sent: this delivery was cancelled before Send was authorized.'

@@ -1866,6 +1866,41 @@ describe('durable user input ownership', () => {
     expect(await pendingBrowserInputs()).toEqual([]);
     await expect(enqueueInput(input({ sessionId: null }))).resolves.toMatchObject({ state: 'queued' });
   });
+  it('checks scoped cancellation under the same lock as native Send authorization', async () => {
+    const row = await enqueueInput(input());
+    expect(await claimBrowserInput(row.id, 'native-page', binding.conversationId, true)).not.toBeNull();
+    const refused = vi.fn(async (candidate: Readonly<InputEntry>, paired: boolean) => {
+      expect(candidate.id).toBe(row.id);
+      expect(paired).toBe(false);
+      return false;
+    });
+    expect(await cancelInput(row.id, refused)).toBe(false);
+    expect(refused).toHaveBeenCalledOnce();
+    expect(await authorizeBrowserInput(row.id, 'native-page', binding.conversationId)).toBe(true);
+    expect(await cancelInput(row.id, async candidate => deliveryProof(candidate) === 'pending')).toBe(false);
+    expect((await listInputs()).find(candidate => candidate.id === row.id)).toMatchObject({ state: 'browser', sendAuthorizedAt: expect.any(Number) });
+  });
+
+  it('durably cancels a scoped pending input before a queued native authorization can take it', async () => {
+    const row = await enqueueInput(input());
+    expect(await claimBrowserInput(row.id, 'native-page', binding.conversationId, true)).not.toBeNull();
+    let entered!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const proceed = new Promise<void>(resolve => { release = resolve; });
+    const cancel = cancelInput(row.id, async (candidate, paired) => {
+      entered();
+      await proceed;
+      return !paired && candidate.sessionId === sessionId && deliveryProof(candidate) === 'pending';
+    });
+    await waiting;
+    const authorize = authorizeBrowserInput(row.id, 'native-page', binding.conversationId);
+    release();
+    expect(await cancel).toBe(true);
+    expect(await authorize).toBe(false);
+    resetInputForTests();
+    expect(deliveryProof((await listInputs()).find(candidate => candidate.id === row.id)!)).toBe('not_sent');
+  });
+
   it('reports confirmed non-delivery when cancelled before the browser receives Send authority', async () => {
     const row = await enqueueInput(input({ sessionId: null }));
     await claimBrowserInput(row.id, 'owner', null, true);

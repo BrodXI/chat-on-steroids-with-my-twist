@@ -221,13 +221,14 @@ export function addRemoteProject(address: string, folder: string, deps: { connec
 }
 
 /** Rename only the CoS label of a GitHub-only project; the repository URL and UUID stay fixed. */
-export function renameGitHubProject(projectId: string, name: string): Promise<LocalProject> {
+export function renameGitHubProject(projectId: string, name: string, authorize?: () => Promise<void>): Promise<LocalProject> {
   const operation = mutations.then(async () => {
     z.string().uuid().parse(projectId);
     const normalized = z.string().trim().min(1).max(160).parse(name);
     const projects = await listProjects();
     const project = projects.find(row => row.id === projectId && row.githubOnly && !row.ungrouped);
     if (!project) throw new Error('Project not found');
+    await authorize?.();
     if (project.name === normalized) return project;
     const updated = { ...project, name: normalized };
     await writeDurableNow('projects', projects.map(row => row.id === projectId ? updated : row));
@@ -238,13 +239,14 @@ export function renameGitHubProject(projectId: string, name: string): Promise<Lo
 }
 
 /** Presentation metadata only; changing it never revalidates or alters project workspace authority. */
-export function setProjectColor(projectId: string, color: ProjectColor | null): Promise<LocalProject> {
+export function setProjectColor(projectId: string, color: ProjectColor | null, authorize?: () => Promise<void>): Promise<LocalProject> {
   const operation = mutations.then(async () => {
     z.string().uuid().parse(projectId);
     const normalized = z.enum(PROJECT_COLORS).nullable().parse(color);
     const projects = await listProjects();
     const project = projects.find(row => row.id === projectId);
     if (!project) throw new Error('Project not found');
+    await authorize?.();
     if (project.color === (normalized ?? undefined)) return project;
     const { color: _, ...withoutColor } = project;
     const updated: LocalProject = normalized ? { ...withoutColor, color: normalized } : withoutColor;
