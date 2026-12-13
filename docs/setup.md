@@ -86,12 +86,12 @@ data folder read your chat history**, including messages, tool arguments and res
 messages. Known credential shapes are masked and long text is cut, but nothing else is filtered.
 When it is on, CoS writes two files to `control-api/` in its user data folder:
 
-- `endpoint.json`: port, process id and version;
+- `endpoint.json`: port, process id, version and `startedAt` (control API listener creation);
 - `token`: a new random bearer token each time the app starts.
 
 It then serves these routes on `127.0.0.1` only:
 
-- `GET /v1/health`: process id, version, uptime, and the routes this build serves;
+- `GET /v1/health`: process id, version, uptime, and the routes this build serves. Its `startedAt` estimates app process startup; `listenerStartedAt` exactly matches the current `endpoint.json` timestamp and is absent on older builds. Use the latter for listener pairing, not the process startup estimate;
 - `GET /v1/status`: connection, bridge, plugins, updater and in-flight tool calls. `toolCalls.active` lists up to 100 oldest running calls (name, `startedAt` in Unix milliseconds, and `conversationId` when proven, otherwise null). Compare its length with `toolCalls.running` for the total. Calls only waiting for their result to be recorded are not active; arguments and results are available from recorded session events;
 - `GET /v1/sessions` (up to 50 per page, `cursor`) and `GET /v1/sessions/{id}` (`live=1` adds what the app is doing or waiting for in that chat: the running turn, the deadlines it is holding and the compaction it is in or has just finished): recorded chats;
 - `GET /v1/sessions/{id}/events` (up to 100 per page, `kinds`, `before`/`after` by each event's `position`, or `from` by `seq` to follow a chat live): messages, tool calls and turns, with message text cut at 4,000 characters and tool text at 2,000. A `chat_error` for ChatGPT's history limit carries `retryAt`, the first time ChatGPT said it may be retried;
@@ -151,6 +151,16 @@ Send POST requests to `/v1/workers/{ownerId}/spawn` to start workers,
 `/v1/workers/{ownerId}/ack` to acknowledge report IDs.
 Reports repeat until the caller acknowledges them. All five worker routes return 403
 when either switch is off. The other read routes remain available.
+For a new owner, optionally include `expectedWorkspace` with the exact canonical native
+path of an already approved local project in the spawn request. It must identify exactly
+one non-remote, non-ungrouped project; an optional `projectId` must match it. The request
+must omit `runId` for a fresh family. Additional workers may use the exact current
+active `runId` and the same binding; a different project, legacy unbound addition,
+or implicit/retained-family selection is refused. The binding is
+retained across broker restarts and checked before worker workspace use. The strict spawn
+receipt includes `projectBinding` with `projectId` and `workspaceSha256` (SHA-256 of the
+exact UTF-8 native path). Legacy spawn receipts are unchanged. This selects a
+working directory, not a new permission boundary or OS sandbox.
 The [worker API contract](../AGENTS.md#18-desktop-workspace-plugins-connection-and-native-control)
 lists the request fields and limits.
 For a CLI and agent skill, see [cos-bridge](https://github.com/abdulsalamgs/cos-bridge).

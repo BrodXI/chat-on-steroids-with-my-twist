@@ -801,7 +801,13 @@ it('keeps keyboard focus on the same card, worker arrow or filter across a live 
   const doc = mounted.window.document, w = mounted.window;
   const cardTop = () => doc.querySelector<HTMLElement>('.sess-card[data-id="a1"] > .sess-top')!;
   await waitFor(() => expect(doc.querySelector('.sess-card[data-id="a1"]')).not.toBeNull());
-  const repaint = async () => { mounted.push(structuredClone(mounted.state)); await settle(); };
+  let state = structuredClone(mounted.state);
+  const repaint = async () => {
+    state = structuredClone(state);
+    state.config.multiAgent.strictChatAllowlist = state.config.multiAgent.strictChatAllowlist !== true;
+    mounted.push(state);
+    await settle();
+  };
   const before = cardTop();
   before.focus();
   await repaint();
@@ -1305,13 +1311,19 @@ it('commits a project summary click before an immediate state repaint replaces i
     listSessions: async () => ({ ok: true, data: { sessions: [session], activeId: null, pressure: [], blocked: [] } })
   });
   const group = () => mounted.window.document.querySelector<HTMLDetailsElement>(`[data-project-id="${project.id}"]`)!;
+  let state = structuredClone(mounted.state);
+  const repaint = () => {
+    state = structuredClone(state);
+    state.config.multiAgent.strictChatAllowlist = state.config.multiAgent.strictChatAllowlist !== true;
+    mounted.push(state);
+  };
   await waitFor(() => expect(group()).not.toBeNull());
   (group().querySelector(`[data-id="${session.id}"]`) as HTMLButtonElement).click();
   expect(group().open).toBe(true);
   const clicked = group();
   clicked.querySelector('summary')!.click();
   expect(clicked.open).toBe(false);
-  mounted.push(structuredClone(mounted.state));
+  repaint();
   expect(group()).not.toBe(clicked);
   expect(group().open).toBe(false);
   await settle();
@@ -1322,7 +1334,7 @@ it('commits a project summary click before an immediate state repaint replaces i
     bubbles: true, cancelable: true, detail: 0
   }));
   expect(group().open).toBe(true);
-  mounted.push(structuredClone(mounted.state));
+  repaint();
   expect(group().open).toBe(true);
 });
 
@@ -1345,8 +1357,7 @@ it("copies a chat's ChatGPT link from its row menu (#1107)", async () => {
   await waitFor(() => expect(row()).not.toBeNull());
   const item = rowMenuItem(row(), 'copy-link')!;
   expect(item.textContent).toContain('Copy link');
-  // It sits right after Open in browser.
-  expect(item.previousElementSibling?.getAttribute('data-row-action')).toBe('open');
+  expect(item.previousElementSibling?.getAttribute('data-row-action')).toBe('open-quick-chat');
   item.click();
   await waitFor(() => expect(writeClipboard).toHaveBeenCalledWith('https://chatgpt.com/c/linked-chat-0001'));
   await waitFor(() => expect(doc.querySelector('.toast')?.textContent).toBe('Link copied'));
@@ -1377,8 +1388,9 @@ it('keeps strict chat allowlisting separate from Block and exposes explicit Trus
     setSessionBlocked
   });
   const doc = mounted.window.document;
-  mounted.state.config.multiAgent.strictChatAllowlist = true;
-  mounted.push(structuredClone(mounted.state));
+  const next = structuredClone(mounted.state);
+  next.config.multiAgent.strictChatAllowlist = true;
+  mounted.push(next);
   const primeRow = () => doc.querySelector<HTMLElement>(`[data-id="${session.id}"]`)!;
   const workerRow = () => doc.querySelector<HTMLElement>(`[data-id="${workerSession.id}"]`)!;
   await waitFor(() => expect(rowMenuItem(primeRow(), 'trust')).not.toBeNull());
@@ -1417,8 +1429,9 @@ it('shows committed resume inheritance as trusted and revokes it through the cur
     setSessionBlocked
   });
   const doc = mounted.window.document;
-  mounted.state.config.multiAgent.strictChatAllowlist = true;
-  mounted.push(structuredClone(mounted.state));
+  const next = structuredClone(mounted.state);
+  next.config.multiAgent.strictChatAllowlist = true;
+  mounted.push(next);
   const row = () => doc.querySelector<HTMLElement>(`[data-id="${session.id}"]`)!;
   await waitFor(() => expect(rowMenuItem(row(), 'trust')).not.toBeNull());
   const trust = rowMenuItem(row(), 'trust')!;
@@ -1443,10 +1456,11 @@ it('offers a chat\'s actions in one menu, by kind of row, and opens it with a ri
     origin: { kind: 'desktop' as const, fromSessionId: null, agentId: null, task: '' } };
   const deleteSession = vi.fn(async () => ({ ok: true, data: true }));
   const openSessionChat = vi.fn(async () => ({ ok: true, data: true }));
+  const openSessionQuickChat = vi.fn(async () => ({ ok: true, data: true }));
   const mounted = await mountChat({}, [], {
     listProjects: async () => ({ ok: true, data: [{ id: projectId, name: 'Website', path: '/work/website', createdAt: 1 }] }),
     listSessions: async () => ({ ok: true, data: { sessions: [chat, loose, pending, renamed], activeId: null, pressure: [], blocked: [], trusted: [] } }),
-    deleteSession, openSessionChat
+    deleteSession, openSessionChat, openSessionQuickChat
   });
   const doc = mounted.window.document;
   const row = (id: string) => doc.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
@@ -1456,7 +1470,7 @@ it('offers a chat\'s actions in one menu, by kind of row, and opens it with a ri
   const actions = (): Array<string | undefined> => [...doc.querySelectorAll<HTMLElement>('.row-menu .row-menu-item')].map(item => item.dataset.rowAction);
   rowMenuItem(row(chat.id), 'rename');
   // Schedule… (#1826) sits with the chat's own actions.
-  expect(actions()).toEqual(['pin', 'rename', 'open', 'copy-link', 'share', 'schedule', 'move-to-project', 'block', 'remove']);
+  expect(actions()).toEqual(['pin', 'rename', 'open', 'open-quick-chat', 'copy-link', 'share', 'schedule', 'move-to-project', 'block', 'remove']);
   expect(doc.querySelector('.row-menu [data-row-action="remove"]')!.classList.contains('is-danger')).toBe(true);
   closeRowMenus(doc);
   // A row that is not a chat offers only what applies to it.
@@ -1476,17 +1490,20 @@ it('offers a chat\'s actions in one menu, by kind of row, and opens it with a ri
   expect(row(loose.id).closest('.session-diagnostics')).not.toBeNull();
   // Groups are kept by the chat's own id, so it can be sorted into one of its project's groups already.
   rowMenuItem(row(pending.id), 'rename');
-  expect(actions()).toEqual(['rename', 'move-to-project', 'move-to-group', 'remove']);
+  expect(actions()).toEqual(['rename', 'open-quick-chat', 'move-to-project', 'move-to-group', 'remove']);
   closeRowMenus(doc);
   expect(row(renamed.id).closest('.session-diagnostics')).toBeNull();
   expect(shown(renamed.id)).not.toContain('not a chat');
   rowMenuItem(row(renamed.id), 'rename');
-  expect(actions()).toEqual(['rename', 'move-to-project', 'move-to-group', 'remove']);
+  expect(actions()).toEqual(['rename', 'open-quick-chat', 'move-to-project', 'move-to-group', 'remove']);
   closeRowMenus(doc);
   // A right click opens the same menu; its items run their action.
   row(chat.id).dispatchEvent(new mounted.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 }));
   doc.querySelector<HTMLButtonElement>('.row-menu [data-row-action="open"]')!.click();
   await waitFor(() => expect(openSessionChat).toHaveBeenCalledWith(chat.id));
+  expect(doc.querySelector('.row-menu')).toBeNull();
+  rowMenuItem(row(chat.id), 'open-quick-chat')!.click();
+  await waitFor(() => expect(openSessionQuickChat).toHaveBeenCalledWith(chat.id));
   expect(doc.querySelector('.row-menu')).toBeNull();
 });
 
@@ -1800,8 +1817,9 @@ it('shows an inherited Block ahead of Trust on a committed resumed row', async (
     } })
   });
   const doc = mounted.window.document;
-  mounted.state.config.multiAgent.strictChatAllowlist = true;
-  mounted.push(structuredClone(mounted.state));
+  const next = structuredClone(mounted.state);
+  next.config.multiAgent.strictChatAllowlist = true;
+  mounted.push(next);
   const row = () => doc.querySelector<HTMLElement>(`[data-id="${session.id}"]`)!;
   await waitFor(() => expect(rowMenuItem(row(), 'trust')).not.toBeNull());
   expect(doc.querySelector('.row-menu [data-row-action="block"]')!.textContent).toBe('Release chat');
@@ -1837,6 +1855,12 @@ it('keeps project keyboard focus across activity repaint without taking composer
   });
   const doc = mounted.window.document;
   const heading = () => doc.querySelector<HTMLElement>(`[data-project-id="${project.id}"] > summary`)!;
+  let state = structuredClone(mounted.state);
+  const repaint = () => {
+    state = structuredClone(state);
+    state.config.multiAgent.strictChatAllowlist = state.config.multiAgent.strictChatAllowlist !== true;
+    mounted.push(state);
+  };
   await waitFor(() => expect(heading()).not.toBeNull());
   await settle();
   // Reads of the whole list. Opening a project reads one page of that project itself (#1190),
@@ -1848,11 +1872,11 @@ it('keeps project keyboard focus across activity repaint without taking composer
   expect(wholeListReads()).toBe(reads);
   expect(listSessions.mock.calls.filter(([options]) => options?.projectId === project.id)).toHaveLength(1);
   expect(doc.activeElement).toBe(heading());
-  mounted.push(structuredClone(mounted.state));
+  repaint();
   expect(doc.activeElement).toBe(heading());
   const input = doc.getElementById('chatInput') as HTMLTextAreaElement;
   input.focus(); input.value = 'Keep typing here';
-  mounted.push(structuredClone(mounted.state));
+  repaint();
   expect(doc.activeElement).toBe(input);
   expect(input.value).toBe('Keep typing here');
   const { chatVisible } = await import('../src/renderer/chat.js');

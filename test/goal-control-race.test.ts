@@ -489,7 +489,8 @@ it.each(['restart', 'restart after stage', 'repeated master Off', 'another brows
     await saveConfig(defaultConfig());
     goal.clearAllGoalSwitches();
   } else if (scenario.startsWith('resume')) {
-    goal.moveGoalObjective(SOURCE, TARGET); goal.moveGoalSwitch(SOURCE, TARGET);
+    if (scenario === 'resume source') await goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET);
+    else { goal.moveGoalObjective(SOURCE, TARGET); goal.moveGoalSwitch(SOURCE, TARGET); }
   } else if (scenario === 'another browser Off') await goal.setGoalSwitchNow(SOURCE, 'loop', false);
   else if (scenario === 'another browser Save') retry = await goal.beginNamedGoalSave(SOURCE, 'loop');
   if (scenario.startsWith('restart')) goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: (await storedControls()).switches });
@@ -560,4 +561,119 @@ it('retains distinct capacity-refused Off fences across restore without changing
     expect(goal.goalArmedFor(conversationId)).toBe(false);
   }
   expect(goal.goalSwitchFor('capacity-unlisted')).toMatchObject({ own: false, enabled: true });
+});
+
+it('does not re-enable a named save whose control moved during resume', async () => {
+  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'new objective', token);
+  await goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET);
+  await expect(goal.commitNamedGoalSave(SOURCE, token, true)).rejects.toThrow('conversation_changed');
+  expect(goal.goalArmedFor(TARGET)).toBe(false);
+  const retry = await goal.beginNamedGoalSave(TARGET, 'goal');
+  await goal.setGoalObjectiveNow(TARGET, 'new objective', retry);
+  await goal.commitNamedGoalSave(TARGET, retry, true);
+  expect(goal.goalArmedFor(TARGET)).toBe(true);
+});
+
+
+it.each([false, true])('keeps a stale resume source Off when its switch is cleared (revoked=%s)', async revoked => {
+  await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true } });
+  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Partially accepted objective', token);
+  if (revoked) goal.clearAllGoalSwitches();
+  // A destination-owned switch cannot authorize a partially accepted source objective.
+  await goal.setGoalSwitchNow(TARGET, 'loop', true);
+  await goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET);
+  expect(goal.goalArmedFor(SOURCE)).toBe(false);
+  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: false, mode: 'goal' });
+  const disk = await storedControls();
+  expect(disk.switches).toContainEqual(expect.objectContaining({ conversationId: SOURCE, enabled: false, pendingObjective: null }));
+  goal.restoreGoalSwitches({ version: 1, savedAt: Date.now(), switches: disk.switches });
+  expect(goal.goalArmedFor(SOURCE)).toBe(false);
+  expect(goal.goalArmedFor(TARGET)).toBe(false);
+  await expect(goal.commitNamedGoalSave(SOURCE, token, true)).rejects.toThrow('conversation_changed');
+  const retry = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Explicitly retried objective', retry);
+  await goal.commitNamedGoalSave(SOURCE, retry, true);
+  expect(goal.goalArmedFor(SOURCE)).toBe(true);
+});
+
+
+it('durably fences the destination before publishing interrupted resume text', async () => {
+  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Partial source task', token);
+  await goal.setGoalSwitchNow(TARGET, 'loop', true);
+  await flushDurable();
+  const gate = delayedWrite(goal.GOAL_OBJECTIVES_STATE, true);
+  const moving = observe(goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET));
+  await gate.entered;
+  expect(goal.goalArmedFor(TARGET)).toBe(false);
+  expect(goal.goalObjectiveFor(TARGET)).toBe('');
+  expect(goal.goalObjectiveFor(SOURCE)).toBe('Partial source task');
+  const disk = await readDurable<GoalSwitchesSnapshot>(goal.GOAL_SWITCHES_STATE);
+  expect(disk?.switches).toContainEqual(expect.objectContaining({ conversationId: TARGET, enabled: false, pendingObjective: null }));
+  gate.release();
+  expect((await moving).error).toBeInstanceOf(Error);
+  expect((await storedControls()).objectives).toEqual([{ conversationId: SOURCE, objective: 'Partial source task' }]);
+  expect(await goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET)).toBe(true);
+  expect(goal.goalArmedFor(TARGET)).toBe(false);
+  expect(goal.goalObjectiveFor(TARGET)).toBe('Partial source task');
+});
+
+
+it('does not overwrite a new destination named save racing an interrupted resume', async () => {
+  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Partial source task', token);
+  await goal.setGoalSwitchNow(TARGET, 'loop', true);
+  await flushDurable();
+  const gate = delayedWrite(goal.GOAL_OBJECTIVES_STATE);
+  const moving = observe(goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET));
+  await gate.entered;
+  const starting = observe(goal.beginNamedGoalSave(TARGET, 'loop'));
+  gate.release();
+  expect((await moving).error).toBeInstanceOf(Error);
+  const retry = (await starting).value!;
+  await goal.setGoalObjectiveNow(TARGET, 'New destination task', retry);
+  await goal.commitNamedGoalSave(TARGET, retry, true);
+  expect(goal.goalObjectiveFor(SOURCE)).toBe('Partial source task');
+  expect(goal.goalArmedFor(SOURCE)).toBe(false);
+  expect(goal.goalObjectiveFor(TARGET)).toBe('New destination task');
+  expect(goal.goalArmedFor(TARGET)).toBe(true);
+  expect(await goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET)).toBe(false);
+  expect((await storedControls()).objectives).toEqual(expect.arrayContaining([
+    { conversationId: SOURCE, objective: 'Partial source task' },
+    { conversationId: TARGET, objective: 'New destination task' }
+  ]));
+});
+
+it('refuses interrupted transfer admission at protected capacity without importing source text', async () => {
+  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Protected source task', token);
+  const source = goal.snapshotGoalSwitches().switches.find(row => row.conversationId === SOURCE)!;
+  goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
+    source,
+    ...Array.from({ length: 399 }, (_, index) => ({
+      conversationId: `protected-${index}`, enabled: false, mode: 'goal' as const, at: index + 2, pendingObjective: null
+    }))
+  ] });
+  await expect(goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET)).rejects.toThrow('goal_switch_capacity');
+  expect(goal.goalObjectiveFor(SOURCE)).toBe('Protected source task');
+  expect(goal.goalObjectiveFor(TARGET)).toBe('');
+  expect(goal.goalArmedFor(SOURCE)).toBe(false);
+  expect(goal.snapshotGoalSwitches().switches).toHaveLength(400);
+});
+
+it('does not revoke a new destination save on a replay after retiring the moved source fence', async () => {
+  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Partial source task', token);
+  expect(await goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET)).toBe(true);
+  goal.retireMovedGoalFence(SOURCE);
+  const retry = await goal.beginNamedGoalSave(TARGET, 'loop');
+  expect(goal.moveGoalObjective(SOURCE, TARGET)).toBe(false);
+  expect(goal.moveGoalSwitch(SOURCE, TARGET)).toBe(false);
+  expect(goal.namedGoalSaveCurrent(TARGET, retry)).toBe(true);
+  await goal.setGoalObjectiveNow(TARGET, 'New destination task', retry);
+  await goal.commitNamedGoalSave(TARGET, retry, true);
+  expect(goal.goalObjectiveFor(TARGET)).toBe('New destination task');
+  expect(goal.goalArmedFor(TARGET)).toBe(true);
 });
