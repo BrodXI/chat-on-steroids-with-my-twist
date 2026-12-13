@@ -4107,7 +4107,7 @@ export async function renameSession(id: string, title: string, source: SessionSu
       if (conversationId !== undefined && entry.summary.conversationId !== conversationId) throw new Error('conversation_changed');
       await authorize?.(entry.summary);
       if (entry.summary.title === title.slice(0, 120) && entry.summary.titleSource === source) return;
-      const staged = { ...entry.summary, title: title.slice(0, 120), titleSource: source };
+      const staged: SessionSummary = { ...entry.summary, title: title.slice(0, 120), titleSource: source };
       if (entry.summary.titleSource !== 'manual') staged.autoTitle = {
         title: entry.summary.title, source: entry.summary.titleSource === 'provider' ? 'provider' : 'fallback'
       };
