@@ -22,6 +22,9 @@ async function fixture(held: {tabId:number;owner:string}[] = []) {
       query:vi.fn(async()=>[...entries.values()]),onUpdated:event(),onRemoved:event(),
       create:vi.fn(async(args:{url:string;active:boolean;windowId?:number})=>{const tab={id:99,url:args.url,status:'complete',active:args.active,...(args.windowId===undefined?{}:{windowId:args.windowId})} as Tab;entries.set(99,tab);return tab;}),
       remove:vi.fn(async(id:number)=>{entries.delete(id);})},
+    windows:{create:vi.fn(async(args:{url:string;type:string;incognito:boolean;focused:boolean})=>{
+      const tab={id:100,url:args.url,status:'complete',active:false,windowId:50} as Tab;entries.set(100,tab);return {id:50,tabs:[tab]};
+    })},
     scripting:{executeScript:vi.fn(async()=>[])},
     debugger:{attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),getTargets:vi.fn(async()=>[]),
       sendCommand:vi.fn(async(target:{tabId:number},method:string)=>{
@@ -42,6 +45,99 @@ async function fixture(held: {tabId:number;owner:string}[] = []) {
 afterEach(()=>vi.useRealTimers());
 
 describe('browser creation and usable tab discovery',()=>{
+  it('creates a separate unfocused normal window in the same browser and attaches its exact tab',async()=>{
+    const {chrome,control,command,browserId}=await fixture();
+    const result=await control.execute(command('new_window',{url:'https://fixture.invalid/window'}));
+    expect(chrome.windows.create).toHaveBeenCalledExactlyOnceWith({url:'https://fixture.invalid/window',type:'normal',incognito:false,focused:false});
+    expect(chrome.debugger.attach).toHaveBeenCalledExactlyOnceWith({tabId:100},'1.3');
+    expect(result).toMatchObject({value:{windowId:50,tabId:`${browserId}:100`,created:true,attached:true,url:'https://fixture.invalid/window'}});
+  });
+
+  it('does not create a window when live control permission is revoked',async()=>{
+    const {chrome,control,command,revoke}=await fixture();
+    revoke();
+    await expect(control.execute(command('new_window',{url:'https://fixture.invalid/denied'}))).rejects.toThrow(/BROWSER_PERMISSION_REVOKED/);
+    expect(chrome.windows.create).not.toHaveBeenCalled();
+  });
+
+  it('preserves the created window receipt when debugger attachment fails and never duplicates it',async()=>{
+    const {chrome,control,command,browserId}=await fixture();
+    chrome.debugger.attach.mockRejectedValueOnce(new Error('Another debugger is already attached'));
+    const result=await control.execute(command('new_window',{url:'https://fixture.invalid/window-refused'}));
+    expect(chrome.windows.create).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({value:{windowId:50,tabId:`${browserId}:100`,created:true,attached:false,attachmentError:expect.stringContaining('Another debugger')}});
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+  });
+  it.each(['missing','multiple','wrong-window','existing-lease'])('does not guess a tab from an ambiguous window receipt (%s)',async kind=>{
+    const {chrome,control,entries,command}=await fixture([{tabId:7,owner:'session:foreign'}]);
+    const actual={id:100,url:'https://fixture.invalid/window',status:'complete',active:false,windowId:50};
+    entries.set(100,actual);
+    const returned=kind==='missing'?[]:kind==='multiple'?[actual,{...actual,id:101}]:
+      kind==='wrong-window'?[{...actual,windowId:51}]:[{...actual,id:7}];
+    chrome.windows.create.mockResolvedValueOnce({id:50,tabs:returned});
+    const result=await control.execute(command('new_window',{url:actual.url}));
+    expect(result).toMatchObject({value:{created:true,attached:false,windowId:50,attachmentError:expect.stringContaining('CREATED_UNRESOLVED')}});
+    expect(result.value).not.toHaveProperty('tabId');
+    expect(chrome.tabs.query).not.toHaveBeenCalled();
+    expect(chrome.debugger.attach).not.toHaveBeenCalled();
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+    expect(chrome.windows.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains a created window receipt when write permission is revoked before debugger acquisition',async()=>{
+    const {chrome,control,entries,command,browserId,revoke}=await fixture();
+    const real=chrome.windows.create.getMockImplementation()!;
+    chrome.windows.create.mockImplementationOnce(async args=>{
+      const result=await real(args);revoke();return result;
+    });
+    const result=await control.execute(command('new_window',{url:'https://fixture.invalid/window'}));
+    expect(result).toMatchObject({value:{created:true,attached:false,windowId:50,tabId:`${browserId}:100`,attachmentError:expect.stringContaining('PERMISSION_REVOKED')}});
+    expect(entries.has(100)).toBe(true);
+    expect(chrome.debugger.attach).not.toHaveBeenCalled();
+  });
+
+  it('does not acquire a debugger after a created tab moves to a different window',async()=>{
+    const {chrome,control,entries,command,browserId}=await fixture();
+    const real=chrome.windows.create.getMockImplementation()!;
+    chrome.windows.create.mockImplementationOnce(async args=>{
+      const result=await real(args);
+      entries.set(100,{...result.tabs[0]!,windowId:51});
+      return result;
+    });
+    const result=await control.execute(command('new_window',{url:'https://fixture.invalid/window'}));
+    expect(result).toMatchObject({value:{created:true,attached:false,windowId:50,tabId:`${browserId}:100`,attachmentError:expect.stringContaining('CREATED_TAB_MOVED')}});
+    expect(chrome.debugger.attach).not.toHaveBeenCalled();
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+  });
+
+  it('does not claim a window was created without a valid window receipt',async()=>{
+    const {chrome,control,command}=await fixture();
+    chrome.windows.create.mockResolvedValueOnce({id:-1,tabs:[]});
+    await expect(control.execute(command('new_window',{url:'https://fixture.invalid/window'})))
+      .rejects.toThrow(/WINDOW_CREATE_UNCONFIRMED/);
+    expect(chrome.tabs.query).not.toHaveBeenCalled();
+    expect(chrome.debugger.attach).not.toHaveBeenCalled();
+    expect(chrome.windows.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks write permission after acquiring the debugger before page initialization',async()=>{
+    const {chrome,control,command,browserId,revoke}=await fixture();
+    chrome.debugger.attach.mockImplementationOnce(async()=>{revoke();});
+    const result=await control.execute(command('new_window',{url:'https://fixture.invalid/window'}));
+    expect(result).toMatchObject({value:{created:true,attached:false,tabId:`${browserId}:100`,attachmentError:expect.stringContaining('PERMISSION_REVOKED')}});
+    expect(chrome.debugger.detach).toHaveBeenCalledExactlyOnceWith({tabId:100});
+    expect(chrome.debugger.sendCommand).not.toHaveBeenCalled();
+    expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+  });
+
+  it('keeps eligible ChatGPT tabs on the existing attachment path instead of imposing a metadata-only restriction',async()=>{
+    const {chrome,control,command,browserId}=await fixture();
+    const result=await control.execute(command('new_window',{url:'https://chatgpt.com/'}));
+    expect(result).toMatchObject({value:{created:true,attached:true,tabId:`${browserId}:100`}});
+    expect(chrome.debugger.attach).toHaveBeenCalledExactlyOnceWith({tabId:100},'1.3');
+  });
+
   it('opens the requested destination even if the debugger refuses, and reports the created tab once',async()=>{
     const {chrome,control,entries,command,browserId}=await fixture();
     chrome.debugger.attach.mockRejectedValueOnce(new Error('Another debugger is already attached'));

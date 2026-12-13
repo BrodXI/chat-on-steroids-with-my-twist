@@ -20,6 +20,8 @@ import { userPromptText } from '../src/shared/user-prompt.js';
 import { currentCoreInstructions } from '../src/main/mcp/instructions.js';
 import { browserControl } from '../src/main/browser-control.js';
 import { cosSignInTransfer } from '../src/main/cos-browser/sign-in-transfer.js';
+import { APP_NOTES } from '../src/shared/app-notes.js';
+import { mintWorkerInstance, resetWorkerInstances } from '../src/main/cos-browser/worker-instance.js';
 import { foldProgress, type SessionEvent } from '../src/shared/session.js';
 import type { ContinuationSnapshot } from '../src/main/session/continuation.js';
 import type { SwarmSnapshot } from '../src/main/agents.js';
@@ -118,7 +120,8 @@ const {
   pickupNow,
   noteRecoverySweepTick,
   unpair,
-  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests } = await import('../src/main/bridge.js');
+  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests,
+  markRetryingOpeningForTests, retryingOpeningCountForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
 const { setStuckNotifier } = await import('../src/main/stuck-notice.js');
 const {
@@ -300,7 +303,7 @@ interface Reply {
 function request(
   method: string,
   path: string,
-  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; engine?: string; userAgent?: string } = {}
+  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; instance?: string; engine?: string; userAgent?: string } = {}
 ): Promise<Reply> {
   const url = new URL(path, base);
   const payload = options.raw ?? (options.body === undefined ? null : JSON.stringify(options.body));
@@ -313,6 +316,7 @@ function request(
   if (options.extensionBuild) headers['x-extension-build'] = options.extensionBuild;
   if (options.browser) headers['x-extension-browser'] = options.browser;
   if (options.host) headers['x-extension-host'] = options.host;
+  if (options.instance) headers['x-extension-instance'] = options.instance;
   if (options.engine) headers['x-extension-engine'] = options.engine;
   if (options.userAgent) headers['user-agent'] = options.userAgent;
   if (payload !== null) {
@@ -763,6 +767,36 @@ describe('direct browser control over the paired bridge', () => {
     try {
       expect(Object.fromEntries(browserControl.browsers().map(b => [b.id, b.host]))).toEqual({ [built]: 'cos', [ordinary]: 'browser', [old]: 'unknown' });
     } finally { browserControl.reset(); }
+  });
+  // #2356: only a poll carrying the proof the app minted for its own browser's worker is verified. The host header any
+  // local process can send never is.
+  it('verifies a poll only when it carries a live worker proof from the built-in browser', async () => {
+    browserControl.reset(); await pair();
+    const proof = mintWorkerInstance();
+    const [verified, noProof, forged, wrongHost, released] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const poll = (browserId: string, options: { host: string; instance?: string }) =>
+      request('POST', '/browser-control', { ...options, body: { action: 'poll', browserId, name: 'Fixture', enabled: true } });
+    try {
+      for (const [id, options] of [[verified, { host: 'cos', instance: proof }], [noProof, { host: 'cos' }],
+        [forged, { host: 'cos', instance: randomUUID() }], [wrongHost, { host: 'browser', instance: proof }]] as const)
+        expect((await poll(id, options)).status).toBe(200);
+      const binding = Object.fromEntries(browserControl.browsers().map(b => [b.id, b.binding.verified]));
+      expect(binding).toEqual({ [verified]: true, [noProof]: false, [forged]: false, [wrongHost]: false });
+      // A verified browser's id polled without its proof: no work, no change, and one log line a minute that never holds the proof.
+      const refusal = () => getLog().filter(entry => entry.message.includes(`verified built-in browser ${verified} carried no valid worker proof`));
+      for (const options of [{ host: 'cos' }, { host: 'cos', instance: randomUUID() }]) {
+        const refused = await poll(verified, options);
+        expect(refused.status).toBe(200);
+        expect(refused.body).not.toHaveProperty('unproven');
+        expect(refused.body.requests).toEqual([]);
+      }
+      expect(refusal()).toHaveLength(1);
+      expect(refusal()[0]!.message).not.toContain(proof);
+      expect(browserControl.browsers().find(b => b.id === verified)!.binding.verified).toBe(true);
+      resetWorkerInstances();
+      expect((await poll(released, { host: 'cos', instance: proof })).status).toBe(200);
+      expect(browserControl.browsers().find(b => b.id === released)!.binding.verified).toBe(false);
+    } finally { browserControl.reset(); resetWorkerInstances(); }
   });
   it('requires extension authentication and transfers each exact command once', async () => {
     browserControl.reset();
@@ -1885,6 +1919,24 @@ describe('observations', () => {
     }
   });
 
+  // #2461: ChatGPT can end a turn with only its annotation marker. The turn is kept as ChatGPT ended it; the log says so once.
+  it('keeps a final answer that is only the annotation marker as it came, and logs it once without its text', async () => {
+    await pair();
+    const conversationId = 'f0f00004-1111-4111-8111-111111111111';
+    const post = (text: string, messageId: string, state: 'final' | 'streaming' = 'final') => request('POST', '/events', { body: { conversationId, events: [
+      { kind: 'assistant_message', time: Date.now(), turnId: 'turn-1', text, renderedHtml: `<p>${text}</p>`, messageId, state, final: state === 'final' }
+    ] } });
+    const lines = () => getLog().filter(entry => entry.message.includes(`${conversationId} is only ChatGPT's annotation marker`));
+    const first = await post(':codex-annotation', 'marker-1');
+    expect(first.status).toBe(200);
+    await post(':codex-annotation', 'marker-1');
+    await post('A real answer', 'answer-1');
+    await post(':codex-annotation', 'marker-2', 'streaming');
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]!.message).not.toContain(':codex-annotation');
+    const events = await readEvents(first.body.sessionId);
+    expect(events.some(event => event.kind === 'assistant_message' && event.message.text === ':codex-annotation')).toBe(true);
+  });
   it('stores what the page reported and skips what it does not recognise', async () => {
     await pair();
     const conversationId = 'f0f00003-1111-4111-8111-111111111111';
@@ -4363,7 +4415,7 @@ describe('automatic compaction', () => {
     try {
       await pair();
       const conversationId = `a1a1a1a1-0000-4000-8000-00000000${outcome === 'stalled' ? 'de01' : 'de02'}`;
-      await request('POST', '/events', { body: { conversationId, events: [
+      const opened = await request('POST', '/events', { body: { conversationId, events: [
         { kind: 'user_message', time: Date.now(), text: 'audit the homelab', messageId: `m-${outcome}` },
         { kind: 'turn_start', time: Date.now(), turnId: `turn-${outcome}` }
       ] } });
@@ -4385,6 +4437,10 @@ describe('automatic compaction', () => {
       // of a turn that simply never spoke.
       expect(told.find(item => item.title === 'A chat stopped')!.body)
         .toContain(outcome === 'stalled' ? 'produced nothing' : 'failed');
+      // #2343: the timeline note carries the key of its wording, so it shows in the person's language.
+      const notes = (await readEvents(opened.body.sessionId)).filter(event => event.kind === 'note');
+      expect(notes.map(note => note.kind === 'note' ? note.key : undefined))
+        .toEqual([outcome === 'stalled' ? APP_NOTES.chatStoppedStalled : APP_NOTES.chatStoppedTransport]);
     } finally {
       setStuckNotifier(null);
       vi.useRealTimers();
@@ -5521,6 +5577,31 @@ describe('releasing a handoff click ChatGPT never received', () => {
     }
   });
 
+  it('keeps both acknowledged source dispatches in the shared WAL across restart', async () => {
+    await pair();
+    const sources = [randomUUID(), randomUUID()];
+    const tickets = await Promise.all(sources.map(async conversationId => {
+      await request('POST', '/events', { body: { conversationId, events: [{ kind: 'user_message', time: Date.now(), text: 'continue work', messageId: `m-${conversationId}` }] } });
+      const filed = await request('POST', '/compact', { body: { conversationId, ticket: true, automatic: true } });
+      return { conversationId, token: filed.body.token as string };
+    }));
+    await Promise.all(tickets.map(async ticket => {
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceAttempt: true } })).body.allowed).toBe(true);
+    }));
+    await Promise.all(tickets.map(async ticket => {
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceDispatch: true, before: `m-${ticket.conversationId}` } })).body.armed).toBe(true);
+    }));
+    const snapshot = await readDurable<ContinuationSnapshot>(CONTINUATIONS_STATE);
+    expect(snapshot?.entries).toEqual(expect.arrayContaining(tickets.map(ticket => expect.objectContaining({ token: ticket.token, from: ticket.conversationId, askedAt: expect.any(Number), sourceSend: expect.objectContaining({ state: 'dispatched-unresolved' }) }))));
+    resetBridgeForTests();
+    await pair();
+    await restoreContinuations(snapshot!);
+    for (const ticket of tickets) {
+      expect(continuationByToken(ticket.token)?.sourceSend.state).toBe('dispatched-unresolved');
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceDispatch: true } })).status).toBe(409);
+    }
+  });
+
   it('keeps a click armed without a recorded pre-click message (older pages) armed', async () => {
     vi.useFakeTimers();
     try {
@@ -5564,6 +5645,29 @@ describe('capturing a sent handoff from the recorder', () => {
     { kind: 'assistant_message', time: Date.now(), turnId, messageId: finalId, text, state: 'final', final: true },
     { kind: 'turn_end', time: Date.now(), turnId, outcome: 'completed' }
   ];
+
+  it('does not give two successive handoff tokens the same generation', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token: oldToken, sessionId, anchor: oldAnchor } = await sentHandoff(conversationId);
+    const compact = (body: Record<string, unknown>) => request('POST', '/compact', { body: { conversationId, ...body } });
+    expect((await compact({ cancel: true })).status).toBe(200);
+    const next = await compact({ ticket: true });
+    const token = next.body.token as string;
+    expect(token).not.toBe(oldToken);
+    expect((await compact({ token, sourceAttempt: true })).body.allowed).toBe(true);
+    expect((await compact({ token, sourceDispatch: true })).body.armed).toBe(true);
+    // The previous generation's start precedes the new marker, but its final
+    // arrives after it. The UI chronology used to group the final before it.
+    const events = generation('old-generation', 'old-final', SAMPLE_BRIEF);
+    await request('POST', '/events', { body: { conversationId, events: [events[0],
+      { kind: 'user_message', time: Date.now(), messageId: 'new-anchor', text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief` }, ...events.slice(1)] } });
+    expect((await sessionStoreModule.readHandoffResponse(sessionId, conversationId, oldAnchor, oldToken)).status).not.toBe('complete');
+    expect((await sessionStoreModule.readHandoffResponse(sessionId, conversationId, 'new-anchor', token)).status).not.toBe('complete');
+    expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', handoffId: null });
+    expect(continuationByToken(oldToken)?.state).toBe('aborted');
+    expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
+  });
 
   it('captures a completed handoff whose streaming and final assistant ids differ after remount', async () => {
     await pair();
@@ -10395,6 +10499,142 @@ describe('targeted open', () => {
     const second = queueResume(sessionId, token)!;
     expect(second.id).not.toBe(first.id);
     expect((await redeem(second.id, 'tab-2')).text).toContain('the kept brief');
+  });
+
+  // After a failed Project entry the kept brief waits 15 minutes (then an hour) for the next opening pickup.
+  // The page was told 'opening' for all of it, which read as a spinner that never ends.
+  it('tells the page a kept automatic Compact & Resume is retrying, with its next try, until the next pickup', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const { sessionId, token } = await automaticCompactedSession('68888888-7777-8888-9999-abcdef0aaaa1', 'the retry brief');
+    const first = queueResume(sessionId, token)!;
+    await waitForOpened(1, 10_000);
+    await redeem(first.id, 'tab-1');
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'opening', busy: true, nextTryAt: null });
+    const prior = new Set(getLog());
+    await request('POST', '/commands/ack', { body: { id: first.id, client: 'tab-1', status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'retrying', busy: true, destinationSend: { state: 'not-attempted' } });
+    expect(getLog().some(entry => !prior.has(entry) && entry.message.includes('the job is reported as retrying'))).toBe(true);
+    // The next pickup offers the same brief again: the job is opening again, not retrying.
+    const second = queueResume(sessionId, token)!;
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: expect.stringMatching(/^(opening|waiting-for-browser)$/), nextTryAt: null });
+    expect(second.id).not.toBe(first.id);
+  });
+
+  // The forecast is the next time a pickup is actually queued. After the third quick pickup the sweep queues
+  // nothing at the next quarter hour, it moves the deadline to the hourly cadence, so "15 minutes" was false.
+  it('forecasts the hourly pickup, not the quarter hour, after the last quick pickup failed', async () => {
+    vi.useFakeTimers();
+    try {
+      setBrowserOpener(async (url) => { opened.push(url); });
+      await pair();
+      const { sessionId, token } = await automaticCompactedSession('6aaaaaaa-7777-8888-9999-aaaaaaaaaaa2', 'the forecast brief');
+      const resumes = () => pendingCommands().filter(entry => entry.what.startsWith('resume:'));
+      const fail = async () => {
+        const [command] = resumes();
+        expect(command, 'a resume is offered').toBeTruthy();
+        await redeem(command!.id, `tab-${command!.id}`);
+        await request('POST', '/commands/ack', { body: { id: command!.id, client: `tab-${command!.id}`, status: 'failed',
+          error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+      };
+      if (resumes().length) await fail();
+      await sweepStaleSwarm(Date.now());
+      const forecasts: Array<number | null> = [];
+      for (let quick = 0; quick < 3; quick++) {
+        await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+        await sweepStaleSwarm(Date.now());
+        const failedAt = Date.now();
+        await fail();
+        const job = resumeJobFor(sessionId)!;
+        expect(job.stage).toBe('retrying');
+        forecasts.push(job.nextTryAt === null ? null : job.nextTryAt - failedAt);
+      }
+      // Pickups one and two: the next quick pickup is a quarter hour away.
+      expect(forecasts[0]).toBeGreaterThan(14 * 60_000);
+      expect(forecasts[0]).toBeLessThanOrEqual(15 * 60_000);
+      expect(forecasts[1]).toBeGreaterThan(14 * 60_000);
+      expect(forecasts[1]).toBeLessThanOrEqual(15 * 60_000);
+      // Pickup three was the last quick one: the next is an hour later.
+      expect(forecasts[2]).toBeGreaterThan(59 * 60_000);
+      expect(forecasts[2]).toBeLessThanOrEqual(60 * 60_000);
+      // And that is when it really happens: nothing at the quarter hour, one at the hour.
+      const forecast = resumeJobFor(sessionId)!.nextTryAt!;
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+      await sweepStaleSwarm(Date.now());
+      expect(resumes()).toHaveLength(0);
+      // The sweep moved the deadline to the hourly one, within a sweep of what was forecast.
+      const moved = resumeJobFor(sessionId)!.nextTryAt!;
+      expect(moved).toBeGreaterThanOrEqual(forecast);
+      expect(moved - forecast).toBeLessThanOrEqual(2 * 60_000);
+      void token;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives no forecast from a watch that belongs to an earlier phase of the ticket', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const from = '6bbbbbbb-7777-8888-9999-aaaaaaaaaaa3';
+    const reply = await request('POST', '/events', { body: { conversationId: from,
+      events: [{ kind: 'user_message', time: Date.now(), text: 'do the work', messageId: `m-${from}` }] } });
+    const sessionId = reply.body.sessionId as string;
+    const ticket = await openContinuationNow(sessionId, from, true);
+    // This sweep files an 'asking' watch for the ticket that is still waiting for its brief.
+    await sweepStaleSwarm(Date.now());
+    expect(await attachSummary(ticket.token, `the stale watch brief\n\n${SAMPLE_BRIEF}`)).not.toBeNull();
+    const first = queueResume(sessionId, ticket.token)!;
+    await redeem(first.id, 'tab-1');
+    await request('POST', '/commands/ack', { body: { id: first.id, client: 'tab-1', status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'retrying', nextTryAt: null });
+  });
+
+  const failToRetrying = async (from: string, brief: string) => {
+    const made = await automaticCompactedSession(from, brief);
+    const command = queueResume(made.sessionId, made.token)!;
+    await redeem(command.id, `tab-${command.id}`);
+    await request('POST', '/commands/ack', { body: { id: command.id, client: `tab-${command.id}`, status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(made.sessionId)?.stage).toBe('retrying');
+    return made;
+  };
+
+  it('keeps the retrying marker in memory only: a new process starts with none', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa4', 'the marker brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    // The reset stands in for a restart. The ticket comes back from its durable record without the marker, so
+    // its job reads 'opening' (the stage before the failure) until the next failure; nothing is persisted.
+    resetBridgeForTests();
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
+  it('bounds the retrying markers at 50', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa6', 'the cap brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    for (let index = 0; index < 60; index++) markRetryingOpeningForTests(`token-${index}`);
+    markRetryingOpeningForTests('token-59');
+    // The oldest marker (the real ticket's) was dropped with the rest beyond the cap.
+    expect(retryingOpeningCountForTests()).toBe(50);
+    for (let index = 10; index < 60; index++) markRetryingOpeningForTests(`token-${index}`);
+    expect(retryingOpeningCountForTests()).toBe(50);
+    resetBridgeForTests();
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
+  it('drops the retrying marker when the job ends', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const made = await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa7', 'the cleanup brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    await cancelResumeNow(made.sessionId);
+    expect(resumeJobFor(made.sessionId)?.stage).toBe('failed');
+    expect(retryingOpeningCountForTests()).toBe(0);
   });
 
   // #2159 (2026-11-25, 2.1.55): a Compact & Resume failed on the Project entry and the log said only "ChatGPT
@@ -20571,6 +20811,95 @@ describe('app requests to stop one exact active turn', () => {
       }, { timeout: 10_000, interval: 50 });
     } finally { vi.useRealTimers(); }
   });
+  it('ends the turn in the record when the app gives up on a Stop in the same run without a restart (#2284)', async () => {
+    const { stopSessionTurn, sessionControlsFor, STOP_COMMAND_TIMEOUT_MS } = await import('../src/main/bridge.js');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-444444444444';
+    vi.useFakeTimers();
+    try {
+      const sessionId = await active(conversationId, 'same-run-given-up-turn');
+      await stopSessionTurn(sessionId, 'same-run-given-up-turn');
+      expect((await request('GET', '/status')).body.stopTurns).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(STOP_COMMAND_TIMEOUT_MS + 1_000);
+      expect((await request('GET', '/status')).body.stopTurns).toEqual([]);
+      await vi.waitFor(async () => { expect((await getSession(sessionId))?.activeTurnId).toBeNull(); }, { timeout: 10_000, interval: 50 });
+      const ended = (await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end');
+      expect(ended).toEqual([expect.objectContaining({ turnId: 'same-run-given-up-turn', outcome: 'stopped', source: 'app' })]);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: null });
+    } finally { vi.useRealTimers(); }
+  });
+  it('ends a held turn immediately in the record when recovery already marked the chat pageless (#2284)', async () => {
+    const { stopSessionTurn, sessionControlsFor } = await import('../src/main/bridge.js');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-555555555555';
+    vi.useFakeTimers();
+    try {
+      const sessionId = await active(conversationId, 'pageless-held-turn');
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'chat_error', time: Date.now(), turnId: 'pageless-held-turn', recoverable: true,
+          text: 'Connection interrupted. Waiting for the complete answer' }
+      ] } });
+      for (let pass = 0; pass < 30; pass++) {
+        const status = (await request('POST', '/status', { browser: 'eeeeeeeeeeeeeeee6666', body: { openConversations: [] } })).body;
+        if (!(status.repairs as Array<{ conversationId: string }>).some(row => row.conversationId === conversationId) &&
+            (await sessionControlsFor(sessionId)).pageless) break;
+      }
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: 'pageless-held-turn', pageless: true });
+      await stopSessionTurn(sessionId, 'pageless-held-turn');
+      expect((await request('GET', '/status')).body.stopTurns).toEqual([]);
+      expect((await getSession(sessionId))?.activeTurnId).toBeNull();
+      const ended = (await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end');
+      expect(ended).toEqual([expect.objectContaining({ turnId: 'pageless-held-turn', outcome: 'stopped', source: 'app' })]);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: null });
+    } finally { vi.useRealTimers(); }
+  });
+  it('keeps a pageless held turn open when /events renews the same turn during the controls read (#2284)', async () => {
+    const { stopSessionTurn, sessionControlsFor } = await import('../src/main/bridge.js');
+    const { promises: fs } = await import('node:fs');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-666666666666';
+    vi.useFakeTimers();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const readingControls = new Promise<void>(resolve => { entered = resolve; });
+    const openFile = fs.open.bind(fs);
+    let spy: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const sessionId = await active(conversationId, 'renewed-held-turn');
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'chat_error', time: Date.now(), turnId: 'renewed-held-turn', recoverable: true,
+          text: 'Connection interrupted. Waiting for the complete answer' }
+      ] } });
+      for (let pass = 0; pass < 30; pass++) {
+        const status = (await request('POST', '/status', { browser: 'eeeeeeeeeeeeeeee7777', body: { openConversations: [] } })).body;
+        if (!(status.repairs as Array<{ conversationId: string }>).some(row => row.conversationId === conversationId) &&
+            (await sessionControlsFor(sessionId)).pageless) break;
+      }
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: 'renewed-held-turn', pageless: true });
+      let planOpens = 0;
+      spy = vi.spyOn(fs, 'open').mockImplementation((async (...args: Parameters<typeof fs.open>) => {
+        if (String(args[0]).includes(sessionId) && String(args[0]).endsWith('plan.json')) {
+          planOpens += 1;
+          if (planOpens === 2) { entered(); await gate; }
+        }
+        return openFile(...args);
+      }) as typeof fs.open);
+      const stopping = stopSessionTurn(sessionId, 'renewed-held-turn');
+      await readingControls;
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'assistant_message', time: Date.now(), turnId: 'renewed-held-turn', text: 'still streaming', messageId: 'a-renewed', state: 'streaming', activeNow: true }
+      ] } });
+      release();
+      await stopping;
+      expect((await getSession(sessionId))?.activeTurnId).toBe('renewed-held-turn');
+      expect((await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end')).toEqual([]);
+      expect((await request('GET', '/status')).body.stopTurns).toHaveLength(1);
+    } finally {
+      release();
+      spy?.mockRestore();
+      vi.useRealTimers();
+    }
+  });
   it('ends an unheld turn once when two Stops arrive together (CodeRabbit on #2291)', async () => {
     const { stopSessionTurn } = await import('../src/main/bridge.js');
     const { promises: fs } = await import('node:fs');
@@ -21810,6 +22139,9 @@ describe('emergency conversation length recovery', () => {
     expect((await request('POST', '/events', { body: { conversationId, events: [error()] } })).status).toBe(200);
     expect(continuationForSession(sessionId)).toBeNull();
     expect(opened).toEqual([]);
+    expect(await readEvents(sessionId, { kinds: ['chat_error'] })).toEqual([
+      expect.objectContaining({ conversationId, reason: 'conversation_length', recoverable: false })
+    ]);
     await compactSession(sessionId);
     await waitForOpened(1, 10_000);
     expect(continuationForSession(sessionId)).toMatchObject({ emergency: true, automatic: false, state: 'awaiting-chat' });
@@ -21821,10 +22153,15 @@ describe('emergency conversation length recovery', () => {
     await request('POST', '/events', { body: { conversationId, events: [
       { ...error(), reason: undefined },
       { ...error(), text: 'A different provider problem' },
+      { ...error(), recoverable: true },
+      { ...error(), recoverable: undefined },
+      { ...error(), blocking: true },
       { kind: 'assistant_message', time: Date.now(), messageId: 'quoted-error', text: limit, state: 'final', final: true }
     ] } });
     expect(continuationForSession(sessionId)).toBeNull();
     expect(opened).toEqual([]);
+    expect((await readEvents(sessionId, { kinds: ['chat_error'] })).some(event =>
+      event.kind === 'chat_error' && event.reason === 'conversation_length')).toBe(false);
   });
 
   it('retains native Project affinity on a first-time emergency', async () => {

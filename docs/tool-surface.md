@@ -79,6 +79,12 @@ first non-zero one. Batching exists to spend one connector round trip instead of
 related checks. The `apply_patch` interception and the benign-non-zero-exit classification
 apply to single-command calls only.
 
+Shell commands receive native filesystem paths. If a call fails with `INVALID_COMMAND_PATH`,
+the command text contains an app virtual path such as `/Workspace/src`; the host shell does not
+understand that path. Set `workdir` to the approved project folder and use relative paths in
+`cmd`, or use the folder's native filesystem path. This validation happens before the command
+runs and is separate from ChatGPT approval and the application-wide command policy.
+
 Settings can optionally enforce one application-wide command policy. It is disabled by default;
 while disabled, command behavior is unchanged and the saved mode and rules remain available.
 Allowlist mode permits only `cmd` items matching an exact argv rule such as `git status`, or a
@@ -178,7 +184,15 @@ called directly. Each connector has its own `exec`, limited to its own tools.
 ### Browser tools (all platforms)
 
 `browser_tabs` lists and opens tabs in the user's existing Chrome, Edge or Brave through the
-companion extension and attaches or releases them. `browser_snapshot` reads a tab's DOM without
+companion extension and attaches or releases them. Explicit `new_window` opens a separate
+normal window in the same profile, requesting no focus change; both `new` and `new_window`
+require control permission. A creation receipt survives attachment failure. If a window creation
+receipt does not identify one exact tab, list tabs rather than creating another window.
+Set `ownedOnly:true` on a list to return only tabs held by the exact session/request and its
+proved request aliases, before text filtering, pagination and counts. Anonymous callers and older
+extensions that do not confirm the filter are refused. This is a discovery filter, not an independent
+browser profile or a restriction on the existing general inspection permissions.
+`browser_snapshot` reads a tab's DOM without
 attaching, including protected ChatGPT tabs. An attached tab also accepts `browser_screenshot`,
 `browser_navigate`, `browser_action` (click, hover, fill, type, select, key, scroll, drag and
 dialogs), `browser_evaluate`, `browser_console` and `browser_network`. Input works in the

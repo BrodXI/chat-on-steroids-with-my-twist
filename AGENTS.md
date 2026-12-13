@@ -210,7 +210,7 @@ define the tool/config/wire contract. README and worklogs are secondary and can 
 | Goal / Loop | Off, preferred mode Goal. Both decision backends default to ChatGPT, helper `gpt-6` High (`DEFAULT_HELPER_CHAT_MODEL`, which High runs on its thinking lane); a config holding a superseded helper (`SUPERSEDED_HELPER_CHAT_MODELS`: `gpt-5.6-sol`, `gpt-6-thinking`) adopts it on load. | API uses the configured OpenRouter/custom endpoint and stored model. These defaults are not account-availability proof. |
 | Ordinary new-chat model | Automatic: no persisted model or reasoning override. | Optional `ui.defaultChatModel` / `ui.defaultChatReasoning` apply only to a fresh ordinary chat before it has a conversation selection. A recorded conversation or accepted opening input wins. Worker and Goal/Loop/Plan defaults remain separate. |
 | Desktop | Windows on; macOS retains its off default and separate native OS consent; Linux supports extension browser control. | Existing screen/control grants also govern browser tools; unsupported native clipboard remains masked. No new per-tab permission dialog. |
-| Shell/UI | Dark theme, minimize to tray, no automatic connector connection/login startup by default. | Optional browser/finish/plan choices are resolved by current config and their consumer, not invented from absent fields. |
+| Shell/UI | Dark theme, minimize to tray, show tray icon on macOS (default on; `ui.showTrayIcon`), no automatic connector connection/login startup by default. | Optional browser/finish/plan choices are resolved by current config and their consumer, not invented from absent fields. |
 | Command policy | Off, in Allowlist mode, with no rules. | Missing legacy settings stay Off; a missing mode defaults to Allowlist. Rules and mode persist while Off. An enabled empty Allowlist rejects every launch; an enabled empty Denylist permits simple supported commands. |
 | Plugin auto-refresh | On. | Configs written before the setting existed read Off (schema default); conservative recovery also turns it off. While it is off and `ui.autoRefreshPluginsAsked` is not set, the window offers it once (`pluginRefresh:offer`); either answer sets `autoRefreshPluginsAsked`, which a settings save never clears. Local status/discovery never claims ChatGPT refreshed its connector snapshot. |
 | Turn-done notifications | On (`ui.turnNotifications`, missing means on). | Codex's turn-completion notification. `turn-notifications.ts` watches session changes and notifies once per newer `lastTurnEndAt` of a top-level chat whose outcome is `completed` and has no new active turn, while the window is unfocused. Seeded from the session list at startup, so older turns never notify. Workers, helpers, chats whose Goal/Loop switch is on, and chats that got a Session-finish or stuck notice in the last 2 minutes stay quiet. The body is the answer's first paragraph as plain text (140 characters). On Linux, clicking this or a Session-finish notification explicitly requests the recorded ChatGPT conversation in the selected browser (`openSessionChat`: reuse the existing tab, otherwise open one). A missing or malformed recorded conversation ID is refused without opening a tab or focusing CoS. Windows/macOS still open the chat in CoS. The Session-finish notification's **Write Directly** action always opens the CoS composer. The native notice objects are retained for clicks/actions (bounded to 128 notices/24 hours) so a GC'd Electron wrapper cannot silently lose the click; logs distinguish the received click from the dispatched browser reveal, which does not guarantee OS window focus. Notice objects and click handlers belong to the current Electron process: a notification left visible by GNOME across an app restart cannot be relied on to respond to clicks; only notifications issued by the new process are actionable. No automatic browser activation happens until the user clicks. |
@@ -259,7 +259,7 @@ Paths in this section are repository-relative. Most mechanisms have `main`, `sha
 | Durable history | `src/main/session/{store,recorder,correlation,summarize,progress}.ts`, `src/shared/{session,chronology}.ts`: canonical messages, tool truth, chronology and indexes. A tool call's `summary` (title, detail, metric) is recorded in English from a fixed set of phrases; `src/renderer/tool-titles.ts` translates them where they are shown (tool cards, the live activity line, sub-agent activity and cards), saved chats included, and leaves anything else (paths, commands, errors) as recorded. A new phrase in `summarize.ts` needs its row there and its catalog entries (`test/tool-titles.test.ts` runs every phrase through it). |
 | Input | `src/main/session/{input,start-input,input-history,input-attachments,input-images,prompt}.ts`, `src/shared/{input,user-prompt}.ts`: outbox, native files, prompt frame and receipts. |
 | Finish/planning | `src/main/session/finish.ts`, `task-request.ts`, `goal.ts`, `src/shared/{finish,task-progress}.ts`: held turn, decision/plan invocation and cancellation. |
-| Continuation | `src/main/session/{continuation,resume-gate,handoff,handoff-prompt}.ts`: A→B transaction, send ambiguity and exact brief. |
+| Continuation | `src/main/session/{continuation,resume-gate,handoff,handoff-prompt}.ts`: A→B transaction, send ambiguity and exact brief. `sessions:compact` / `compactSession(id, focus?)` and durable continuations carry an optional one-off `focus` (at most `MAX_COMPACT_FOCUS_CHARS`, refused when longer rather than silently truncated; normalized to `null` when absent/damaged in saved WALs) for `/compact <focus>`. |
 | Automation | `src/main/goal.ts`, `src/shared/{goal,goal-templates}.ts`: objectives, switches, obligations, provider/helper decisions. |
 | Agents | `src/main/agents.ts`, `src/renderer/{agent-panel,agent-communication,agent-activity}.ts`: independent prime families, staged mutations and addressed messages. A worker opens on its Activity (#105): its task, its tool calls once each in first-appearance order with their latest record, and the files its successful calls changed; `sessions:events` with `actions: true` reads only `session_start` and `tool_call` rows for it, and a window without `session_start` says earlier actions are in the conversation. |
 | Worker Git worktrees | `src/main/worktrees/`, `src/main/workspace.ts`: approved isolated checkouts, marker-verified ownership and exact worker workspace resolution. |
@@ -452,6 +452,8 @@ the finish setting controls `session_finish`. Windows publishes four observation
 screen access, nine input/launch methods under control, and clipboard methods under their own
 permissions. Multiline `type_text` additionally requires clipboard write. macOS `computer`
 registration can exist for control or clipboard access; each action rechecks its own permission.
+
+`mcp.browserToolsEnabled` (Settings → Desktop permissions, default on) controls only CoS's model-facing browser MCP tools. Explicit changes invalidate discovery and refresh publication; live browser dispatch and queued browser work recheck the switch. Native permissions, companion transport and external MCP plugins are unchanged.
 
 ChatGPT may cache one surface's complete tool list. Core/Desktop exposure is monotonic for an
 endpoint lifetime: a previously exposed schema can remain while a revoked handler returns
@@ -2461,6 +2463,13 @@ revisions cannot replace the newest question's ownership. Other errors retain th
 30-second/turn rules and exact Thinking-failed policy. A new question or different error stays
 visible. Legacy duplicate rows fold in presentation without rewriting forensic history.
 
+Exact native maximum-length notices use `reason: conversation_length`, require an
+explicit non-recoverable, non-blocking classification and retain the reporting
+conversation ID and Project affinity. The first typed notice after a human-authored
+question owns that episode across reloads; automatic follow-ups and continuation
+markers do not reset it. Only the current frontend's durable notice may authorize
+its existing emergency continuation path.
+
 Every recorded chat-error card includes a short next-step explanation. Preserve the browser's
 blocking/recoverable classification for presentation; unknown legacy errors give manual guidance
 without promising automatic retry. Show the existing matching repair receipt in the card and
@@ -3066,14 +3075,19 @@ through a debugger. This fixture is not signed-in ChatGPT or installed-runtime a
 
 Chrome 125+ grants the companion required `debugger`, `tabs` and HTTP(S) host access. The app
 adds no per-tab approval UI: existing screen/control settings govern observation/input and
-Read-only still masks mutation. Only an explicit `browser_tabs new` creates a tab; listing or
-attaching never activates one. A soft blue edge glow, without a hard border or text badge,
+Read-only still masks mutation. Explicit `browser_tabs new` creates a background tab in the
+conversation's owned window when available; `browser_tabs new_window` requests a separate normal,
+unfocused window in the same browser profile. Listing or attaching never activates one. A soft blue edge glow, without a hard border or text badge,
 identifies an attached tab; release removes the
 indicator and debugger without closing the page. Chrome's own permission/debugger UI remains.
 New tabs begin at their requested URL through `tabs.create`; debugger acquisition no longer
 precedes that navigation on a temporary `about:blank` page. Creation and attachment have separate
 receipts: `created: true` survives an `attachmentError`, retaining the same tab handle for inspection
-or deliberate attachment. A known attachment limit fails before creating a tab. The existing
+or deliberate attachment. New-window creation likewise retains its creation receipt independently
+of attachment. Only a single exact unclaimed tab in the returned window receipt may be attached;
+never guess from a later tab query. An unresolved receipt says to list tabs without repeating
+creation. Live write permission and the returned window are checked again before debugger
+acquisition. A known attachment limit fails before creating a tab. The existing
 bounded readiness wait observes document commit, not completion of every subresource, and releases
 its listeners on closure. It never opens a replacement. Chrome answers no `Page.enable` on a tab it
 discarded (`status: unloaded` or `discarded: true`, #1568), so an explicit attach first reloads that
@@ -3089,7 +3103,7 @@ foreground behavior and are not a browser-tool fallback.
 
 `mcp/tools-browser.ts` registers eight Desktop tools through the normal kernel, including code
 mode and recording. Screen permits list/attach/release, snapshots, screenshots and diagnostics;
-control permits new/close/navigation/input and page JavaScript. Execution retains exact durable
+control permits new/new_window/close/navigation/input and page JavaScript. Execution retains exact durable
 session ownership, or a permitted `request:<id>` while exact attribution is pending. Only truly
 headerless calls use the legacy anonymous principal. At claim, the paired bridge resolves the
 browser's bounded held-request hints through the canonical correlation index. Only request
@@ -3097,6 +3111,12 @@ principals proved to belong to the current durable session become aliases, inclu
 Compact & Resume. Unknown requests and anonymous leases cannot be adopted by guessing. Live
 policy and caller attachment are checked at handout and before page input, including late proof.
 Active executor/orchestration pages are protected from competing browser actions.
+
+`browser_tabs` list accepts optional `ownedOnly:true`. The extension uses its existing lease
+predicate, including only exact proved request aliases, before title/URL filtering and pagination.
+It rechecks read permission after querying tabs. The broker refuses anonymous principals and
+unconfirmed scoped replies from older extensions or replies containing foreign-owned rows.
+Ordinary lists and inspection permissions are unchanged; this is not browser-profile isolation.
 
 `browser_snapshot` can review any chosen HTTP(S) tab without acquiring a debugger, including
 active ChatGPT pages and tabs attached by another caller. This fixed isolated-world reader returns
@@ -3130,7 +3150,24 @@ tab list from one browser carries `browser: { id, name, host }`, also when it is
 the broker writes it from its own poll record, never from the extension's reply. `host` is discovery
 information on the same trust as the header the app already routes by (the extension reports it itself): it says
 which kind of browser an id belongs to, not who controls it, and it is not proof of ownership or a host
-generation (#482). The MV3 custodian persists leases and
+generation (#482).
+Verified built-in browser binding (#2356). Every `browsers` entry, and the `browser` of a tab list, also carries
+`binding: { verified, generation? }`. `verified` is true only when the app itself established that the poller is the
+built-in browser's own worker: the broker's `poll(browserId, name, enabled, host, instance)` takes the instance proof the
+app minted for that worker and handed only to it, and it counts only together with host `cos`. The header, a browser id
+or a name a companion supplies never verifies; a poll for a verified browser's id without the proof gets no work and
+changes nothing. `generation` is an opaque, non-secret label for one continuous worker instance, minted by the broker; a
+replacement worker, a reconnect after presence lapsed and a broker reset each mint a new one, and an old one never becomes
+valid again. It authorizes nothing and exposes no secret. A browser tool call may name `expectedGeneration`: the broker
+refuses a call whose generation is not the current one before queueing it, again at the claim (nothing is dispatched), and
+a result from a host replaced after dispatch is refused; the call then stays `BROWSER_RESULT_UNCONFIRMED` and is never
+replayed. A call that names none behaves as before. Landed in slices: the broker contract first (instance proof,
+generation, `expectedGeneration` in `BrowserControlBroker.execute`); then the proof itself: `ExtensionWorkerLink` mints one
+per linked worker (`src/main/cos-browser/worker-instance.ts`), answers it only on that worker's own `cos-browser:api`
+channel under the call name `cos.workerInstance` (never forwarded to `chrome.*`), and releases it when the worker stops or
+the link closes; the worker sends it as the `x-extension-instance` header of its authenticated `/browser-control` requests only (never on `/hello`, pairing or any other route), and the bridge passes it to
+`poll` only when it is a proof the app minted and has not released. A poll for a verified browser's id without a valid proof gets no work and is logged (one line a minute per browser, never the proof). A restarted worker gets a new proof and so a new
+generation. Every browser tool's schema offers an optional `expectedGeneration` (a UUID: the `binding.generation` a `browser_tabs` list showed); the broker enforces it as above. Live proof of a stale generation across a real browser restart is still to do. The MV3 custodian persists leases and
 one pending result receipt in session storage. After worker reconstruction it renews debugger
 subscriptions; it does not auto-attach a debugger Chrome has cancelled. Detach/unpair/restart
 revoke custody. In-flight work cannot borrow a replacement lease.
@@ -4215,7 +4252,10 @@ awaiting-summary -> awaiting-chat -> claimed -> committing -> committed
    `turn_end`, exactly one nonempty final. That outranks the mounted Fiber shape, which can
    lose the terminal when ChatGPT remounts a long answer under another assistant id. A second
    generation for the same user message (Retry/regenerate) fails closed; never pick the
-   newest final. After #1205 resolves the native GPT-6 `dil` reference to its
+   newest final. Interval boundaries use durable first-appearance order rather than presentation
+   grouping. A subsequent continuation marker is a question boundary even if shown as an
+   injected message. A known generation question id must name the handoff's exact anchor.
+   After #1205 resolves the native GPT-6 `dil` reference to its
    `fallbackMarkdown`, large stable finals can still have more than 120k of
    rendered HTML. The page attaches a bounded (256k), escaped visible-text
    rendering only with a unique, exact native/Fiber/selection message owner;
@@ -4338,6 +4378,13 @@ session and selection both name A. Placement and bootstrap project that one inte
 picker still verifies and records its own selection before Send. Legacy or unobserved selection
 stays null and is never reconstructed from a later change in A.
 
+The WAL is one file for all continuation tokens. In addition to the per-token checkpoint
+locks, serialize whole-file commit generations until their persisted records are published;
+background snapshots read current records at write time. The first durable source dispatch
+records the automatic handover's `askedAt` in that same generation, rather than starting its
+deadline again after a restart. Older records without a usable timestamp retain the existing
+restore-time fallback.
+
 Project entry grants its editor-hydration deadline once per opening. Alternating source and
 Project routes cannot renew that deadline. After the three existing emergency opening pickups
 fail before dispatch and no browser command remains, the bridge durably abandons that exact
@@ -4373,11 +4420,14 @@ The browser says writing only with current generation proof for the marked summa
 a sent checkpoint alone means waiting. Bootstrap folds require the app's exact recorded opening
 message id plus current route/epoch. Retired folds unwrap all native children and controls.
 
-Native ChatGPT Project destinations enter through the source chat's exact native Project-home
-link. The provider may move that control between top-level shells, so
-`chatgpt-dom.js::enterProject` identifies it by exact same-origin Project target rather than a
-header/banner wrapper, excludes transcript/extension/hidden-kept-page links and requires one
-visible candidate. The link alone is not readiness: the source editor must be mounted, empty,
+Native ChatGPT Project destinations enter through the source chat's exact native Project control.
+`chatgpt-dom.js::enterProject` prefers a unique same-origin Project-home link, independent of its
+header/banner wrapper. In the December shell without that link it finds the visible ChatGPT
+sidebar row by exact provider Project ID and requires its unique named non-menu new-chat action.
+The Project name only associates that action with its row, never identifies a Project.
+It excludes transcript/extension/hidden-kept-page controls, preserves ambiguity refusals and
+reveals a collapsed sidebar and Projects section once when needed within the same readiness
+budget. A control alone is not readiness: the source editor must be mounted, empty,
 idle and attachment-free before the one click. Source readiness has a bounded 60-second phase;
 the native transition then gets its own bounded 12-second phase. Destination proof requires the
 exact Project home, a connected ready editor and no displayed source turns. ChatGPT keeps the text of a
@@ -4411,8 +4461,16 @@ When an automatic Compact & Resume's page acks `project-entry:source-ready-timeo
 (`releaseContinuationDestinationSendNow`) instead of aborting, logs it, and the next opening pickup
 offers the same brief again (#1882: ChatGPT limiting history or a region change made the Project open
 late, and the written brief was thrown away). A manual press, a user interruption or any other
-failure still aborts. After its three quick opening pickups an automatic ticket tries once an hour
+failure still aborts. After its three quick opening pickups an ordinary automatic ticket tries once an hour
 (`AUTOMATIC_OPENING_SLOW_MS`, logged once): while open it owns the chat's recovery, so it must not stop.
+An emergency ticket that never dispatched and has no live browser command instead follows the bounded
+abandonment rule above; dispatched destinations retain their reconciliation.
+Resume's destination dispatch checkpoint is taken only when native Send is ready. The existing
+exact draft lease may follow one unchanged editor remount while the authorization is pending,
+without requesting a second dispatch. A temporarily redrawn Send control waits within the
+same readiness deadline. The native click owns the receipt; a definitively unclicked,
+untouched draft may be withdrawn and reported failed, but a possible click retains marker
+reconciliation and the journal gate.
 A dispatched new-chat send (`destinationSend` `dispatched-unresolved`) is never replayed, so no pickup is queued for
 it; while no browser attempt is out, each quarter hour still counts as one of the three opening pickups (logged:
 "its new chat has not reported back"). After them, an automatic ticket of a chat with Goal or Loop on ends and the chat
@@ -4424,7 +4482,7 @@ ticket owns nothing and the chat's next automatic ticket files as after any ende
 One exception, measured: a replacement tab opens the source at `/c/<id>` and ChatGPT rewrites that
 route twice (`/g/<project>/c/<id>`, then with the Project's name). A click between the two is
 taken and then dropped by the second rewrite (8 of 14 handoffs in a Project timed out on
-2026-10-10). The source route changing under the click is that drop, so the same single link is
+2026-10-10). The source route changing under the click is that drop, so the same exact Project's control is
 clicked again, at most twice (`PROJECT_RECLICKS`); a 250 ms watch sees `replaceState`, which
 mutates no DOM. On a failed entry the worker retires that source tab (`?clf=<id>&clf_project=1`)
 after the page proves it idle and empty (`retireFailedCommandTab`, `failedEntry` in content.js).
@@ -6382,7 +6440,9 @@ Page side: fiber.js decides ownership once (`ownResult`, `ownRequestPath`, `ownS
 proven app id, then proven link, then the configured/proven name, except that a name match on a
 surface with a proven app but a different id is foreign. Rows carry `own`; content.js trusts it.
 Turns carry `sightings` for every connector's result rows, emitted once per request id as
-`app_sightings`. The Core @-mention, plugin refresh (`ownSnapshot`, native installed-link IDs) and the
+`app_sightings`. A live shell message whose request id conflicts with its cached counterpart
+invalidates the whole metadata observation, including any sightings collected earlier in that pass.
+The Core @-mention, plugin refresh (`ownSnapshot`, native installed-link IDs) and the
 Plugins catalog limit use proven ids first.
 Request-id traces (#1752, diagnostics only): usage.js also walks every frame of a chat's response
 stream (HTTP and socket) for id-named fields holding a request-id-shaped value that is neither the
@@ -6565,8 +6625,8 @@ polls, cut to fields that are a flag, a number, the running turn's id or one of 
 words: Stop pending, automation and block, how a message sent now would be delivered
 (`canSendDirectly`, `canInject`, `queueAtFinish`), whether the turn's finish is held or waited
 on, the deadlines the app holds for the chat (`recovery`, `goalWait`) and the compaction it is
-in or has just finished (`job`: stage, both send states, and an error masked and cut like other
-text). Drafts, the objective, the plan, and the continuation's token and ids are not
+in or has just finished (`job`: stage, both send states, `nextTryAt`, and an error masked and cut like other
+text; the stage is `handoff-pending`, `opening`, `retrying`, `waiting-for-browser`, `done` or `failed`, and `retrying` is an automatic ticket whose brief is saved after ChatGPT did not open the source Project in time, busy until its next opening pickup at `nextTryAt`, null when unknown or already due). Drafts, the objective, the plan, and the continuation's token and ids are not
 published. If a compaction moves the session to another chat while the read runs, `live` is
 null instead of describing a different chat than `session`. Start and stop are serialized; a
 settings change starts or stops it only when the switch changes. Shutdown stops it in the
@@ -6600,7 +6660,7 @@ is the message id, as for the composer's New chat, so a retry of an id whose row
 before the first send is proven (#2247, #2248); an optional `model` and `reasoningEffort`, always
 together, must resolve in the saved catalog to an entry offering that effort and are filed under its
 id, else 409 `models_unknown`, `model_unknown` or `effort_unavailable`; without them the row keeps
-null and ChatGPT its own selection), `POST /v1/inputs/{id}/cancel`, and
+null and ChatGPT its own selection), `POST /v1/inputs/{id}/cancel` (an unconfirmed tool message is refused as `not_cancellable`; `{ "dismissUnconfirmed": true }` retires its record for a person who decided it did not arrive: `dismissUnconfirmedInput` ends it as cancelled with the "will not be resent" outcome, `delivery` stays `unconfirmed` and the reply says `dismissed: true`; refused while a tool call of that chat still runs), and
 `POST /v1/sessions/{id}/stop` with `{ "turnId" }` from `live.activeTurnId`, which calls
 `stopSessionTurn` exactly as the Stop button does (Goal/Loop off, a 202 with the chat's `live`,
 409 `turn_not_running` when that answer is no longer running; the recorded `turn_end` is the proof
@@ -7289,6 +7349,28 @@ are separate checks; inspect the actual assembled artifacts. Hooks installed wit
 `npm run hooks:install` help keep personal identities/session provenance out of public history.
 Release completion requires every target, assembly/hash check, Publish and public artifact
 inspection to pass, preserving the user's exact requested title/changelog.
+
+ChatGPT's annotation marker (#2461). A turn can end with a final answer that is only the literal `:codex-annotation` (with or
+without its `{index id}` part), after a person annotated an earlier answer. ChatGPT ends that turn itself, so the app keeps it
+as recorded: no new outcome and no edited text. `/events` writes one app-log line per message (`session/annotation-marker.ts`),
+naming the chat and never the text, so a Diagnostics report shows it.
+
+Translatable app notes (#2343). A `note` event may carry `key` and `args` beside its English `message`. The English sentence
+stays the forensic record and what exports and the Control API read; `key` is the English template (`{0}`, `{1}` for arguments),
+which is also its entry in every language catalog, and `args` the strings that fill it. The timeline note and the recovery
+banner show `t(key, args)` when `key` is one of the notes listed in `src/shared/app-notes.ts`, and the recorded sentence
+otherwise (older recordings, unknown keys). A site migrates by adding its template to `APP_NOTES`, its 12 catalog entries, and
+calling `recordAppNote(sessionId, key, args)` instead of `recordNote`; nothing existing changes until its site is migrated.
+Migrated so far: the "the browser did not pick up this chat's recovery" note, the two "This chat stopped" notes, the Compact & Resume "still waiting for this chat's handoff" note the "Stopped trying to recover this chat" note, and the sleeping-worker process audit note, the three Goal notes (reached with held reviewer findings, paused on a reviewer finding, paused on a repeated answer; their quoted text is an argument).
+
+Bumping sharp (#2453): `docs/licenses/native/sources.json` is a cumulative inventory, and its `packages` must equal the
+locked native packages, so `verify:notices` fails until it is updated. Do not just edit `packages`: run
+`scripts/update-native-sources.mjs` (first without `--apply`, which downloads and checks everything and prints the plan and the manual TODOs, then again with `--apply`, which writes the files; arguments in its header: the sharp-libvips tag and the one before it, the
+build-win64-mxe tag, the MXE base branch and the two dated Rust nightlies the release logs record). It appends the
+component archives from the recipe (`build/posix.sh`), the build repositories, the rust-src archives, the crates of
+librsvg's Cargo.lock and of the vendored standard library, and the matching `COMPONENT-NOTICES.txt` sections, then
+refreshes the notices hash. The crate set is exact only from the release CI logs (`Locking 0 packages`, rustc and
+cargo-c versions); update the versions in `SOURCE-BUILD.md` and `README.md` by hand.
 
 ## 21. Known implementation gaps — not intended behavior
 

@@ -991,9 +991,10 @@ var CLF_DOM = (() => {
     const compact = text => String(text || '').replace(/\s+/g, '');
     const insertedText = compact(editorText(box));
     let touched = false;
+    let ownEdit = false;
     let files = [];
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
-    const changed = event => { if (event.isTrusted) touched = true; };
+    const changed = event => { if (event.isTrusted && !(ownEdit && (event.type === 'input' || event.type === 'change'))) touched = true; };
     for (const name of events) host?.addEventListener(name, changed, true);
     // Keep the existing refusal conditions, but distinguish them in upload diagnostics.
     // These fixed codes never include draft text, file names or event contents.
@@ -1015,6 +1016,10 @@ var CLF_DOM = (() => {
     };
     return {
       attachments(nodes) { if (same()) files = [...nodes]; },
+      unmodified: () => !touched && stillCurrent(),
+      // Native execCommand can synchronously emit trusted input for our own mention.
+      // Ignore only that bounded synchronous edit, not subsequent user activity.
+      editOwn(run) { ownEdit = true; try { return run(); } finally { ownEdit = false; } },
       untouched: same,
       untouchedFailure,
       current: ownsAttachments,
@@ -1041,7 +1046,7 @@ var CLF_DOM = (() => {
        * #744: React can remount the composer between insertion and Send and keep the exact text.
        * The lease follows that replacement once, and only when nothing else could have written
        * it: no trusted edit, no attachment on either side, the same compact text. Callers allow
-       * this only before Send authorization, where a fresh press cannot deliver twice.
+       * this before the native click, including a Resume's one already-authorized Send.
        */
       rebind() {
         if (rebound || touched || files.length || !stillCurrent() || same()) return false;
@@ -2948,7 +2953,16 @@ var CLF_DOM = (() => {
   function promptWithoutMentions(box) {
     const clone = box.cloneNode(true);
     for (const chip of clone.querySelectorAll(APP_MENTION_CHIP)) chip.remove();
-    return String(clone.textContent || '').replace(/\s+/g, '');
+    // Use the same authored-text projection as insertion and draft custody.
+    // A rich link may inject a stylesheet when the mention redraws the editor.
+    return editorText(clone).replace(/\s+/g, '');
+  }
+
+  function appMentionNodes(box, path) {
+    return [...box.querySelectorAll(APP_MENTION_CHIP)].filter(node =>
+      (node.getAttribute('app-mention-path') || node.getAttribute('data-prompt-link-href')) === path &&
+      (!node.hasAttribute('app-mention-path') || !node.hasAttribute('data-prompt-link-href') ||
+        node.getAttribute('app-mention-path') === node.getAttribute('data-prompt-link-href')));
   }
 
   /**
@@ -2980,19 +2994,19 @@ var CLF_DOM = (() => {
       // the editor can hold text that one measure counts and the other does not, and that
       // difference alone must never stop a prompt that was already approved.
       const expected = plain();
-      const before = new Set(box.querySelectorAll('[app-mention-path]'));
+      const before = new Set(appMentionNodes(box, path));
       box.focus();
       const selection = document.getSelection();
       if (!selection || document.activeElement !== box) return null;
       selection.selectAllChildren(box);
       selection.collapseToEnd();
       if (!document.execCommand('insertHTML', false, ` ${token.outerHTML}`)) return plain() === expected ? null : false;
-      const added = [...box.querySelectorAll('[app-mention-path]')].find(node => !before.has(node) && node.getAttribute('app-mention-path') === path);
+      const added = appMentionNodes(box, path).find(node => !before.has(node));
       if (added && plain() === expected) return added;
       // The editor kept the markup as text, or changed the prompt: take the edit back and send
       // the prompt as it was. Only a prompt that cannot be restored is not sent.
       document.execCommand('undo', false);
-      const left = [...box.querySelectorAll(`[app-mention-path="${path}"]`)].filter(node => !before.has(node));
+      const left = appMentionNodes(box, path).filter(node => !before.has(node));
       for (const node of left) node.remove();
       return plain() === expected ? null : false;
     } catch {
@@ -3008,12 +3022,12 @@ var CLF_DOM = (() => {
     channel.port2.postMessage(null);
   }
 
-  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false } = {}) {
+  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false, resumeDraft = null, onNativeClick = null } = {}) {
     // Why a Send ended without acceptance, as one short code for the caller's diagnostics (#820).
     // It names the first refusal only and never changes what Send does.
     const refused = (why) => { try { explain?.(why); } catch { /* Diagnostics never change Send. */ } return false; };
     try {
-      const box = composer();
+      let box = composer();
       if (!box || !box.isConnected) return refused('editor-missing');
       if (!stillCurrent()) return refused('chat-changed');
       // A message for the running turn goes out while ChatGPT works: its composer offers Send once it
@@ -3021,7 +3035,7 @@ var CLF_DOM = (() => {
       // below accepts it, so this never relies on Stop or a cleared composer.
       const busy = () => !whileGenerating && generating();
       if (whileGenerating ? !acceptUserReceipt : generating() || stopButton()) return refused('page-busy');
-      if (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') return refused('editor-disabled');
+      if (!resumeDraft && (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false')) return refused('editor-disabled');
       // Rich editors use adjacent paragraphs for newlines; textContent concatenates
       // their words. Preserve those boundaries when matching the rendered user message.
       const draftText = () => (typeof box.innerText === 'string' ? box.innerText : [...box.childNodes]
@@ -3081,6 +3095,7 @@ var CLF_DOM = (() => {
         let done = false;
         let attempted = false;
         let authorizing = false;
+        let authorized = false;
         let observer = null;
         let timer = null;
         let unsubscribeEvidence = null;
@@ -3096,7 +3111,7 @@ var CLF_DOM = (() => {
         let mentionedDraft = null;
         let mentionPlain = '';
         let priorMentions = new Set();
-        const ownMentions = () => mentionAdded ? [...box.querySelectorAll(`[app-mention-path="${mention.path}"]`)].filter(node => !priorMentions.has(node)) : [];
+        const ownMentions = () => mentionAdded ? appMentionNodes(box, mention.path).filter(node => !priorMentions.has(node)) : [];
         const finish = (value, why = attempted ? 'not-accepted' : 'send-not-ready') => {
           if (done) return;
           if (!value) refused(why);
@@ -3131,7 +3146,8 @@ var CLF_DOM = (() => {
           // Only the prompt as it was approved may be sent, with or without the token. Named apart
           // from a user's edit: four worker wakes failed this way at once in #1086, all reported
           // as draft-changed, so the log could not say which step refused them.
-          if (promptWithoutMentions(box) !== mentionPlain) return finish(false, 'mention-changed');
+          if (promptWithoutMentions(box) !== mentionPlain ||
+              (resumeDraft && (!resumeDraft.unmodified() || hasComposerAttachments()))) return finish(false, 'mention-changed');
           mentionedDraft = draftText();
           const resume = resumeClick;
           resumeClick = null;
@@ -3148,6 +3164,19 @@ var CLF_DOM = (() => {
             return;
           }
           if (mentioning) return settleMention();
+          // Resume has one exact command-owned draft. React may replace its editor or
+          // Send control during the durable authorization round trip. Follow only the
+          // untouched draft lease (at most one editor remount), never a user's edit.
+          if (resumeDraft) {
+            if (!resumeDraft.unmodified() || hasComposerAttachments()) return finish(false, 'draft-changed');
+            // During a hydration gap there may briefly be no rendered composer.
+            // Wait under the existing readiness deadline; never reinsert text.
+            if (!composer()) return;
+            if (composer() !== box) {
+              if (mentionTried || !resumeDraft.rebind()) return finish(false, 'draft-changed');
+              box = composer();
+            }
+          }
           // React can enable/mount Send after accepting our editor input. Observe that
           // readiness through this same bounded operation; neither a guessed Enter nor
           // an unrelated Stop/composer-clear is evidence that this draft was submitted.
@@ -3156,11 +3185,11 @@ var CLF_DOM = (() => {
           if (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') return;
           const button = sendButton();
           if (!sendButtonEnabled(button)) return;
-          if (authorizing) return;
+          if (authorizing && !authorized) return;
           const click = (resumed = false) => {
             if (done) return;
             // After our own mention the editor may have drawn its Send control again.
-            const control = resumed ? sendButton() : button;
+            const control = resumed || resumeDraft ? sendButton() : button;
             // Authorization can await the app. The exact editor, text and native control
             // must still be the ones it authorized; a late answer cannot revive this send.
             if (!stillCurrent() || conversationId() !== beforeConversation || composer() !== box ||
@@ -3169,14 +3198,14 @@ var CLF_DOM = (() => {
                 box.getAttribute('contenteditable') === 'false') return finish(false, 'send-not-ready');
             if (mention && !mentionTried) {
               mentionTried = true;
-              priorMentions = new Set(box.querySelectorAll('[app-mention-path]'));
+              priorMentions = new Set(appMentionNodes(box, mention.path));
               mentionPlain = promptWithoutMentions(box);
-              const added = addAppMention(box, mention);
+              const added = resumeDraft ? resumeDraft.editOwn(() => addAppMention(box, mention)) : addAppMention(box, mention);
               if (added === false) return finish(false, 'mention-not-restored');
               if (added) {
                 mentionAdded = true;
                 mentioning = true;
-                resumeClick = () => click(true);
+                resumeClick = resumeDraft ? check : () => click(true);
                 // One task later by a message, not a 0 ms timer: Firefox held that timer 25 s in
                 // the minimized window of app-opened chats (2026-10-15). The 1.5 s fallback for a
                 // dropped token may run late there; it only matters when the editor draws nothing.
@@ -3197,15 +3226,24 @@ var CLF_DOM = (() => {
               if (Number.isFinite(receiptTimeoutMs) && receiptTimeoutMs > 0)
                 timer = setTimeout(() => { check(); finish(false); }, receiptTimeoutMs);
             }
+            // Mark the actual native-click boundary, not the earlier HTTP authorization.
+            // No exception from the click itself is proof that it did not leave the page.
             clickedAt = Date.now();
+            try { onNativeClick?.(); } catch { /* Receipt diagnostics cannot change Send. */ }
             try { control.click(); } catch { return finish(false); }
             check(); // Synchronous navigation/cancellation during click also re-proves ownership.
           };
-          if (!beforeSend) return click();
+          if (!beforeSend || authorized) return click();
           authorizing = true;
           // Claim/dispatch authority belongs at readiness, not before a possibly long
           // disabled-Send wait. This is still one attempt under the existing deadline.
-          try { Promise.resolve(beforeSend(() => !done && stillCurrent())).then(allowed => allowed === true ? click() : finish(false, 'not-authorized'), () => finish(false, 'not-authorized')); }
+          try { Promise.resolve(beforeSend(() => !done && stillCurrent())).then(allowed => {
+            if (allowed !== true) return finish(false, 'not-authorized');
+            if (done) return;
+            if (!resumeDraft) return click();
+            authorized = true;
+            check();
+          }, () => finish(false, 'not-authorized')); }
           catch { finish(false, 'not-authorized'); }
         };
 
@@ -3483,20 +3521,38 @@ var CLF_DOM = (() => {
   function pluginManagementIdle() {
     return safe(() => ![...document.querySelectorAll('textarea,input:not([type="hidden"]),[contenteditable="true"]')].some(node => node.getClientRects().length > 0 && String(node.value || node.textContent || '').trim()), false);
   }
-  function renamedPngPreview(host, button, file) {
+  // The one preview of a lone new tile named `<stem>(YYYYMMDD-HHMMSS)<extension>`, or null.
+  function timestampedTilePreview(host, button, stem, extension) {
     const name = composerFileName(button);
-    const stem = file.name.slice(0, -4);
-    const extension = file.name.slice(-4);
     if (!name?.startsWith(stem) || !name.endsWith(extension) ||
-        !/^\(\d{8}-\d{6}\)$/.test(name.slice(stem.length, -4))) return null;
+        !/^\(\d{8}-\d{6}\)$/.test(name.slice(stem.length, name.length - extension.length))) return null;
     const tile = button.closest('[data-composer-attachments] [role="button"][aria-label]');
     const areas = host.querySelectorAll('[data-composer-attachments]');
     if (!tile || areas.length !== 1 || areas[0].querySelectorAll('button').length !== 1) return null;
     const previews = areas[0].querySelectorAll('img');
     if (previews.length !== 1 || !tile.contains(previews[0]) || previews[0].getAttribute('alt') !== name) return null;
-    const source = previews[0].getAttribute('src');
+    return previews[0];
+  }
+  function renamedPngPreview(host, button, file) {
+    const preview = timestampedTilePreview(host, button, file.name.slice(0, -4), file.name.slice(-4));
+    const source = preview?.getAttribute('src');
     const header = 'data:image/png;base64,';
     return source?.startsWith(header) && source.length === header.length + Math.ceil(file.size / 3) * 4 ? source : null;
+  }
+  // ChatGPT can re-encode a pasted PNG to WebP and name the tile `<stem>(YYYYMMDD-HHMMSS).webp` (#2474).
+  // The bytes are no longer the original's, so the proof is the one tile, the original's stem and
+  // exactly the original's pixel size, on a draft the person has not touched.
+  function reencodedPngPreview(host, button, file) {
+    const preview = timestampedTilePreview(host, button, file.name.slice(0, -4), '.webp');
+    return preview && /^data:image\/(?:webp|png);base64,/.test(preview.getAttribute('src') || '') ? preview : null;
+  }
+  // Width and height from a PNG's IHDR chunk (the first 24 bytes), or null if the bytes are not a PNG.
+  function pngSizeOf(buffer) {
+    if (Object.prototype.toString.call(buffer) !== '[object ArrayBuffer]' || buffer.byteLength < 24) return null;
+    const view = new DataView(buffer);
+    if (view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(12) !== 0x49484452) return null;
+    const width = view.getUint32(16), height = view.getUint32(20);
+    return width > 0 && height > 0 ? { width, height } : null;
   }
 
   async function uploadImages(images, stillCurrent = () => true, draft = null, files = [], onFailure = () => {}) {
@@ -3530,7 +3586,9 @@ var CLF_DOM = (() => {
       input.dispatchEvent(new Event('change', { bubbles: true }));
     } catch { return refuse('attachment-input-rejected'); }
     return new Promise((resolve) => {
-      let observer, timer, reader;
+      let observer, timer, reader, sizeReader;
+      let pngSize; // undefined until read; null when the original is not a readable PNG
+      let watchedPreview = null;
       let ownedTiles = null;
       let finished = false;
       let waitingFor = 'attachment-tile-unconfirmed';
@@ -3540,6 +3598,7 @@ var CLF_DOM = (() => {
         observer?.disconnect();
         clearTimeout(timer);
         if (reader?.readyState === FileReader.LOADING) reader.abort();
+        if (sizeReader?.readyState === FileReader.LOADING) sizeReader.abort();
         resolve(ok ? true : refuse(reason));
       };
       const check = () => {
@@ -3586,6 +3645,23 @@ var CLF_DOM = (() => {
             reader.readAsDataURL(png);
           }
           if (preview && preview === reader?.result) ownedTiles = tiles;
+        }
+        if (!ownedTiles && ready && draft?.untouched?.()) {
+          // A re-encoded copy has other bytes: accept it only at the original's exact pixel size.
+          const image = reencodedPngPreview(host, tiles[0], png);
+          if (image) {
+            if (pngSize === undefined && !sizeReader) {
+              sizeReader = new FileReader();
+              sizeReader.addEventListener('load', () => { pngSize = pngSizeOf(sizeReader.result); check(); }, { once: true });
+              sizeReader.addEventListener('error', () => { pngSize = null; }, { once: true });
+              sizeReader.readAsArrayBuffer(png.slice(0, 24));
+            }
+            // A data URL decodes after it is set, with no DOM change to wake this check.
+            if (!image.complete) {
+              if (watchedPreview !== image) { watchedPreview = image; image.addEventListener('load', check, { once: true }); }
+            }
+            else if (pngSize && image.naturalWidth === pngSize.width && image.naturalHeight === pngSize.height) ownedTiles = tiles;
+          }
         }
         if (!ownedTiles) return;
         // The provider can rename report.md to report(1).md during processing.
@@ -4444,7 +4520,7 @@ var CLF_DOM = (() => {
   const PROJECT_RECLICKS = 2;
 
   /**
-   * Enter a Project through its source chat's native link. Cold /project loads can error.
+   * Enter a Project through its source chat's native Project control. Cold /project loads can error.
    * The failure callback reports only which existing fail-closed boundary ended the attempt; it
    * does not change navigation, retry, ownership or Send behavior.
    */
@@ -4454,19 +4530,45 @@ var CLF_DOM = (() => {
       reportFailure('invalid-entry');
       return false;
     }
-    // The exact same-origin Project-home target is the native entry. ChatGPT has moved this
-    // control across several shells: its folder icon lost a test id in early October, then the
-    // link itself moved outside both <header> and [role="banner"]. Do not bind navigation to
-    // either wrapper. Instead reject quoted/transcript links and hidden kept pages, then require
-    // one visible provider link to this exact Project. Ambiguity still fails closed.
-    const projectLinks = () => [...document.querySelectorAll('a[href]')].filter(link =>
-      !link.closest(`${OWN_SURFACES}, ${TURN}`) && composerCssVisible(link) &&
-      new URL(link.href, location.href).origin === location.origin &&
-      projectHomeId(new URL(link.href, location.href).pathname) === entry.id);
+    const available = node => !node.closest(`${OWN_SURFACES}, ${TURN}, [hidden], [aria-hidden="true"], [inert], [aria-disabled="true"]`) &&
+      composerCssVisible(node);
+    const unique = controls => ({ control: controls.length === 1 ? controls[0] : null, count: controls.length });
+    const projectControl = () => {
+      // Older shells have an exact same-origin Project-home link, not necessarily in a header.
+      // A duplicate link remains ambiguous even when a sidebar action is available.
+      const links = [...document.querySelectorAll('a[href]')].filter(link =>
+        available(link) && new URL(link.href, location.href).origin === location.origin &&
+        projectHomeId(new URL(link.href, location.href).pathname) === entry.id);
+      if (links.length) return unique(links);
+
+      // 2026-12-09: the chat header is a menu, and the sidebar Project row owns a native
+      // new-chat action instead of a home link. Bind to the provider's exact Project id, not
+      // the localized label (different Projects can have the same name). In that row the
+      // new-chat button is the named, uniform action without a popup; the other action opens
+      // the Project menu. The new-chat action is hover-revealed, so opacity alone is not hidden.
+      const rowSelector = '[data-app-action-sidebar-project-row][data-sidebar-project-mode="chatgpt"][role="button"]';
+      const rows = [...document.querySelectorAll(rowSelector)].filter(row =>
+        available(row) && row.getAttribute('data-app-action-sidebar-project-id') === entry.id);
+      if (rows.length !== 1) return { control: null, count: rows.length };
+      const row = rows[0], label = row.getAttribute('data-app-action-sidebar-project-label')?.trim();
+      const buttons = [...row.querySelectorAll('button[type="button"][data-uniform][aria-label]:not([aria-haspopup]):not([aria-expanded]):not([aria-controls]):not([aria-pressed])')].filter(button => {
+        const name = button.getAttribute('aria-label')?.trim();
+        return button.closest(rowSelector) === row && available(button) && !button.disabled &&
+          label && name && name !== label && name.includes(label);
+      });
+      return unique(buttons);
+    };
+    const collapsedProjectsControl = () => {
+      const sections = [...document.querySelectorAll('[data-app-action-sidebar-section][data-app-action-sidebar-section-heading="Projects"][data-app-action-sidebar-section-collapsed="true"]')].filter(available);
+      if (sections.length !== 1) return null;
+      return unique([...sections[0].querySelectorAll('button[data-app-action-sidebar-section-toggle][aria-expanded="false"]')]
+        .filter(button => available(button) && !button.disabled)).control;
+    };
     return new Promise(resolve => {
       let clicked = false, done = false, lastObservation = 'source-not-ready', residueClears = 0, sourceResidueClears = 0;
       let homeDeadlineStarted = false;
-      // Where the source chat was when the link was clicked, and how many times its own route
+      let sidebarOpened = false, projectsOpened = false;
+      // Where the source chat was when the control was clicked, and how many times its own route
       // rewrite has since taken that click away.
       let clickedPath = '', reclicks = 0;
       const interrupt = event => { if (event.isTrusted) finish(false, 'user-interrupted'); };
@@ -4519,21 +4621,21 @@ var CLF_DOM = (() => {
           // between the two is taken by the router and then dropped by its own second rewrite: the
           // tab stays on the source chat and the entry timed out (measured 2026-10-10, 8 of 14
           // Compact & resume attempts in a Project). The source route changing under the click is
-          // that drop, so the same single link is clicked again.
+          // that drop, so the same exact Project's control is clicked again.
           if (location.pathname !== clickedPath && reclicks < PROJECT_RECLICKS) {
-            const links = projectLinks();
-            if (links.length === 1) {
+            const { control } = projectControl();
+            if (control) {
               reclicks++;
               clickedPath = location.pathname;
               lastObservation = 'source-route-rewritten';
-              links[0].click();
+              control.click();
               return check();
             }
           }
           lastObservation = 'source-route';
           return;
         }
-        // The native Project chrome can arrive before the source chat finishes loading. Its link
+        // The native Project chrome can arrive before the source chat finishes loading. Its control
         // alone is not readiness: an early click can be swallowed during hydration.
         // Preserve the source draft/generation and spend our one click only once its
         // actual editor is mounted and ready.
@@ -4551,15 +4653,22 @@ var CLF_DOM = (() => {
           lastObservation = `source-not-ready:draft=${draftEvidence()}:clears=${sourceResidueClears}:chips=${mentionChipCount()}${draftSize()}`;
           return;
         }
-        const links = projectLinks();
-        if (links.length !== 1) {
-          lastObservation = 'candidate-count-' + links.length;
+        const { control, count } = projectControl();
+        if (!control) {
+          lastObservation = 'candidate-count-' + count;
+          // The new shell has no header link when the sidebar is collapsed. Reveal its native
+          // navigation once per attempt, within the existing source-readiness budget.
+          if (count === 0) {
+            if (!sidebarOpened && revealSidebar()) { sidebarOpened = true; return check(); }
+            const toggle = !projectsOpened && collapsedProjectsControl();
+            if (toggle) { projectsOpened = true; toggle.click(); return check(); }
+          }
           return;
         }
         clicked = true;
         clickedPath = location.pathname;
         lastObservation = 'source-route';
-        // Loading the source and following its link are separate page transitions.
+        // Loading the source and entering its Project are separate page transitions.
         // Reuse the same deadline timer; source loading must not consume the budget
         // for observing the replacement editor after the one permitted click.
         clearTimeout(timer);
@@ -4567,7 +4676,7 @@ var CLF_DOM = (() => {
           () => finish(false, 'transition-timeout:last=' + lastObservation),
           PROJECT_TRANSITION_MS
         );
-        links[0].click();
+        control.click();
         check();
       };
       const observer = new MutationObserver(check);
