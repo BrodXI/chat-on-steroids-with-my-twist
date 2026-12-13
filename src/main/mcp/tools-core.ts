@@ -1294,8 +1294,8 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
       title: 'Multi-agent run',
       description:
         'Separate ChatGPT chats, not native subagents. Model/effort use app defaults unless explicitly requested. A suitable sleeping worker is reused with message, not respawned. ' +
-        'message: prime↔worker. Reports accompany tool results; default: no prime wake. ' +
-        'status: owned workers, parked families, pending reports; check once before finalizing. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. task: JSON text command (omit text to list/help). finish: normally sleeps.',
+        'message: prime↔worker. Reports accompany tool results; one call before a final answer collects them. ' +
+        'status: owned workers and parked families. receipt: delivery evidence. report/checkpoint/blocker: nonterminal. replace: terminal remote checkpoint continuation. task: JSON text command (omit text to list/help). finish: normally sleeps.',
       inputSchema: z.object({
         action: z.enum(['spawn', 'message', 'status', 'finish', 'receipt', 'report', 'checkpoint', 'blocker', 'replace', 'task']).describe('Action.'),
         receipt_id: z.string().regex(/^[0-9a-f]{8}$/).optional().describe('receipt: same-family message ID.'),

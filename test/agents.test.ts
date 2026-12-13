@@ -4134,6 +4134,9 @@ describe('through the MCP endpoint', () => {
     startSwarm(1);
     const worker = startWorker('worker-1');
     const text = JSON.stringify({ op:'define', revision:0, id:'a', objective:'audit a', criteria:'exact evidence' });
+    expect(await asChat(PRIME_CHAT,'task',{ text })).toMatch(/READ_ONLY/);
+    expect(taskGraphView(prime).revision).toBe(0);
+    toolContext.readOnly = false;
     expect(await asChat('c-worker-1','task',{ text })).toMatch(/owning prime/);
     expect(await structuredAsChat(PRIME_CHAT,'task')).toMatchObject({ action:'task', revision:0, ready:[] });
     let reject = true;
@@ -4238,9 +4241,9 @@ describe('through the MCP endpoint', () => {
     await endpoint.stop();
   });
 
-  // One flat tool with eight actions. The names it replaced are gone outright, not aliased,
+  // One flat tool with ten actions. The names it replaced are gone outright, not aliased,
   // so a chat still holding the old instructions gets an honest unknown-tool error.
-  it('publishes one agents tool with exactly eight actions', async () => {
+  it('publishes one agents tool with exactly ten actions', async () => {
     const reply = await post({ jsonrpc: '2.0', id: nextId++, method: 'tools/list', params: {} });
     const names = (reply.result.tools as Array<{ name: string }>).map((tool) => tool.name);
     expect(names).toContain('agents');
@@ -4259,7 +4262,7 @@ describe('through the MCP endpoint', () => {
     const schema = (reply.result.tools as Array<{ name: string; inputSchema: any }>).find(
       (tool) => tool.name === 'agents'
     )!.inputSchema;
-    expect(schema.properties.action.enum.slice().sort()).toEqual(['blocker', 'checkpoint', 'finish', 'message', 'receipt', 'replace', 'report', 'spawn', 'status']);
+    expect(schema.properties.action.enum.slice().sort()).toEqual(['blocker', 'checkpoint', 'finish', 'message', 'receipt', 'replace', 'report', 'spawn', 'status', 'task']);
     expect(schema.properties.target_run_id).toBeDefined();
     expect(schema.properties.receipt_id).toMatchObject({ type: 'string', pattern: '^[0-9a-f]{8}$' });
     // Revive is gone from the wire as well as from the broker: no field survives for it.
