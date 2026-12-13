@@ -10722,9 +10722,9 @@ describe('targeted open', () => {
       expect(offeredAt.length).toBeGreaterThanOrEqual(2);
       expect(offeredAt.length).toBeLessThanOrEqual(3);
       for (let at = 1; at < offeredAt.length; at++) expect(offeredAt[at]! - offeredAt[at - 1]!).toBe(60 * 60_000);
-      expect(getLog().filter(entry => entry.message.includes('could not open its new chat after 3 pickups — trying once an hour'))).toHaveLength(1);
+      expect(getLog().filter(entry => entry.message.includes(`compaction ticket ${token.slice(0, 8)} for `) && entry.message.includes('could not open its new chat after 3 pickups — trying once an hour'))).toHaveLength(1);
       expect(continuationByToken(token)?.state).not.toBe('aborted');
-      expect(getLog().filter(entry => entry.message.includes('trying once an hour'))).toHaveLength(1);
+      expect(getLog().filter(entry => entry.message.includes(`compaction ticket ${token.slice(0, 8)} for `) && entry.message.includes('trying once an hour'))).toHaveLength(1);
       void sessionId;
     } finally {
       vi.useRealTimers();

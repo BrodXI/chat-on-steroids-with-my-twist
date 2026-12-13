@@ -97,9 +97,10 @@ it.each([
   const status = { state: 'disconnected', offlineCause: '' };
   const config = { ui: { showTrayIcon: true, chatBrowser: 'chrome' } };
   const windowActivation = { request: vi.fn() };
+  const quickChat = { toggle: vi.fn() };
   const logInfo = vi.fn();
   const context = vm.createContext({ appBrand, mainText, Tray, tray, getStatus: () => status,
-    trayIcon: vi.fn(), loadedCosBrowser: () => null, Menu: native.Menu, windowActivation,
+    trayIcon: vi.fn(), loadedCosBrowser: () => null, Menu: native.Menu, windowActivation, quickChat,
     getConfig: () => config, process: { platform: 'darwin' }, quitting: false, logInfo,
     reconcileTrayState, shouldShowTrayIcon, trayGuidArgsForPlatform: () => [] });
   vm.runInContext(refresh, context);
@@ -111,7 +112,8 @@ it.each([
   const created = vm.runInContext('syncTray(); tray', context) as Tray;
   expect(created).not.toBe(tray);
   expect(created.setContextMenu).toHaveBeenCalledExactlyOnceWith({ items: expect.arrayContaining([
-    expect.objectContaining({ label: 'Open', click: windowActivation.request })
+    expect.objectContaining({ label: 'Open', click: windowActivation.request }),
+    expect.objectContaining({ label: 'Quick chat', click: quickChat.toggle })
   ]) });
   const languages: Record<string, string>[] = [{}, { Connected: '接続済み', 'Not connected': '未接続', 'No internet': 'インターネット接続なし', 'OpenAI outage': 'OpenAIの障害' }];
   for (const translations of languages) {

@@ -306,7 +306,7 @@ describe('visible Chat refresh', () => {
     const { chatVisible, initChat } = await import('../src/renderer/chat.js');
     initChat({
       save: async () => true,
-      state: () => ({ config: { sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any
+      state: () => ({ config: { multiAgent: { strictChatAllowlist: false, allowUnattributedCalls: true }, sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any
     });
     chatVisible(true);
     await vi.waitFor(() => expect(w.document.querySelector('#sessionList [data-id]')).not.toBeNull());
@@ -414,7 +414,7 @@ describe('visible Chat refresh', () => {
     const { chatVisible, initChat } = await import('../src/renderer/chat.js');
     initChat({
       save: async () => true,
-      state: () => ({ config: { sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any
+      state: () => ({ config: { multiAgent: { strictChatAllowlist: false, allowUnattributedCalls: true }, sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any
     });
     chatVisible(true);
     await vi.waitFor(() => expect(w.document.querySelector('#sessionList [data-id]')).not.toBeNull(), { timeout: 5_000 });
@@ -480,7 +480,7 @@ describe('visible Chat refresh', () => {
     Object.defineProperty(w, 'api', { value: api, configurable: true });
 
     const { chatVisible, initChat } = await import('../src/renderer/chat.js');
-    initChat({ save: async () => true, state: () => ({ config: { sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
+    initChat({ save: async () => true, state: () => ({ config: { multiAgent: { strictChatAllowlist: false, allowUnattributedCalls: true }, sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
     chatVisible(true);
     await vi.waitFor(() => expect(listCalls).toHaveLength(1));
     await vi.waitFor(() =>
@@ -560,7 +560,7 @@ describe('selected catalog fallback', () => {
 
     const { chatVisible, initChat, openScheduledChat } = await import('../src/renderer/chat.js');
     initChat({ save: async () => true,
-      state: () => ({ config: { sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
+      state: () => ({ config: { multiAgent: { strictChatAllowlist: false, allowUnattributedCalls: true }, sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
     chatVisible(true);
     await vi.waitFor(() => expect(firstPageReads).toBe(1));
     const opening = openScheduledChat(fallback.id);
@@ -645,7 +645,7 @@ describe('selected catalog fallback and pushed changes', () => {
     Object.defineProperty(w, 'api', { value: api, configurable: true });
     const { chatVisible, initChat, openScheduledChat } = await import('../src/renderer/chat.js');
     initChat({ save: async () => true,
-      state: () => ({ config: { sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
+      state: () => ({ config: { multiAgent: { strictChatAllowlist: false, allowUnattributedCalls: true }, sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
     chatVisible(true);
     await openScheduledChat(fallback.id);
     opened = true;
@@ -716,7 +716,7 @@ describe('scoped session change refresh', () => {
     Object.defineProperty(w, 'api', { value: api, configurable: true });
     const { chatVisible, initChat } = await import('../src/renderer/chat.js');
     initChat({ save: async () => true,
-      state: () => ({ config: { sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
+      state: () => ({ config: { multiAgent: { strictChatAllowlist: false, allowUnattributedCalls: true }, sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
     chatVisible(true);
     await vi.waitFor(() => expect(w.document.querySelector(`#sessionList [data-id="${state.a.id}"]`)).not.toBeNull());
     (w.document.querySelector(`#sessionList [data-id="${state.a.id}"]`) as HTMLElement).click();
@@ -1258,7 +1258,7 @@ it('discards pending in-memory notification and detail timers on simulated resta
     }, { get(target, prop) { return prop in target ? (target as any)[prop] : (..._args: any[]) => ok(null); } });
     Object.defineProperty(w, 'api', { value: api, configurable: true });
     const mod = await import('../src/renderer/chat.js');
-    mod.initChat({ save: async () => true, state: () => ({ config: { sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
+    mod.initChat({ save: async () => true, state: () => ({ config: { multiAgent: { strictChatAllowlist: false, allowUnattributedCalls: true }, sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any });
     mod.chatVisible(true);
     await vi.waitFor(() => expect(w.document.querySelector(`#sessionList [data-id="${session.id}"]`)).not.toBeNull(), { timeout: 1200 });
     (w.document.querySelector(`#sessionList [data-id="${session.id}"]`) as HTMLElement).click();
