@@ -495,10 +495,12 @@ final; the browser's `/activity` stream carries `endsActivity: true` on the dura
 Neither a sleeping broker slot nor a completed tool row authorizes a wake while ChatGPT is
 generating, waiting for approval or still executing work. The browser emits the existing
 `turn_end` without a synthetic assistant message and keeps the existing pre-redeem flush.
-While model discovery is pending, its retained catalog is display data, not a fresh denial:
+While model discovery is pending or a refresh fails with a retained nonempty catalog, its
+retained catalog is display data, not a fresh denial:
 `resume-model.ts` carries the requested model/effort to native confirmation unchanged, even when
-the old list lacks that model or effort. Completed discovery retains the existing availability
-fallback, including no readable picker; no extra discovery or Send is started by this resolver.
+the old list lacks that model or effort. A successful observation restores availability fallback;
+an unavailable catalog with no choices keeps the existing no-picker fallback. No extra discovery
+or Send is started by this resolver.
 Unlike a new worker, a wake whose model the picker cannot confirm is still typed: the page reports
 step `model-unconfirmed` and the bridge logs which model it could not confirm. A Compact & Resume does the
 same (2026-11-01: an abandoned resume stopped its chat for good); its new chat then tries the model once more
@@ -2924,6 +2926,10 @@ so an idle browser with no chat still completes Setup. One page load asks once; 
 the answer. Login is yes, no or unknown: unknown never completes the step, and pairing alone is not
 login. Each place answers only for itself: the CoS browser by `cosBrowserSignedIn` and its own
 companion reaching the app (`bridge.cosExtension`, from its requests or its `?host=cos` wake channel);
+the built-in toolbar uses that same presence, not the aggregate bridge indicator. Startup of the
+selected built-in browser checks its own authenticated wake channel before and after the process
+probe; an external companion cannot suppress that startup. External startup keeps legacy unnamed
+wake compatibility. Neither check clears a deliberate disconnect or bypasses the process-absence gate.
 Chrome's sign-in never completes the CoS path, nor the reverse. Once ChatGPT surely answers signed
 in, Setup's sign-in button opens ChatGPT's own sign-out (`chatgpt:signOut`) where it runs, and the
 status follows its next answer.
@@ -3510,6 +3516,12 @@ reports tell the prime to resolve the cause before requesting a replacement work
 The existing readiness observer refreshes MAIN ownership proof as the account picker hydrates.
 A first empty snapshot must not leave an otherwise ready shell waiting for a stamp that only
 another snapshot can create. Cancellation and the same document/draft checks remain required.
+A fresh Chat worker whose saved settings leave both model and effort unspecified still prepares
+Chat before insertion. An unrecognized mode group in the editor's own main surface is not
+proof of Chat; an unrelated external header does not block the legacy picker.
+After mention settling, the final pre-click guard synchronously refreshes MAIN's read-only
+mode and picker evidence. It refuses an unknown mode, a missing MAIN acknowledgment or a
+changed confirmed pair; old DOM stamps alone do not authorize the click.
 
 Discovery elects an existing visible composer. An explicitly authorized helper may transfer
 its still-empty document and opening authority to the first user input, rather than opening a
@@ -4937,6 +4949,7 @@ Master Off, restart, resume or malformed markers retain a revoked (`null`) Off f
 Master Off waits for durable repair; other settings steps continue on error. Stale switch receipts have no side effects.
 At 400 rows evict only safe ordinary preferences after durable acceptance; protect helpers, fences and Off with objectives.
 Rejected admissions retain Off fences above 400; refuse new saves without safe eviction, allow existing retries while Off. No cross-file rollback.
+Interrupted source objectives cross resume only after both source and destination Off fences are durable. A destination-owned task wins; the source retains its text Off and records `resumeRetainedFor` so historical repairs cannot resurrect it. Normal commit, restart and exact resume-shadow repair use the same transfer; failure retains source state for retry. The source fence is retired only after an accepted move and the durable session rebind; repeated projection cannot revoke a newer destination save.
 
 Deliberate On files/rearms an obligation **only when the chat is idle**: a proven eligible final
 or an exhausted model-specific silence/failure window with no current work. Generating chats,
@@ -5257,6 +5270,32 @@ renderer; Linux/macOS retain their existing full click-through visual-surface co
 Projects, workers, plans, model choice, usage and plugins have focused modules (§4). The renderer
 calls a fixed `preload/index.ts` allowlist into validated `ipc.ts`/`plugins-ipc.ts` handlers.
 No arbitrary IPC invocation, Node access, filesystem path opening or renderer-side secret store.
+The global Quick chat (`CommandOrControl+Shift+E`, with a tray entry when the OS refuses the
+shortcut) is a separate sandboxed window owned by `main/quick-chat-window.ts`. It loads the same
+`renderer/index.html` and `renderer/chat.ts` as the Workspace through a separate page derived at build/dev time, and
+uses the same validated preload and renderer security policy. Keep compact-only code in the shell
+and scoped CSS; do not fork the composer, transcript, search, attachments or provider executor.
+The history icon opens the shared chat-search controller in a history drawer with
+recent sessions, current-chat marking and a new-chat action; full search and draft ownership remain
+on the existing session selection path.
+Only the auxiliary window's main frame may request hide, pin, expand or readiness.
+The shortcut is configurable in General settings and reports native registration refusal.
+First show waits for compact renderer readiness; the panel does not fade or animate composer height.
+This increment does not observe or capture other applications or replace selections.
+Expand uses the exact durable session id and the workspace's existing `session:write` route.
+When Workspace is still loading, Expand waits for its main frame, bounded to ten seconds;
+failure or destruction leaves the compact panel visible. Navigation dispatch is not a provider send.
+An older expansion cannot navigate or hide a newer compact presentation after an asynchronous
+wait; if Workspace dispatch already began, only the stale compact hide is refused.
+The Workspace row menu opens the exact session in Quick Chat through the verified Workspace main
+frame, reusing `session:write` after renderer readiness and preserving the destination draft. Exact
+cross-surface selections retain their catalog summary even outside the bounded newest page.
+Shared chat updates are forwarded while the panel is visible. The compact window owns its own
+selection and UI drafts, does not follow the Workspace's browser tab, and does not own the outbox.
+Closing or hiding does not itself cancel admitted inputs while the app runs. On Windows/Linux with
+minimize-to-tray off and no Workspace, it closes the last window and quits the app, which can interrupt
+the turn. Attachment retention covers all live windows;
+staging in one must not prune files retained by a draft in another.
 Changing the selected session synchronously retires prior data/control ownership and handoff.
 Keep the last painted transcript and images inert while the destination detail loads, then
 replace them directly; queue/status repaints must not flash the New Chat welcome screen.
@@ -6572,6 +6611,9 @@ The local control API (`control-api.ts`, Settings → General → For developers
 below to a trusted local caller, typically an agent's MCP server watching the app from outside
 its process. It binds 127.0.0.1 on an ephemeral port
 and writes a per-launch token to `userData/control-api/`. The token is never issued over HTTP.
+The endpoint's `startedAt` identifies listener creation; the authenticated health response
+also publishes the same value as `listenerStartedAt`. Health's existing `startedAt` remains
+the estimated app process startup time. Older builds omit `listenerStartedAt`.
 It refuses any Origin and requires its own Host. Reads are GET only, without a body. Status is an
 allowlisted projection of the connection, bridge, plugin, updater and call-context owners.
 Its `toolCalls.active` lists up to 100 oldest running dispatches, including unattributed ones:
@@ -6719,7 +6761,7 @@ The worker contract is:
 | --- | --- | --- |
 | GET `/v1/workers/{ownerId}` | Optional `runId` query. | `runId`, `freeWorkerSlots`, `retainedHistory`, and compact `workers` with broker state and exact recorded `sessionId`. No task or result text. |
 | GET `/v1/workers/{ownerId}/reports` | Optional `runId` query. | Bounded redacted `messages` with `id`, `runId`, `from`, `time`, and `text`. Reading status does not consume reports. |
-| POST `/v1/workers/{ownerId}/spawn` | `workers` with `task` and optional `label`. Optional `runId`, `projectId`, and `context`. | 202 with `runId`, admitted `workers`, and `notes`. The saved worker model and effort defaults apply. |
+| POST `/v1/workers/{ownerId}/spawn` | `workers` with `task` and optional `label`. Optional `runId`, `projectId`, `context`, and `expectedWorkspace`. | 202 with `runId`, admitted `workers`, and `notes`. The saved worker model and effort defaults apply. |
 | POST `/v1/workers/{ownerId}/message` | `messages` with worker `to`, `text`, and optional `label`. Optional `runId`. | 202 with `runId`, `queued` receipt IDs and destinations, and `waking` worker IDs. A wake can return a new run incarnation. |
 | POST `/v1/workers/{ownerId}/ack` | `messageIds` and optional `runId`. | `acknowledged` receipt IDs. Only previously offered reports in an owned family can be acknowledged. Success follows the durable write. |
 
@@ -6732,6 +6774,30 @@ most six digits. `runId` and `projectId` are lowercase UUIDs.
 
 Spawn may select an approved local project. MCP and local callers share
 `agent-admission.ts`. The adapter keeps no separate worker state.
+An external caller may supply `expectedWorkspace` (1–4096 characters) for a fresh
+owner family without `runId`, or an exact active `runId` whose entire worker history
+has the same binding. It must exactly match the canonical native path of one
+registered, non-remote, grouped local project; an optional `projectId` must match it too.
+The strict spawn response adds `projectBinding` with `projectId` and `workspaceSha256`
+(SHA-256 of the exact UTF-8 native path); legacy receipts omit it.
+The adapter resolves through the existing approved-root authority and rechecks the
+catalog and workspace at the durable acceptance barrier. The broker checks the
+entire existing family before staging: no legacy/unbound worker may be added to
+a bound family, no mismatched binding or implicit retained-family selection is
+accepted, and a legacy family cannot be retrofitted. Each admitted
+worker persists its project UUID and SHA-256 of the exact native workspace (not the
+raw path) in its broker snapshot. Bootstrap, revival and relative workspace resolution
+revalidate the binding; unavailable or malformed bindings refuse rather than guess a
+cwd. Managed worktrees still take precedence after validation. The snapshot's
+denial-only `externalProjectRequired` marker
+also detects loss of every per-worker binding. Mixed, missing, malformed or
+conflicting bindings in active or parked families fence every restored worker's
+project access; reports and identity are retained. Coherent pre-marker strict
+snapshots and genuinely unbound legacy families remain compatible. The marker
+does not authenticate snapshot contents against coordinated tampering. This is a workspace
+selection contract, not a new OS sandbox or filesystem identity guarantee; the current
+approved-root permissions still apply to explicit paths. It returns no catalog or
+path on mismatch. Omitting the field preserves the legacy spawn contract.
 Callers follow a recorded worker session through the existing event page or stream.
 The stream emits events in ascending `seq` order so a reconnect after its last frame
 cannot skip a later revision that appears earlier in the displayed conversation.

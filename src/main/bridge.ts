@@ -20,7 +20,7 @@ import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
-import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
+import { offerPendingChatModelRequest, observeChatModels, persistFailedChatModelRefreshNow, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog, retryPassiveCatalogOnPageReturn } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
 import { isDeliberateEffort, isProModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
@@ -33,10 +33,10 @@ import { checkAutomaticSend, SEND_CHECK_RETRY_MS } from './send-check.js';
 import { publishBrowserDecision, authorizeBrowserInput, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, fileRotationContinueAfterStop, rotationDelivery, withdrawUnsentRotation, type InputActivity } from './session/input.js';
 import { afterCallsAnswered, callHoldOpen, holdCalls } from './rotation-hold.js';
 import { authorizedPluginRefreshPublications, hasRequestedPluginRefresh, pendingPluginRefreshes, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh } from './plugin-refresh.js';
-import { attachBrowserWake, wakeActivityWork, wakeBrowserWork } from './browser-wake.js';
+import { attachBrowserWake, wakeActivityWork, wakeBrowserWork, type WakeHost } from './browser-wake.js';
 import { noteRouteExistingChatSend, tunnelRouteSettling } from './tunnel/route-settle.js';
 import { noteChatgptProjects } from './chatgpt-project-catalog.js';
-import { armProjectCreate, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
+import { armProjectCreate, bindChatToLinkedProject, boundLocalProjectWorkspace, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
 import { wakeBrowserUrl } from './browser-startup.js';
 let browserWake: ReturnType<typeof attachBrowserWake> | null = null;
 import { browserWindowBounds, currentBrowserWorkArea } from './browser-window-layout.js';
@@ -213,6 +213,7 @@ import { ownCoreHint,
   primeConversationGone,
   primeConversation,
   workerBootstrapWorktreeIdentity,
+  externalProjectForBootstrap,
   requestWorkerRevivals,
   rollbackWorkerRevivalClaim,
   releaseQuiescentRun,
@@ -799,6 +800,23 @@ const withheldLoggedAt = new Map<string, number>();
 function chosenBuiltInBrowser(req: http.IncomingMessage): boolean {
   return getConfig().ui.chatBrowser === 'cos' && req.headers['x-extension-host'] === 'cos';
 }
+/**
+ * A passive catalog retry spends its only page-return opportunity. Unlike
+ * ordinary /activity recording, it needs the selected browser *kind* itself.
+ * In particular, a Chrome companion must not spend it while the chosen CoS
+ * companion has not yet connected, or while Firefox is the chosen browser.
+ * Chromium's Chrome/Edge/Brave variants cannot be distinguished by these
+ * headers, so this is a conservative kind check, not a new identity grant.
+ */
+function chosenCatalogReporter(req: http.IncomingMessage): boolean {
+  const selected = getConfig().ui.chatBrowser;
+  if (selected === 'cos') return req.headers['x-extension-host'] === 'cos';
+  return req.headers['x-extension-host'] === 'browser' &&
+    geckoExtension(req) === (selected === 'firefox');
+}
+function catalogReporterAllowed(req: http.IncomingMessage): boolean {
+  return chosenCatalogReporter(req) && !notChosenBrowser(req) && !staleCompanion(req);
+}
 
 const unprovenLoggedAt = new Map<string, number>();
 /** A verified built-in browser's id was polled without its proof: no work is handed out. One line a minute per browser, never the proof. */
@@ -1368,7 +1386,7 @@ export function browserPresent(): boolean {
 }
 
 /** Recent HTTP presence cannot prove that an explicit desktop send can wake Chrome now. */
-export function browserWakeConnected(): boolean { return browserWake?.connected() === true; }
+export function browserWakeConnected(host?: WakeHost): boolean { return browserWake?.connected(host) === true; }
 
 const ACTIVITY_WAKE_INTERVAL_MS = 200;
 const ACTIVITY_STREAM_WAKE_CAP = 64;
@@ -3686,7 +3704,31 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return json(res, 200, { ok: true, changed }, origin);
   }
   if (route === '/models' && req.method === 'POST') {
-    const accepted = observeChatModels(await readBody(req));
+    // The nonce proves which inspection was requested, not which account/browser
+    // produced it: installed companions share a pairing token. In particular,
+    // a still-running external Chromium must not confirm the CoS catalog while
+    // the built-in companion has not connected. Snapshot selection before
+    // reading, but defer refusal until the bounded body has been consumed:
+    // even an unselected reporter's oversized POST must receive 413 (#2327).
+    // Changing from foreign to selected during the body read grants no authority.
+    const reporterAtStart = catalogReporterAllowed(req);
+    const observation = await readBody(req);
+    // The person may select another browser while the request body is in flight.
+    // Neither the start nor the finish may be owned by a different browser.
+    if (!reporterAtStart || !catalogReporterAllowed(req))
+      return json(res, 409, { ok: false, error: 'catalog_browser_not_selected' }, origin);
+    const accepted = observeChatModels(observation);
+    if (accepted && observation && typeof observation === 'object' &&
+        'models' in observation && (observation as { models: unknown }).models === null) {
+      try {
+        // Complete the crash fence before telling the extension its failed
+        // refresh was accepted. Do not publish a false durable receipt.
+        await persistFailedChatModelRefreshNow();
+      } catch {
+        logWarn('bridge: failed model refresh could not be committed to local state');
+        return json(res, 503, { ok: false, error: 'catalog_state_not_durable' }, origin);
+      }
+    }
     if (accepted) changed();
     return json(res, accepted ? 200 : 409, { ok: accepted }, origin);
   }
@@ -3886,7 +3928,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         ok: true,
         conversations: live,
         stopTurns: await pendingStopCommands(),
-        modelCatalogRequest: otherBrowser ? null : pendingChatModelRequest(),
         // This install's connector names, so the extension recognizes exactly its own traffic.
         connectorNames: connectorNames(getConfig().connectorSuffix),
         // Apps proven to be this install's connectors, so a renamed connector is still recognized.
@@ -3947,7 +3988,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         language: getConfig().ui.language ?? null,
         // And its popup in the app's colors and theme (extension-appearance.ts).
         appearance: extensionAppearance(),
-        browserPreferences: getConfig().ui.browserPreferences ?? null
+        browserPreferences: getConfig().ui.browserPreferences ?? null,
+        // Read current authority after the last asynchronous response field.
+        modelCatalogRequest: catalogReporterAllowed(req) ? offerPendingChatModelRequest() : null
       },
       origin
     );
@@ -4032,6 +4075,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return json(res, 200, { ok: outcome !== 'kept', ...(outcome === 'reopen' ? { reopen: true } : {}) }, origin);
   }
   if (['/input/claim', '/input/bind', '/input/ack', '/input/fail', '/input/answer', '/input/progress', '/input/attachment'].includes(route) && req.method === 'POST') {
+    // A paired companion can own Send without being the browser chosen for account-wide models.
+    // Capture catalog provenance before reading the body, as for /models.
+    const catalogReporterAtStart = route === '/input/claim' && catalogReporterAllowed(req);
     const body = await readBody(req) as Record<string, unknown>;
     if (!body || typeof body.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(body.id) || typeof body.owner !== 'string' || body.owner.length > 160) {
       return json(res, 400, { error: 'invalid_input_claim' }, origin);
@@ -4124,12 +4170,17 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     if (body.authorize === true) {
       const catalogStatus = ['passive', 'picker_without_enumeration', 'incomplete'].find(status => status === body.selectionCatalogStatus);
-      const candidate = (body.selectionCatalog !== undefined || catalogStatus) && !target && !staleCompanion(req) && !notChosenBrowser(req)
+      const candidate = (body.selectionCatalog !== undefined || catalogStatus) && !target &&
+        catalogReporterAtStart && catalogReporterAllowed(req)
         ? (await listInputs()).find(row => row.id === body.id && row.owner === body.owner && row.state === 'browser' &&
           row.conversationId === null && row.sendAuthorizedAt === undefined && row.requiresAuthorization === true &&
           !row.branch && !row.lifetime && row.purpose !== 'decision' && !row.recovery) : undefined;
       const ok = await authorizeBrowserInput(body.id, body.owner, target, completionCurrent);
-      if (ok && candidate && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog);
+      // Browser selection may change while input authorization awaits its durable write.
+      if (ok && candidate && catalogReporterAllowed(req) && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog);
+      else if (ok && (body.selectionCatalog !== undefined || catalogStatus) &&
+        (!catalogReporterAtStart || !catalogReporterAllowed(req)))
+        logInfo('model discovery selection observation skipped reason=catalog_browser_not_selected');
       else if (ok && candidate && catalogStatus) logInfo(`model discovery selection observation skipped reason=${catalogStatus}`);
       else if (body.selectionCatalog !== undefined) logInfo('model discovery selection observation skipped reason=input_not_owned_or_ineligible');
       return json(res, 200, { ok }, origin);
@@ -4625,6 +4676,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     // Older extensions omit it; they keep the plain three-minute silence rule.
     const pageGenerating = url.searchParams.get('generating');
     if (pageGenerating === '1' || pageGenerating === '0') notePageGenerating(id, pageGenerating === '1');
+    // The original passive discovery may have expired while no ChatGPT tab existed.
+    // Only a current selected-browser page explicitly reporting idle may trigger
+    // one passive existing-tab retry. Unknown generation state, including from an
+    // older companion, cannot spend this one-shot opportunity.
+    // No new tab, Send authority or infinite wake/reconnect retry is introduced.
+    if (pageGenerating === '0' && catalogReporterAllowed(req)) retryPassiveCatalogOnPageReturn();
     const retiredWorker = retiredWorkerForConversation(id);
     // A page in a browser that may not take new work is handed no tab to open (#1852).
     const opensWork = opensNewWork(req, '/activity', id);
@@ -6204,12 +6261,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // Its allocation id survives a restart or a new active run incarnation, unlike the
       // current run id or the display-only worker slot name.
       let allocation: { runId: string; agentId: string } | null;
+      let workingDirectory: string | undefined;
       try {
         allocation = workerBootstrapWorktreeIdentity(command.spec.runId, command.spec.agent);
+        const binding = externalProjectForBootstrap(command.spec.runId, command.spec.agent);
+        if (binding) workingDirectory = (await boundLocalProjectWorkspace(binding)).virtual;
       } catch {
+        logWarn('bridge: refused worker bootstrap with unavailable identity or project binding');
         return json(res, 409, { error: 'worker_identity_changed' }, origin);
       }
-      let workingDirectory: string | undefined;
       if (allocation) {
         const lease = lookupWorkerWorkspace(allocation);
         if (!lease) return json(res, 409, { error: 'worker_worktree_unavailable' }, origin);
@@ -6229,7 +6289,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       } else if (workingDirectory) {
         // Revivals carry the prime's latest user-authored message, without repeating Core or
         // source AGENTS. Reassert the same checkout after a restart or worker reuse.
-        described.text += `\n\n(Chat On Steroids worker working directory: ${workingDirectory}. Keep worker task changes in this allocated Git worktree; the source project only supplies instructions.)`;
+        described.text += allocation
+          ? `\n\n(Chat On Steroids worker working directory: ${workingDirectory}. Keep worker task changes in this allocated Git worktree; the source project only supplies instructions.)`
+          : `\n\n(Chat On Steroids worker working directory: ${workingDirectory}.)`;
       }
     }
     if (!commands.includes(command) || command.owner !== client) return json(res, 409, { error: 'command_taken' }, origin);
