@@ -1100,6 +1100,10 @@ describe('surface boundaries', () => {
       const inputs = await inspect({ action: 'chat_inputs', sessionId: source.id });
       expect(failed(inputs)).toBe(false);
       expect(JSON.parse(textOf(inputs))).toEqual({ total: 0, inputs: [] });
+      const health = await inspect({ action: 'health' });
+      expect(failed(health)).toBe(false);
+      expect(JSON.parse(textOf(health))).toMatchObject({ version: (await import('../src/main/version.js')).APP_VERSION, browser: { paired: expect.any(Boolean) }, connection: { state: expect.any(String) } });
+      expect(JSON.parse(textOf(health)).browser).not.toHaveProperty('port');
       const models = await inspect({ action: 'models' });
       expect(failed(models)).toBe(false);
       expect(JSON.parse(textOf(models))).toMatchObject({ models: expect.any(Array) });
@@ -1111,6 +1115,57 @@ describe('surface boundaries', () => {
     } finally {
       config.mcp.manageCos = oldOptIn;
       config.sessions.record = oldRecord;
+    }
+  });
+
+  it('cancels only an exact scoped and provably unsent input through management MCP', async () => {
+    everything();
+    const config = getConfig(), oldOptIn = config.mcp.manageCos, oldRecord = config.sessions.record;
+    const oldReadOnly = config.readOnly, oldControl = config.controlApi;
+    const durable = await import('../src/main/durable.js');
+    const inputs = await import('../src/main/session/input.js');
+    await durable.flushDurable();
+    durable.initDurableStore(path.join(base, 'cos-management-cancel'));
+    inputs.resetInputForTests();
+    const source = await createSession({ conversationId: 'cos-cancel-own' });
+    const other = await createSession({ conversationId: 'cos-cancel-other' });
+    let sequence = 0;
+    const cancel = async (sessionId: string, id: string) => {
+      const requestId = 'cos-cancel-request-' + (++sequence);
+      observeRequestCorrelation({ requestId, conversationId: source.conversationId!, sessionId: source.id,
+        messageId: 'message-' + requestId, tool: 'cos_manage', observedAt: Date.now() });
+      return { body: decode(await rawPost(endpoint.urls.core, JSON.stringify({
+        jsonrpc: '2.0', id: nextId++, method: 'tools/call',
+        params: { name: 'cos_manage', arguments: { action: 'chat_cancel', sessionId, id } }
+      }), { 'x-request-id': requestId })) };
+    };
+    const enqueue = (sessionId: string, id: string) => inputs.enqueueInput({
+      id, sessionId, text: 'Pending message', mode: 'auto', dueAt: Date.now(), model: null, reasoningEffort: null
+    }, undefined, { notify: false });
+    try {
+      config.sessions.record = true; config.mcp.manageCos = true; config.readOnly = false;
+      config.controlApi = { enabled: true, allowActions: false };
+      const own = await enqueue(source.id, '12345678-1234-4234-8234-123456789abc');
+      const foreign = await enqueue(other.id, '12345678-1234-4234-8234-123456789abd');
+      expect(failed(await cancel(source.id, own.id))).toBe(true);
+      config.controlApi = { enabled: true, allowActions: true };
+      expect(failed(await cancel(other.id, foreign.id))).toBe(true);
+      expect(failed(await cancel(source.id, foreign.id))).toBe(true);
+      config.readOnly = true;
+      expect(failed(await cancel(source.id, own.id))).toBe(true);
+      config.readOnly = false;
+      const result = await cancel(source.id, own.id);
+      expect(failed(result)).toBe(false);
+      expect(JSON.parse(textOf(result))).toMatchObject({ id: own.id, state: 'cancelled', delivery: 'not_sent' });
+      const rows = await inputs.listInputs();
+      expect(rows.find(row => row.id === foreign.id)?.state).toBe('queued');
+      expect(rows.find(row => row.id === own.id)?.state).toBe('cancelled');
+    } finally {
+      config.mcp.manageCos = oldOptIn; config.sessions.record = oldRecord;
+      config.readOnly = oldReadOnly; config.controlApi = oldControl;
+      await durable.flushDurable();
+      inputs.resetInputForTests();
+      durable.initDurableStore(base);
     }
   });
 

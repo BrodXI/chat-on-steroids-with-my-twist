@@ -1,9 +1,8 @@
 import { dialog, shell } from 'electron';
-import { createHash } from 'node:crypto';
 import { currentCaller } from './call-context.js';
 import { fail, guard, ok, type SurfaceRegistrar } from './kernel.js';
 import { toolDeclaration } from './tool-declarations.js';
-import { cosInspectSchema, cosManageSchema, pluginInventory, projectView, skillInventory } from './cos-management-contract.js';
+import { cosInspectSchema, cosManageSchema, pluginInventory, projectView, skillInventory, skillBodyPage } from './cos-management-contract.js';
 import { getConfig } from '../config.js';
 import { mainText } from '../main-texts.js';
 import { APP_VERSION } from '../version.js';
@@ -124,17 +123,8 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
       case 'skills': result = skillInventory(await listManagedSkills(), input.offset); break;
       case 'skill_read': {
         const document = await readSkill(input.id);
-        const revision = createHash('sha256').update(document.text).digest('hex');
-        if ((input.offset > 0 && !input.revision) || (input.revision && input.revision !== revision))
-          return fail('Skill changed or revision is missing. Read from offset zero.');
-        const safe = redactSecretText(document.text);
-        const offset = input.offset;
-        if (offset > safe.length || (offset > 0 && /[\uDC00-\uDFFF]/.test(safe[offset] ?? '')))
-          return fail('Invalid skill page offset.');
-        let end = Math.min(offset + 8000, safe.length);
-        if (end < safe.length && /[\uD800-\uDBFF]/.test(safe[end - 1] ?? '')) end--;
-        result = { id: input.id, name: document.summary.name, revision, text: safe.slice(offset, end),
-          nextOffset: end < safe.length ? end : null };
+        result = { id: input.id, name: document.summary.name,
+          ...skillBodyPage(document.text, input.offset, input.revision) };
         break;
       }
       case 'skill_check': {
@@ -313,7 +303,7 @@ export function registerCosManagement(reg: SurfaceRegistrar): void {
         const cancelled = await cancelDesktopInput(input.id, async (row, paired) => {
           if (paired || row.opening || row.sessionId !== before.id || row.conversationId !== before.conversationId ||
               row.finishOwner || row.purpose === 'decision' || automaticSendKind(row) !== null ||
-              deliveryProof(row) !== 'pending') return false;
+              deliveryProof(row) !== 'pending' || deliveryProof({ ...row, state: 'cancelled' }) !== 'not_sent') return false;
           await stillOwner();
           const after = await target(reg, input.sessionId, true);
           return actionsAllowed() && after.conversationId === before.conversationId && after.projectId === before.projectId;

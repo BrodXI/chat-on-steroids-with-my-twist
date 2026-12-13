@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
+import { redactSecretText } from '../redaction.js';
 import type { PluginSnapshot } from '../../shared/plugins.js';
 import type { ManagedSkill } from '../../shared/skills.js';
 import type { LocalProject } from '../../shared/projects.js';
@@ -77,4 +79,18 @@ export function skillInventory(rows: ManagedSkill[], start = 0) {
 export function projectView(project: LocalProject) {
   return { id: project.id, name: project.name, githubOnly: project.githubOnly === true,
     nativeProjectState: project.chatgpt?.state ?? 'unlinked' };
+}
+
+/** Page the redacted representation. Subsequent reads pin precisely the bytes shown to the caller. */
+export function skillBodyPage(body: string, offset: number, expectedRevision?: string) {
+  const safe = redactSecretText(body);
+  const revision = createHash('sha256').update(safe).digest('hex');
+  if ((offset > 0 && !expectedRevision) || (expectedRevision && expectedRevision !== revision))
+    throw new Error('Skill changed or revision is missing. Read from offset zero.');
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > safe.length ||
+      (offset > 0 && /[\uDC00-\uDFFF]/.test(safe[offset] ?? '')))
+    throw new Error('Invalid skill page offset.');
+  let end = Math.min(offset + 8000, safe.length);
+  if (end < safe.length && /[\uD800-\uDBFF]/.test(safe[end - 1] ?? '')) end--;
+  return { revision, text: safe.slice(offset, end), nextOffset: end < safe.length ? end : null };
 }

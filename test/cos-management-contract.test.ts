@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cosInspectSchema, cosManageSchema, pluginInventory } from '../src/main/mcp/cos-management-contract.js';
+import { cosInspectSchema, cosManageSchema, pluginInventory, skillBodyPage } from '../src/main/mcp/cos-management-contract.js';
 import type { PluginSnapshot } from '../src/shared/plugins.js';
 
 describe('CoS management contract', () => {
@@ -40,6 +40,20 @@ describe('CoS management contract', () => {
     expect(cosInspectSchema.safeParse({ action: 'skill_read', id: '../test' }).success).toBe(false);
     expect(cosManageSchema.safeParse({ action: 'chat_cancel', sessionId, id }).success).toBe(true);
     expect(cosManageSchema.safeParse({ action: 'chat_cancel', sessionId, id, force: true }).success).toBe(false);
+  });
+
+  it('pins redacted skill pages to a revision without splitting Unicode or exposing tokens', () => {
+    const body = 'x'.repeat(7999) + '😀\nAuthorization: Bearer ghp_' + 'a'.repeat(36);
+    const first = skillBodyPage(body, 0);
+    expect(first.text).toHaveLength(7999);
+    expect(first.nextOffset).toBe(7999);
+    const second = skillBodyPage(body, first.nextOffset!, first.revision);
+    expect(second.text.startsWith('😀')).toBe(true);
+    expect(second.text).not.toContain('ghp_' + 'a'.repeat(36));
+    expect(second.nextOffset).toBeNull();
+    expect(() => skillBodyPage(body, 8000, first.revision)).toThrow(/offset/);
+    expect(() => skillBodyPage(body, 7999)).toThrow(/revision/);
+    expect(() => skillBodyPage('changed' + body, 7999, first.revision)).toThrow(/changed/);
   });
 
   it('projects allowlisted metadata instead of exposing plugin configuration or errors', () => {
