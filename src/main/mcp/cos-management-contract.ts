@@ -20,36 +20,28 @@ const text = z.string().trim().min(1).max(64000);
 const selection = z.object({ model: z.string().min(1).max(80), reasoningEffort: z.enum(REASONING_EFFORTS) }).strict().optional();
 
 export const cosInspectSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('status') }).strict(),
-  z.object({ action: z.literal('health') }).strict(),
-  z.object({ action: z.literal('plugins') }).strict(),
+  z.object({ action: z.enum(['status', 'health', 'plugins', 'projects', 'models']) }).strict(),
   z.object({ action: z.literal('plugin'), id, offset }).strict(),
   z.object({ action: z.literal('skills'), offset }).strict(),
   z.object({ action: z.literal('skill_read'), id: skillId, offset: z.number().int().min(0).max(500000).default(0), revision: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
   z.object({ action: z.literal('skill_check'), id: skillId }).strict(),
-  z.object({ action: z.literal('projects') }).strict(),
   z.object({ action: z.literal('chats'), cursor: z.object({ updatedAt: z.number().int().nonnegative(), id: sessionId }).strict().optional(), limit: count, query: query.optional() }).strict(),
   z.object({ action: z.literal('chat_find'), sessionId, query, from: z.number().int().min(0).max(10000000).default(0), limit: count }).strict(),
   z.object({ action: z.literal('chat'), sessionId, before: z.number().int().positive().max(10000000).optional(), limit: count }).strict(),
   z.object({ action: z.literal('chat_live'), sessionId }).strict(),
   z.object({ action: z.literal('chat_inputs'), sessionId, limit: count }).strict(),
-  z.object({ action: z.literal('models') }).strict(),
   z.object({ action: z.literal('receipt'), id: uuid }).strict()
 ]);
 
 export const cosManageSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('plugin_install'), catalogId: id }).strict(),
-  z.object({ action: z.literal('plugin_restart'), id }).strict(),
-  z.object({ action: z.literal('plugin_update'), id }).strict(),
-  z.object({ action: z.literal('plugin_remove'), id }).strict(),
+  z.object({ action: z.enum(['plugin_restart', 'plugin_update', 'plugin_remove']), id }).strict(),
   z.object({ action: z.literal('plugin_enable'), id, enabled: z.boolean() }).strict(),
   z.object({ action: z.literal('plugin_tool_enable'), id, name: z.string().min(1).max(256), enabled: z.boolean() }).strict(),
-  z.object({ action: z.literal('plugin_refresh') }).strict(),
-  z.object({ action: z.literal('skill_refresh') }).strict(),
+  z.object({ action: z.enum(['plugin_refresh', 'skill_refresh']) }).strict(),
   z.object({ action: z.literal('skill_enable'), id: skillId, enabled: z.boolean() }).strict(),
   z.object({ action: z.literal('skill_import'), url: z.string().url().max(2048) }).strict(),
-  z.object({ action: z.literal('skill_update'), id: skillId }).strict(),
-  z.object({ action: z.literal('skill_remove'), id: skillId }).strict(),
+  z.object({ action: z.enum(['skill_update', 'skill_remove']), id: skillId }).strict(),
   z.object({ action: z.literal('chat_create'), id: uuid, text, selection }).strict(),
   z.object({ action: z.literal('chat_send'), id: uuid, sessionId, text, selection, interrupt: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('chat_cancel'), sessionId, id: uuid }).strict(),
